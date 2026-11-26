@@ -1,0 +1,787 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>01 · What System Design Is — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    /* Lesson-specific: interview stepper */
+    .stepper { display: grid; grid-template-columns: repeat(5, 1fr); gap: var(--s-2); }
+    .stepper button {
+      font: inherit; text-align: left; cursor: pointer;
+      padding: var(--s-2) var(--s-3); border-radius: var(--radius);
+      border: 1px solid var(--border); background: var(--surface); color: var(--text-2);
+      font-size: var(--fs-sm); line-height: 1.35;
+    }
+    .stepper button .n { display: block; font-size: var(--fs-xs); color: var(--text-3); font-weight: 650; }
+    .stepper button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+    .timebar { display: flex; height: 26px; margin: var(--s-4) 0 var(--s-1); border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--border); }
+    .timebar span { display: grid; place-items: center; font-size: 11px; font-weight: 600; color: var(--text-2); background: var(--surface-2); border-right: 1px solid var(--border); transition: background var(--dur); }
+    .timebar span:last-child { border-right: 0; }
+    .timebar span.on { background: var(--accent); color: var(--on-accent); }
+    .step-detail { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-4); margin-top: var(--s-4); }
+    .step-detail h4 { font-size: var(--fs-sm); text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-3); margin-bottom: var(--s-2); }
+    .step-detail ul { font-size: var(--fs-sm); margin: 0; }
+    .decisions { list-style: none; padding: 0; margin: var(--s-4) 0 0; font-size: var(--fs-sm); }
+    .decisions li { display: grid; grid-template-columns: 14px 1fr; gap: var(--s-2); padding: 6px 0; border-top: 1px solid var(--border); }
+    .decisions li i { width: 12px; height: 12px; margin-top: 4px; border-radius: 3px; border: 1.6px solid var(--c); background: color-mix(in srgb, var(--c) var(--node-tint), var(--surface)); }
+    .decisions li.new { animation: log-in var(--dur-slow) var(--ease); }
+    @media (max-width: 700px) {
+      .stepper { grid-template-columns: 1fr 1fr; }
+      .step-detail { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body data-root="../" data-lesson="01">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+
+    <p><strong>System design</strong> is deciding which components a system needs, how data flows between them, and which trade-offs you accept so the system meets its requirements under real constraints: traffic, budget, team size, latency targets, failure.</p>
+
+    <p>You already do this when you build an app: you pick Postgres over MongoDB, put Redis in front of a slow query, or move email sending to a background job. System design makes those decisions <em>explicit</em>, puts numbers on them, and asks what happens at 100× the traffic or when a machine dies at 3 a.m.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🏗️</span>
+      <div><span class="title">Analogy: the building architect</span>
+        <p>An architect does not start by drawing walls. First: how many people will use the building, for what, on what budget, in an earthquake zone or not? A house and a stadium both have doors and toilets, but the numbers change everything about how they are built. A URL shortener for 1,000 users and one for 100 million users have the same features and completely different designs.</p>
+      </div>
+    </div>
+
+    <h3>There is no "correct" design</h3>
+    <p>Every design is a set of trade-offs. A cache makes reads fast but introduces stale data. Replicas improve availability but complicate consistency. Microservices let teams ship independently but add network calls that can fail. A good answer names the trade-off, says why it is acceptable <em>for these requirements</em>, and says what would make you choose differently.</p>
+
+    <h3>The five-step approach</h3>
+    <p>Use the same loop for interviews and for real design docs:</p>
+    <ol>
+      <li><strong>Requirements.</strong> <em>Functional</em>: what the system does (users can shorten a URL; links redirect). <em>Non-functional</em>: how well it does it (p99 redirect &lt; 50 ms, 99.99% available, links never lost). Also agree what is out of scope.</li>
+      <li><strong>Estimates.</strong> Rough numbers: daily users, requests per second at peak, storage over five years, bandwidth. They tell you whether one Postgres box is fine or whether you need sharding (lesson 03).</li>
+      <li><strong>High-level design.</strong> Boxes and arrows: clients, load balancer, services, databases, caches, queues. Walk one request through end to end. Define the core API and data model.</li>
+      <li><strong>Deep dive.</strong> Pick the 1–2 hardest parts (often chosen by the interviewer) and go deep: ID generation, the feed fan-out, the hot-key problem, the payment state machine.</li>
+      <li><strong>Trade-offs and wrap-up.</strong> Bottlenecks, single points of failure, what breaks first at 10×, what you would monitor, and what you would change with more time.</li>
+    </ol>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Start simple, then evolve</span>
+        <p>Begin with the simplest design that meets the requirements: often one app server and one database. Then add components only when a requirement or a number forces you to, and say which one. "We add a cache <em>because</em> reads are 100× writes and p99 must be under 50 ms" beats drawing Redis because everyone does.</p>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">The most common mistake</span>
+        <p>Jumping straight to boxes. If you skip requirements, you will design the wrong system confidently. Two minutes of questions ("Is this read-heavy? Do users need real-time updates? Global?") change the whole architecture, as the simulation below shows.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 230" role="img" aria-label="The five-step design loop: requirements, estimates, high-level design, deep dive, trade-offs, with an arrow looping back to requirements.">
+        <g class="node client" transform="translate(10,70)"><rect width="122" height="60" rx="10"/><text x="61" y="22">1 · Requirements</text><text class="sub" x="61" y="42">functional + NFRs</text></g>
+        <g class="node lb" transform="translate(152,70)"><rect width="122" height="60" rx="10"/><text x="61" y="22">2 · Estimates</text><text class="sub" x="61" y="42">QPS, storage, BW</text></g>
+        <g class="node server" transform="translate(294,70)"><rect width="132" height="60" rx="10"/><text x="66" y="22">3 · High-level</text><text class="sub" x="66" y="42">boxes, API, data</text></g>
+        <g class="node cache" transform="translate(446,70)"><rect width="122" height="60" rx="10"/><text x="61" y="22">4 · Deep dive</text><text class="sub" x="61" y="42">hardest 1–2 parts</text></g>
+        <g class="node db" transform="translate(588,70)"><rect width="122" height="60" rx="10"/><text x="61" y="22">5 · Trade-offs</text><text class="sub" x="61" y="42">bottlenecks, SPOFs</text></g>
+        <path class="edge" d="M132 100 H150" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M274 100 H292" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M426 100 H444" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M568 100 H586" marker-end="url(#sd-arrow)"/>
+        <path class="edge accent dashed" d="M649 130 V180 H71 V132" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="360" y="198">iterate: a new number or constraint sends you back to the start</text>
+        <text class="label" x="71" y="50" text-anchor="middle">~5–8 min</text>
+        <text class="label" x="213" y="50" text-anchor="middle">~3–5 min</text>
+        <text class="label" x="360" y="50" text-anchor="middle">~10–15 min</text>
+        <text class="label" x="507" y="50" text-anchor="middle">~10–15 min</text>
+        <text class="label" x="649" y="50" text-anchor="middle">~5 min</text>
+        <text class="zone-label" x="10" y="22">Time budget in a 45-minute interview</text>
+      </svg>
+      <figcaption>Figure 1 — The design loop. In real projects the same steps become sections of a design doc. (Colours here mark steps, not component types.)</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Two widgets. First, step through the interview loop to see what to ask and produce at each step. Then change the requirements and watch the architecture react: every component that appears comes with the reason it was added.</p>
+
+    <!-- 3a. Interview stepper -->
+    <div class="sim" id="stepper-sim">
+      <div class="sim-head">
+        <h3>The interview loop, step by step</h3>
+        <span class="hint">Example prompt: "Design Instagram"</span>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="step-prev">← Back</button>
+        <button type="button" class="btn btn-sm btn-primary" id="step-next">Next →</button>
+      </div>
+      <div class="sim-body">
+        <div class="stepper" id="stepper" role="group" aria-label="Interview steps"></div>
+        <div class="timebar" id="timebar" aria-hidden="true"></div>
+        <div class="muted" style="font-size: var(--fs-xs)">45-minute interview · highlighted = where you are</div>
+        <div class="step-detail" id="step-detail" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <!-- 3b. Requirements → architecture -->
+    <div class="sim" id="arch-sim">
+      <div class="sim-head">
+        <h3>Requirements → architecture</h3>
+        <span class="hint">Change a requirement; see what it forces</span>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="arch-reset">Reset to minimum</button>
+      </div>
+      <div class="sim-body">
+        <div class="sim-grid stack">
+          <div class="controls grid">
+            <label class="ctl">
+              <span class="ctl-label">Daily active users <output id="arch-dau-out"></output></span>
+              <input type="range" id="arch-dau" min="0" max="5" step="1" value="0" aria-describedby="arch-dau-help">
+              <span class="help" id="arch-dau-help">1K → 100M (each step ×10)</span>
+            </label>
+            <label class="ctl">
+              <span class="ctl-label">Read : write ratio</span>
+              <select id="arch-rw">
+                <option value="balanced">Balanced (1:1)</option>
+                <option value="read" selected>Read-heavy (100:1)</option>
+                <option value="write">Write-heavy (1:10)</option>
+              </select>
+            </label>
+            <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="arch-media"> Users upload images / video</label>
+            <label class="check"><input type="checkbox" id="arch-realtime"> Real-time updates (chat, live)</label>
+            <label class="check"><input type="checkbox" id="arch-async"> Slow background work (email, encoding)</label>
+            </div>
+            <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="arch-global"> Users on several continents</label>
+            <label class="check"><input type="checkbox" id="arch-ha"> 99.99% availability (≤ 53 min down / year)</label>
+            </div>
+          </div>
+          <div class="sim-stage">
+            <svg id="arch-svg" class="diagram" viewBox="0 0 720 320" role="img" aria-label="Architecture diagram that changes with the selected requirements"></svg>
+          </div>
+        </div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Peak requests / s (est.)</span><span class="stat-value" id="arch-qps">—</span></div>
+          <div class="stat"><span class="stat-label">App servers</span><span class="stat-value" id="arch-servers">—</span></div>
+          <div class="stat"><span class="stat-label">Components</span><span class="stat-value" id="arch-count">—</span></div>
+          <div class="stat"><span class="stat-label">Operational complexity</span><span class="stat-value" id="arch-complexity">—</span></div>
+        </div>
+        <ul class="decisions" id="arch-decisions" aria-live="polite"></ul>
+        <div class="legend" data-items="client cdn lb server cache db queue storage"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The starting point of almost every design: <strong>one service, one data store</strong>, built so it can grow. Even this baseline has production habits worth keeping: timeouts on the server, a health endpoint for the future load balancer, and graceful shutdown so deploys do not drop requests. Storage is an in-memory map so the code runs without a database.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="main.go" data-note="Run: go run main.go   then: curl -X POST 'localhost:8080/notes?text=hello'   and   curl localhost:8080/notes">
+        package main
+
+        import (
+            "context"
+            "encoding/json"
+            "log"
+            "net/http"
+            "os"
+            "os/signal"
+            "sync"
+            "syscall"
+            "time"
+        )
+
+        // Store is the "one database" of the baseline design. Behind an
+        // interface, it can later become Postgres, then Postgres + Redis,
+        // without touching the handlers.
+        type Store interface {
+            Add(text string) Note
+            List() []Note
+        }
+
+        type Note struct {
+            ID   int64     `json:"id"`
+            Text string    `json:"text"`
+            At   time.Time `json:"at"`
+        }
+
+        type memStore struct {
+            mu    sync.RWMutex // many readers OR one writer
+            next  int64
+            notes []Note
+        }
+
+        func (s *memStore) Add(text string) Note {
+            s.mu.Lock()
+            defer s.mu.Unlock()
+            s.next++
+            n := Note{ID: s.next, Text: text, At: time.Now()}
+            s.notes = append(s.notes, n)
+            return n
+        }
+
+        func (s *memStore) List() []Note {
+            s.mu.RLock()
+            defer s.mu.RUnlock()
+            return append([]Note(nil), s.notes...) // copy: never leak internal state
+        }
+
+        func main() {
+            store := &memStore{}
+            mux := http.NewServeMux()
+
+            // Health check: a load balancer will poll this (lesson 09).
+            mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+                w.WriteHeader(http.StatusOK)
+            })
+            mux.HandleFunc("GET /notes", func(w http.ResponseWriter, _ *http.Request) {
+                w.Header().Set("Content-Type", "application/json")
+                json.NewEncoder(w).Encode(store.List())
+            })
+            mux.HandleFunc("POST /notes", func(w http.ResponseWriter, r *http.Request) {
+                text := r.URL.Query().Get("text")
+                if text == "" {
+                    http.Error(w, "text is required", http.StatusBadRequest)
+                    return
+                }
+                w.WriteHeader(http.StatusCreated)
+                json.NewEncoder(w).Encode(store.Add(text))
+            })
+
+            // Timeouts: without them one slow client can hold a connection forever.
+            srv := &http.Server{
+                Addr:              ":8080",
+                Handler:           mux,
+                ReadHeaderTimeout: 5 * time.Second,
+                ReadTimeout:       10 * time.Second,
+                WriteTimeout:      10 * time.Second,
+                IdleTimeout:       60 * time.Second,
+            }
+
+            go func() {
+                log.Println("listening on :8080")
+                if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+                    log.Fatal(err)
+                }
+            }()
+
+            // Graceful shutdown: stop accepting, finish in-flight requests, exit.
+            stop := make(chan os.Signal, 1)
+            signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+            <-stop
+            ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+            defer cancel()
+            srv.Shutdown(ctx)
+            log.Println("bye")
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="NotesServer.java" data-note="Java 21+, JDK only. Run: java NotesServer.java   then the same curl commands on port 8080">
+        import com.sun.net.httpserver.HttpExchange;
+        import com.sun.net.httpserver.HttpServer;
+
+        import java.io.IOException;
+        import java.net.InetSocketAddress;
+        import java.net.URLDecoder;
+        import java.nio.charset.StandardCharsets;
+        import java.time.Instant;
+        import java.util.List;
+        import java.util.concurrent.CopyOnWriteArrayList;
+        import java.util.concurrent.Executors;
+        import java.util.concurrent.atomic.AtomicLong;
+
+        public class NotesServer {
+
+            // The "one database" of the baseline design, behind an interface.
+            interface Store {
+                Note add(String text);
+                List<Note> list();
+            }
+
+            record Note(long id, String text, Instant at) {
+                String toJson() {
+                    return "{\"id\":%d,\"text\":\"%s\",\"at\":\"%s\"}"
+                            .formatted(id, text.replace("\"", "\\\""), at);
+                }
+            }
+
+            static class MemStore implements Store {
+                private final AtomicLong next = new AtomicLong();
+                private final List<Note> notes = new CopyOnWriteArrayList<>(); // thread-safe reads
+                public Note add(String text) {
+                    Note n = new Note(next.incrementAndGet(), text, Instant.now());
+                    notes.add(n);
+                    return n;
+                }
+                public List<Note> list() { return List.copyOf(notes); }
+            }
+
+            public static void main(String[] args) throws IOException {
+                Store store = new MemStore();
+                HttpServer server = HttpServer.create(new InetSocketAddress(8080), 0);
+                // Virtual threads (Java 21): one cheap thread per request.
+                server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+
+                server.createContext("/healthz", ex -> send(ex, 200, ""));
+                server.createContext("/notes", ex -> {
+                    switch (ex.getRequestMethod()) {
+                        case "GET" -> {
+                            String body = "[" + String.join(",",
+                                    store.list().stream().map(Note::toJson).toList()) + "]";
+                            send(ex, 200, body);
+                        }
+                        case "POST" -> {
+                            String text = queryParam(ex, "text");
+                            if (text == null || text.isBlank()) send(ex, 400, "text is required");
+                            else send(ex, 201, store.add(text).toJson());
+                        }
+                        default -> send(ex, 405, "");
+                    }
+                });
+
+                // Graceful shutdown: give in-flight requests up to 15 s to finish.
+                Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                    System.out.println("shutting down");
+                    server.stop(15);
+                }));
+                server.start();
+                System.out.println("listening on :8080");
+            }
+
+            static String queryParam(HttpExchange ex, String name) {
+                String q = ex.getRequestURI().getRawQuery();
+                if (q == null) return null;
+                for (String pair : q.split("&")) {
+                    String[] kv = pair.split("=", 2);
+                    if (kv[0].equals(name) && kv.length == 2)
+                        return URLDecoder.decode(kv[1], StandardCharsets.UTF_8);
+                }
+                return null;
+            }
+
+            static void send(HttpExchange ex, int status, String body) throws IOException {
+                byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                ex.getResponseHeaders().set("Content-Type", "application/json");
+                ex.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
+                if (bytes.length > 0) try (var os = ex.getResponseBody()) { os.write(bytes); }
+                ex.close();
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="requirements-to-components.js" data-run>
+        // The core idea of the simulation as a tiny rules engine:
+        // each requirement adds components *with a reason*.
+        function design(req) {
+          const parts = [{ c: 'App server', why: 'Runs the business logic' },
+                         { c: 'SQL database', why: 'Default store: relations + transactions' }];
+          const peakQps = (req.dau * 20 / 86400) * 3; // 20 requests/user/day, 3x peak
+
+          if (peakQps > 500 || req.availability >= 0.9999)
+            parts.push({ c: 'Load balancer + 2+ app servers', why: 'One server is a SPOF / at capacity' });
+          if (req.readRatio >= 10 && req.dau >= 1e5)
+            parts.push({ c: 'Cache (Redis)', why: 'Reads dominate; keep hot data in memory' });
+          if (req.media)
+            parts.push({ c: 'Object storage + CDN', why: 'Blobs do not belong in the DB; serve from the edge' });
+          if (req.realtime)
+            parts.push({ c: 'WebSocket gateway', why: 'Server must push to clients' });
+          if (req.async)
+            parts.push({ c: 'Queue + workers', why: 'Slow work must not block requests' });
+          return { peakQps: Math.round(peakQps), parts };
+        }
+
+        const small = design({ dau: 1e3, readRatio: 100, availability: 0.99 });
+        const big = design({ dau: 1e7, readRatio: 100, availability: 0.9999, media: true, async: true });
+
+        console.log('1K DAU   → peak', small.peakQps, 'req/s:', small.parts.map(p => p.c).join(', '));
+        console.log('10M DAU  → peak', big.peakQps, 'req/s');
+        big.parts.forEach(p => console.log('  +', p.c.padEnd(32), '—', p.why));
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <p>The first decisions in any design are about <em>approach</em>, before any specific technology.</p>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Decision</th><th>Choose it when</th><th>Avoid it when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>Start simple</td>
+            <td>New product, uncertain traffic, small team</td>
+            <td>You already know the load (migrating a large existing system)</td>
+            <td>Ship fast; fewer moving parts to break; easy to reason about</td>
+            <td>Some rework when you grow; must watch for the limits</td>
+          </tr>
+          <tr>
+            <td>Design for scale up front</td>
+            <td>Known high load on day one; data that is costly to migrate later (IDs, sharding key)</td>
+            <td>Speculative "we might go viral" scale</td>
+            <td>No painful re-architecture; key decisions made calmly</td>
+            <td>Slower delivery; paying for complexity you may never need</td>
+          </tr>
+          <tr>
+            <td>Monolith first</td>
+            <td>One team, domain still changing</td>
+            <td>Many teams blocked on each other's deploys</td>
+            <td>Simple deploys, local calls, easy refactors</td>
+            <td>Scales as one unit; one bad module can take everything down</td>
+          </tr>
+          <tr>
+            <td>Managed services (RDS, SQS, …)</td>
+            <td>Small ops team; standard needs</td>
+            <td>Extreme scale where cost dominates; strict data residency</td>
+            <td>Backups, failover and patching handled for you</td>
+            <td>Cost at scale, vendor lock-in, fewer tuning knobs</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> The interviewer says "Design Twitter." What do you do first?</summary>
+      <div class="answer">
+        <p>Do not draw anything yet. Narrow the scope: which features matter (post, follow, home timeline, search?), who the users are, and the scale (DAU, posts per day). Agree on non-functional goals: timeline latency, availability, whether a slightly stale timeline is acceptable. Then state your assumptions out loud and write them down. That takes 5–8 minutes and shapes everything after.</p>
+      </div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What is the difference between functional and non-functional requirements?</summary>
+      <div class="answer">
+        <p>Functional requirements describe <em>behaviour</em>: "a user can send a message to a group". Non-functional requirements describe <em>qualities</em>: latency, throughput, availability, durability, consistency, security, cost. Non-functional requirements usually decide the architecture; two systems with identical features can look nothing alike because of them.</p>
+      </div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you decide what to deep-dive on?</summary>
+      <div class="answer">
+        <p>Pick the part that is hardest <em>for this problem</em> and where your design is most at risk: for a URL shortener, unique ID generation and read caching; for a feed, fan-out; for payments, idempotency and the ledger. Offer two candidates and let the interviewer choose: it shows judgment and keeps you aligned with what they want to assess.</p>
+      </div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Two requirements conflict: very low latency and strong consistency across regions. What do you say?</summary>
+      <div class="answer">
+        <p>Name the conflict: strong cross-region consistency needs a round trip between regions (tens to hundreds of ms) on every write, which breaks the latency target. Then ask which matters more per operation. Often you can split: strong consistency for the few operations that need it (balance, inventory) and eventual consistency for the rest (profile, likes). Lesson 13 covers this formally (CAP/PACELC).</p>
+      </div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> How would you present a design so it survives a review?</summary>
+      <div class="answer">
+        <p>Lead with the requirements and the numbers, then the simplest design that meets them, then each addition tied to a requirement. Call out what breaks first at 10× and how you would see it coming (metrics, alerts). List the alternatives you rejected and why. Reviewers trust a design whose limits are stated more than one that claims to have none.</p>
+      </div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-01"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>System design is choosing components, data flow and trade-offs to meet requirements under constraints. There is no single right answer, only justified ones.</li>
+      <li>Follow the loop: requirements → estimates → high-level design → deep dive → trade-offs. Iterate when new numbers appear.</li>
+      <li>Non-functional requirements (scale, latency, availability, consistency) drive the architecture far more than features do.</li>
+      <li>Start with the simplest design that works and add each component only with a stated reason.</li>
+      <li>Always finish with bottlenecks, single points of failure, and what you would monitor.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     3a. Interview stepper
+     Data-driven: each step lists what to ask and what to produce. The time
+     bar shows the step's share of a 45-minute interview.
+     ======================================================================== */
+  var STEPS = [
+    {
+      name: 'Requirements', minutes: 7,
+      ask: ['Which features are in scope? (post photo, follow, feed, likes, comments?)', 'How many daily active users? Growth expected?', 'Read-heavy or write-heavy?', 'Latency target for the feed? Availability target?', 'Is a slightly stale feed acceptable?'],
+      produce: ['Functional list: upload photo, follow, view home feed', 'NFRs: 500M DAU, feed p99 < 300 ms, 99.99% available, eventual consistency OK', 'Out of scope: stories, DMs, ads']
+    },
+    {
+      name: 'Estimates', minutes: 4,
+      ask: ['Uploads per user per day? Average photo size?', 'Feed views per user per day?', 'How long do we keep data?'],
+      produce: ['Writes: 500M × 0.2 / 86,400 ≈ 1.2K uploads/s (≈ 3.5K peak)', 'Reads: 500M × 20 / 86,400 ≈ 116K feed reads/s', 'Storage: 100M photos/day × 2 MB = 200 TB/day → object storage + CDN, not the DB']
+    },
+    {
+      name: 'High-level design', minutes: 13,
+      ask: ['What are the core APIs?', 'What is the data model?', 'How does one request flow end to end?'],
+      produce: ['API: POST /photos, POST /follow, GET /feed?cursor=', 'Data: users, follows, photos (metadata in DB, bytes in object storage)', 'Diagram: client → CDN / LB → API servers → cache → DB; upload → object store; queue → feed workers']
+    },
+    {
+      name: 'Deep dive', minutes: 15,
+      ask: ['Which part is hardest here? Offer two options.', 'Fan-out on write or on read for the feed?', 'How do we handle celebrities with 100M followers?'],
+      produce: ['Hybrid fan-out: push to followers\' feeds for normal users, pull for celebrities at read time', 'Feed cache per user in Redis, capped at the latest ~500 IDs', 'Sharding photos metadata by user_id']
+    },
+    {
+      name: 'Trade-offs', minutes: 6,
+      ask: ['What breaks first at 10×?', 'Single points of failure?', 'What would you monitor?'],
+      produce: ['Bottleneck: fan-out workers during celebrity posts → queue + rate limiting', 'SPOFs removed: multi-AZ DB with failover, 2+ of every service', 'Metrics: feed p99, upload error rate, queue lag, cache hit ratio']
+    }
+  ];
+  var current = 0;
+  var stepperEl = document.getElementById('stepper');
+  var timebarEl = document.getElementById('timebar');
+  var detailEl = document.getElementById('step-detail');
+  var totalMin = STEPS.reduce(function (s, x) { return s + x.minutes; }, 0);
+
+  STEPS.forEach(function (s, i) {
+    stepperEl.appendChild(SD.h('button', {
+      type: 'button', 'data-i': i,
+      html: '<span class="n">Step ' + (i + 1) + ' · ~' + s.minutes + ' min</span>' + SD.esc(s.name),
+      on: { click: function () { current = i; renderStep(); } }
+    }));
+    timebarEl.appendChild(SD.h('span', { style: { width: (s.minutes / totalMin * 100) + '%' }, text: s.minutes + 'm' }));
+  });
+
+  function renderStep() {
+    SD.$$('button', stepperEl).forEach(function (b, i) { b.setAttribute('aria-pressed', String(i === current)); });
+    SD.$$('span', timebarEl).forEach(function (b, i) { b.classList.toggle('on', i <= current); });
+    var s = STEPS[current];
+    var li = function (items) { return items.map(function (t) { return '<li>' + SD.esc(t) + '</li>'; }).join(''); };
+    detailEl.innerHTML =
+      '<div><h4>Ask / decide</h4><ul>' + li(s.ask) + '</ul></div>' +
+      '<div><h4>Write down (Instagram example)</h4><ul>' + li(s.produce) + '</ul></div>';
+    document.getElementById('step-prev').disabled = current === 0;
+    document.getElementById('step-next').disabled = current === STEPS.length - 1;
+  }
+  document.getElementById('step-prev').addEventListener('click', function () { if (current > 0) { current--; renderStep(); } });
+  document.getElementById('step-next').addEventListener('click', function () { if (current < STEPS.length - 1) { current++; renderStep(); } });
+  renderStep();
+
+  /* ========================================================================
+     3b. Requirements → architecture
+     ------------------------------------------------------------------------
+     derive(req) is a pure function: requirements in, a list of components
+     (each with a reason) out. render() draws whatever derive() returns.
+     The rules are simplified rules of thumb, not laws — the point is to see
+     that every box needs a reason.
+     ======================================================================== */
+  var DAU_STEPS = [1e3, 1e4, 1e5, 1e6, 1e7, 1e8];
+  var svg = document.getElementById('arch-svg');
+  var previous = {}; // component ids from the last render, to highlight new ones
+
+  function readReq() {
+    return {
+      dau: DAU_STEPS[+document.getElementById('arch-dau').value],
+      rw: document.getElementById('arch-rw').value,
+      media: document.getElementById('arch-media').checked,
+      realtime: document.getElementById('arch-realtime').checked,
+      async: document.getElementById('arch-async').checked,
+      global: document.getElementById('arch-global').checked,
+      ha: document.getElementById('arch-ha').checked
+    };
+  }
+
+  function derive(r) {
+    // ~20 requests per user per day, peak = 3× average.
+    var peakQps = r.dau * 20 / 86400 * 3;
+    // Assume ~1,000 req/s per app server for a typical API, keep 2 for redundancy if HA.
+    var servers = Math.max(r.ha ? 2 : 1, Math.ceil(peakQps / 1000));
+    if (servers === 1 && peakQps > 300) servers = 2;
+    var writeQps = r.rw === 'read' ? peakQps / 101 : r.rw === 'write' ? peakQps * 10 / 11 : peakQps / 2;
+    var readQps = peakQps - writeQps;
+
+    var c = {}; // id → reason
+    c.client = 'Web and mobile clients.';
+    c.app = servers === 1
+      ? 'One app server handles ~' + Math.round(peakQps) + ' req/s at peak; no need for more yet.'
+      : servers + ' app servers: ~' + SD.fmt.num(peakQps) + ' req/s at peak ÷ ~1K req/s each' + (r.ha ? ', and at least 2 so one can fail.' : '.');
+    c.db = 'A relational database is the default: relations, transactions, mature tooling.';
+    if (servers > 1) c.lb = 'More than one app server → a load balancer spreads traffic and removes dead servers (lesson 09).';
+    if (readQps > 300 && (r.rw !== 'write')) c.cache = 'Reads dominate (' + SD.fmt.num(readQps) + '/s) → cache hot data in memory to cut DB load and latency (lesson 08).';
+    if (readQps > 3000 || r.ha) c.replicas = r.ha ? 'Replicas give a failover target for the primary (lesson 11).' : 'Read replicas take read traffic the cache misses (lesson 11).';
+    if (writeQps > 5000) c.shards = 'Writes ≈ ' + SD.fmt.num(writeQps) + '/s exceed what one primary handles → shard the data (lesson 12).';
+    if (r.media) c.storage = 'Images/videos go to object storage (S3-style), uploaded directly with a presigned URL; the DB keeps only metadata.';
+    if (r.media || r.global || r.dau >= 1e6) c.cdn = r.media ? 'Media is served from a CDN near the user, not from your servers (lesson 14).' : 'Static assets from a CDN cut latency and origin load (lesson 14).';
+    if (r.realtime) c.ws = 'Server must push updates → persistent WebSocket gateway, separate from request/response API servers (lessons 04, 26).';
+    if (r.async || (r.rw === 'write' && r.dau >= 1e6)) c.queue = r.async ? 'Slow work (email, encoding) goes on a queue for workers so requests stay fast (lesson 15).' : 'Write bursts are absorbed by a queue and written by workers at a steady rate (lesson 15).';
+    if (r.global && r.ha) c.region = 'Global + 99.99%: run in two or more regions with failover, route users to the closest (lesson 24).';
+    else if (r.global) c.region = 'Global users: one region for now, CDN at the edge; consider a second region as latency or availability demands.';
+
+    // A rough "complexity" score: each moving part costs operational effort.
+    var weights = { lb: 1, cache: 2, replicas: 2, shards: 4, storage: 1, cdn: 1, ws: 3, queue: 2, region: 4 };
+    var score = 0;
+    Object.keys(c).forEach(function (k) { score += weights[k] || 0; });
+    if (servers > 10) score += 1;
+    return { comps: c, peakQps: peakQps, servers: servers, score: score };
+  }
+
+  // Colour type for the decision list and the order they are listed in.
+  var TYPE = { client: 'client', cdn: 'cdn', lb: 'lb', app: 'server', ws: 'server', cache: 'cache', db: 'db', replicas: 'db', shards: 'db', queue: 'queue', storage: 'storage', region: 'external' };
+  var LABEL = { client: 'Clients', cdn: 'CDN', lb: 'Load balancer', app: 'App servers', ws: 'WebSocket gateway', cache: 'Cache', db: 'Database', replicas: 'Read replicas', shards: 'Sharding', queue: 'Queue + workers', storage: 'Object storage', region: 'Regions' };
+  var ORDER = ['client', 'cdn', 'lb', 'app', 'ws', 'cache', 'db', 'replicas', 'shards', 'storage', 'queue', 'region'];
+
+  function edge(d, opts) {
+    opts = opts || {};
+    return SD.s('path', { class: 'edge' + (opts.cls ? ' ' + opts.cls : ''), d: d, 'marker-end': opts.noArrow ? null : 'url(#sd-arrow)' });
+  }
+  function label(x, y, text) { return SD.s('text', { class: 'edge-label', x: x, y: y, text: text }); }
+
+  function render() {
+    var r = readReq();
+    var d = derive(r);
+    var c = d.comps;
+    svg.innerHTML = '';
+
+    // Region zone first so it sits behind everything.
+    if (c.region && r.ha) {
+      svg.appendChild(SD.s('rect', { class: 'zone', x: 140, y: 96, width: 572, height: 216, rx: 12 }));
+      svg.appendChild(SD.s('text', { class: 'zone-label', x: 152, y: 304, text: 'Region A  ·  mirrored in Region B' }));
+    }
+
+    var edges = SD.s('g');
+    svg.appendChild(edges);
+
+    // --- Nodes ---
+    var nodes = [];
+    nodes.push(SD.svgNode({ type: 'client', x: 16, y: 136, w: 90, h: 48, label: 'Clients' }));
+    if (c.cdn) nodes.push(SD.svgNode({ type: 'cdn', x: 150, y: 28, w: 100, h: 44, label: 'CDN' }));
+    if (c.lb) nodes.push(SD.svgNode({ type: 'lb', x: 150, y: 136, w: 100, h: 48, label: 'Load', sub: 'balancer' }));
+
+    // App servers drawn as a stack when there are several.
+    var app = SD.s('g', { class: 'node server', transform: 'translate(300,124)' });
+    if (d.servers > 1) {
+      app.appendChild(SD.s('rect', { x: 8, y: -8, width: 110, height: 72, rx: 9 }));
+      app.appendChild(SD.s('rect', { x: 4, y: -4, width: 110, height: 72, rx: 9 }));
+    }
+    app.appendChild(SD.s('rect', { width: 110, height: 72, rx: 9 }));
+    app.appendChild(SD.s('text', { x: 55, y: 28, text: 'App server' + (d.servers > 1 ? 's' : '') }));
+    app.appendChild(SD.s('text', { class: 'sub', x: 55, y: 46, text: '× ' + d.servers }));
+    nodes.push(app);
+
+    if (c.ws) nodes.push(SD.svgNode({ type: 'server', x: 300, y: 28, w: 110, h: 44, label: 'WS gateway' }));
+    if (c.cache) nodes.push(SD.svgNode({ type: 'cache', x: 470, y: 28, w: 110, h: 44, label: 'Cache' }));
+    nodes.push(SD.svgNode({ type: 'db', x: 470, y: 136, w: 110, h: 48, label: c.shards ? 'DB shards' : 'SQL DB', sub: c.shards ? '× ' + Math.max(2, Math.ceil(d.peakQps / 50000)) * 2 : 'primary' }));
+    if (c.replicas) nodes.push(SD.svgNode({ type: 'db', x: 612, y: 136, w: 96, h: 48, label: 'Replicas', sub: 'read / failover' }));
+    if (c.storage) nodes.push(SD.svgNode({ type: 'storage', x: 612, y: 28, w: 96, h: 44, label: 'Object store' }));
+    if (c.queue) {
+      nodes.push(SD.svgNode({ type: 'queue', x: 470, y: 238, w: 110, h: 44, label: 'Queue' }));
+      nodes.push(SD.svgNode({ type: 'server', x: 612, y: 238, w: 96, h: 44, label: 'Workers' }));
+    }
+    nodes.forEach(function (n) { svg.appendChild(n); });
+
+    // --- Edges (drawn in the group behind the nodes) ---
+    edges.appendChild(edge(c.lb ? 'M106 160 H148' : 'M106 160 H298'));
+    if (c.lb) edges.appendChild(edge('M250 160 H298'));
+    if (c.cdn) { edges.appendChild(edge('M90 136 L148 66', { cls: 'dashed' })); }
+    if (c.ws) edges.appendChild(edge(c.lb ? 'M240 136 L298 62' : 'M106 150 L298 56', { cls: 'dashed' }));
+    if (c.cache) edges.appendChild(edge('M410 136 L468 64'));
+    edges.appendChild(edge('M410 160 H468'));
+    if (c.replicas) { edges.appendChild(edge('M580 160 H610', { cls: 'dashed' })); }
+    if (c.queue) { edges.appendChild(edge('M410 186 L468 250')); edges.appendChild(edge('M580 260 H610')); }
+    if (c.storage) {
+      // Direct upload from the client (presigned URL) and CDN pulling from storage.
+      edges.appendChild(edge('M50 136 V10 H660 V26', { cls: 'dashed' }));
+      edges.appendChild(label(380, 6, 'direct upload (presigned URL)'));
+      if (c.cdn) edges.appendChild(edge('M250 40 H262 V18 H640 V26', { cls: 'dashed' }));
+    }
+    if (c.lb || c.cache) edges.appendChild(label(c.lb ? 127 : 200, 152, 'HTTPS'));
+
+    // --- Stats ---
+    SD.setStat('arch-qps', SD.fmt.num(d.peakQps));
+    SD.setStat('arch-servers', String(d.servers));
+    var count = Object.keys(c).length;
+    SD.setStat('arch-count', String(count));
+    var cx = d.score <= 2 ? ['Low', 'ok'] : d.score <= 8 ? ['Medium', 'warn'] : ['High', 'bad'];
+    SD.setStat('arch-complexity', cx[0], cx[1]);
+
+    // --- Decision list: why each component exists. New ones flash. ---
+    var list = document.getElementById('arch-decisions');
+    list.innerHTML = '';
+    ORDER.forEach(function (id) {
+      if (!c[id]) return;
+      var li = SD.h('li', { class: previous[id] ? '' : 'new' }, [
+        SD.h('i', { style: { '--c': 'var(--c-' + TYPE[id] + ')' } }),
+        SD.h('span', { html: '<strong>' + SD.esc(LABEL[id]) + '</strong> — ' + SD.esc(c[id]) })
+      ]);
+      list.appendChild(li);
+    });
+    previous = c;
+  }
+
+  // DAU label uses friendly numbers.
+  var dauInput = document.getElementById('arch-dau');
+  function dauLabel() { document.getElementById('arch-dau-out').textContent = SD.fmt.num(DAU_STEPS[+dauInput.value]); }
+  SD.$$('#arch-sim input, #arch-sim select').forEach(function (el) {
+    el.addEventListener('input', function () { dauLabel(); render(); });
+  });
+  document.getElementById('arch-reset').addEventListener('click', function () {
+    dauInput.value = 0;
+    document.getElementById('arch-rw').value = 'read';
+    SD.$$('#arch-sim input[type=checkbox]').forEach(function (cb) { cb.checked = false; });
+    dauLabel(); render();
+  });
+  dauLabel();
+  render();
+
+  /* ========================================================================
+     Quiz
+     ======================================================================== */
+  SD.quiz('#quiz-01', {
+    questions: [
+      {
+        q: 'What should you do in the first minutes of a design interview?',
+        options: ['Draw the high-level architecture', 'Clarify functional and non-functional requirements and scope', 'Pick the database', 'Estimate the number of servers'],
+        answer: 1,
+        explain: 'Requirements drive every later decision. Estimates come second and need the requirements (DAU, read/write mix) as input.'
+      },
+      {
+        q: 'Which of these is a <em>non-functional</em> requirement?',
+        options: ['Users can follow other users', 'Users can delete a post', 'The home feed loads in under 300 ms at p99', 'Admins can ban accounts'],
+        answer: 2,
+        explain: 'Latency is a quality of the system, not a behaviour. The others describe what the system does.'
+      },
+      {
+        q: 'A design for 1K daily users includes Kafka, Redis, 12 microservices and sharded Postgres. What is the main problem?',
+        options: ['Kafka cannot run with Redis', 'Complexity without a requirement that justifies it', 'Postgres cannot be sharded', 'Nothing, it is future-proof'],
+        answer: 1,
+        explain: '1K DAU is a few requests per second; one server and one database handle it. Each extra component adds cost, failure modes and operational work with no benefit yet.'
+      },
+      {
+        q: 'In the simulation, which requirement on its own adds a WebSocket gateway?',
+        options: ['Read-heavy traffic', '99.99% availability', 'Real-time updates', 'Media uploads'],
+        answer: 2,
+        explain: 'Pushing updates from server to client needs a persistent connection. Request/response APIs cannot push on their own.'
+      },
+      {
+        q: 'What belongs in the final "trade-offs" step?',
+        options: ['Writing the code for the API', 'Bottlenecks, single points of failure, what breaks at 10×, monitoring', 'Choosing a programming language', 'Re-asking the requirements from scratch'],
+        answer: 1,
+        explain: 'Wrapping up with the design\'s limits and how you would detect them shows production thinking.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

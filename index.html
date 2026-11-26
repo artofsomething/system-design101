@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>System Design 101 — Course map</title>
+  <meta name="description" content="An interactive System Design course: from a single server to globally distributed, self-healing systems.">
+  <link rel="stylesheet" href="assets/css/course.css">
+  <!-- Order matters: the registry first, then core (which applies the theme before paint). -->
+  <script src="assets/js/course-data.js"></script>
+  <script src="assets/js/core.js"></script>
+</head>
+<body data-root="" data-page="home">
+
+  <div class="home">
+    <section class="hero">
+      <p class="eyebrow">Interactive course · 5 parts · 29 lessons</p>
+      <h1>System Design 101</h1>
+      <p class="lede">
+        From first principles to production thinking. Start with one server and the numbers that matter,
+        grow to distributed data and messaging, then learn how systems adapt — and fail — under real load.
+        Every lesson has a diagram, a simulation you can break, Go and Java code (plus runnable JavaScript), trade-offs, interview questions and a quiz.
+      </p>
+      <div class="hero-actions" id="hero-actions"></div>
+    </section>
+
+    <section class="overview" aria-label="Your progress">
+      <div class="stat"><span class="stat-label">Lessons completed</span><span class="stat-value" id="ov-done">0 / 29</span></div>
+      <div class="stat"><span class="stat-label">Course progress</span><span class="stat-value" id="ov-pct">0%</span></div>
+      <div class="stat"><span class="stat-label">Quizzes taken</span><span class="stat-value" id="ov-quizzes">0</span></div>
+      <div class="stat"><span class="stat-label">Average best quiz score</span><span class="stat-value" id="ov-avg">—</span></div>
+    </section>
+
+    <div id="course-map"></div>
+
+    <section class="figure" aria-labelledby="legend-title">
+      <h3 id="legend-title" class="mt-0">Diagram colour key</h3>
+      <p class="muted mb-0">Every diagram and simulation uses the same colour for the same kind of component.</p>
+      <div class="legend" data-items="client lb server cache db queue cdn storage external"></div>
+    </section>
+
+    <footer class="home-foot">
+      <span>Shortcuts: <kbd>[</kbd> / <kbd>]</kbd> previous / next lesson · <kbd>t</kbd> toggle theme</span>
+      <span class="spacer"></span>
+      <a href="lessons/00-showcase.html">Component showcase</a>
+      <button type="button" class="btn btn-sm btn-danger" id="reset-progress">Reset progress</button>
+    </footer>
+  </div>
+
+  <script>
+    /* Home page rendering. Everything comes from SD_COURSE + SD.progress,
+       so this page updates itself when you finish a lesson in another tab. */
+    SD.ready(function () {
+      var mapEl = document.getElementById('course-map');
+
+      function lessonCard(lesson) {
+        var rec = SD.progress.get(lesson.id);
+        var ready = SD.course.isReady(lesson);
+        var badge = !ready ? '<span class="badge">Coming soon</span>'
+          : rec.done ? '<span class="badge ok">✓ Complete</span>'
+          : rec.quiz ? '<span class="badge warn">Quiz ' + rec.quiz.best + '/' + rec.quiz.total + '</span>'
+          : rec.visitedAt ? '<span class="badge accent">In progress</span>'
+          : '';
+        var inner =
+          '<div class="top"><span class="mono">' + lesson.id + '</span><span>· ~' + lesson.minutes + ' min</span><span class="spacer"></span>' + badge + '</div>' +
+          '<h3>' + SD.esc(lesson.title) + '</h3>' +
+          '<p>' + SD.esc(lesson.summary) + '</p>' +
+          '<div class="sim-line">▶ ' + SD.esc(lesson.sim) + '</div>';
+        var cls = 'lesson-card' + (rec.done ? ' done' : '') + (ready ? '' : ' locked');
+        return ready
+          ? '<a class="' + cls + '" href="' + lesson.file + '">' + inner + '</a>'
+          : '<div class="' + cls + '" aria-disabled="true">' + inner + '</div>';
+      }
+
+      function render() {
+        var st = SD.progress.stats();
+        document.getElementById('ov-done').textContent = st.done + ' / ' + st.total;
+        document.getElementById('ov-pct').textContent = st.percent + '%';
+        document.getElementById('ov-quizzes').textContent = st.quizzesTaken;
+        document.getElementById('ov-avg').textContent = st.quizAverage === null ? '—' : Math.round(st.quizAverage * 100) + '%';
+
+        // Primary action: continue the last lesson, else the first ready lesson.
+        var first = SD.course.lessons.filter(SD.course.isReady)[0];
+        var cont = st.lastLesson && SD.course.isReady(st.lastLesson) ? st.lastLesson : null;
+        var actions = '';
+        if (cont) actions += '<a class="btn btn-primary" href="' + cont.file + '">Continue: ' + cont.id + ' · ' + SD.esc(cont.title) + '</a>';
+        else if (first) actions += '<a class="btn btn-primary" href="' + first.file + '">Start lesson 01</a>';
+        else actions += '<span class="badge accent">Lessons are being published part by part</span>';
+        actions += '<a class="btn" href="lessons/00-showcase.html">See the component showcase</a>';
+        document.getElementById('hero-actions').innerHTML = actions;
+
+        mapEl.innerHTML = SD.course.data.parts.map(function (part) {
+          var ps = SD.progress.partStats(part);
+          var pct = Math.round((ps.done / ps.total) * 100);
+          return '<section class="part-block" aria-labelledby="part-' + part.id + '">' +
+            '<div class="part-head"><div>' +
+            '<p class="eyebrow">Part ' + part.number + (part.ready ? '' : ' · coming soon') + '</p>' +
+            '<h2 id="part-' + part.id + '">' + SD.esc(part.title) + '</h2>' +
+            '<p>' + SD.esc(part.blurb) + '</p></div>' +
+            '<div class="part-progress">' + ps.done + ' of ' + ps.total + ' complete<div class="progress"><span style="width:' + pct + '%"></span></div></div>' +
+            '</div>' +
+            '<div class="lesson-grid">' + part.lessons.map(lessonCard).join('') + '</div>' +
+            '</section>';
+        }).join('');
+      }
+
+      render();
+      window.addEventListener('sd:progress', render);
+
+      document.getElementById('reset-progress').addEventListener('click', function () {
+        if (confirm('Reset all lesson progress and quiz scores? This cannot be undone.')) {
+          SD.progress.reset();
+          SD.toast('Progress reset.');
+        }
+      });
+
+      if (!SD.store.available) {
+        SD.toast('Your browser is blocking localStorage, so progress will only last until you close this tab.', 'warn', 6000);
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>03 · Back-of-the-Envelope Estimation — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .calc input[type=number] { width: 100%; }
+    .calc .ctl-label output { color: var(--text-3); }
+    .group-title { grid-column: 1 / -1; margin: var(--s-2) 0 calc(-1 * var(--s-2)); font-size: var(--fs-xs); font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); }
+    .math { margin-top: var(--s-4); padding: var(--s-3) var(--s-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--code-bg); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.8; overflow-x: auto; white-space: nowrap; }
+    .math .k { color: var(--text-3); }
+    .math .r { color: var(--accent); font-weight: 700; }
+    .signals { list-style: none; padding: 0; margin: var(--s-4) 0 0; display: grid; gap: var(--s-2); }
+    .signals li { padding: var(--s-2) var(--s-3); border-radius: var(--radius); border: 1px solid var(--border); border-left-width: 3px; font-size: var(--fs-sm); background: var(--surface); }
+    .signals li.ok { border-left-color: var(--ok); }
+    .signals li.warn { border-left-color: var(--warn); }
+    .signals li.bad { border-left-color: var(--bad); }
+  </style>
+</head>
+<body data-root="../" data-lesson="03">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Back-of-the-envelope estimation turns requirements into rough numbers (requests per second, storage, bandwidth, servers) in a few minutes, with round figures. The goal is the right <strong>order of magnitude</strong>, not precision. Whether you need 30 or 40 servers rarely matters; whether you need 3 or 3,000 changes the whole design.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🍽️</span>
+      <div><span class="title">Analogy: catering a wedding</span>
+        <p>You don't know exactly how much each guest will eat. But 200 guests × ~3 dishes, plus 30% because everyone eats at the same time, tells you whether you need one kitchen or three. Estimation for systems is the same: users × actions × size, plus a peak factor.</p>
+      </div>
+    </div>
+
+    <h3>The method</h3>
+    <ol>
+      <li><strong>Traffic:</strong> DAU × requests per user per day = requests/day. Divide by 86,400 (round to <strong>10<sup>5</sup></strong>) for average QPS. Multiply by a <strong>peak factor</strong> (2–5×; traffic is not flat across the day).</li>
+      <li><strong>Split reads and writes.</strong> They scale differently: reads are cached and replicated, writes hit the primary.</li>
+      <li><strong>Storage:</strong> writes/day × bytes per write × 365 × years × replication factor. Separate small records (DB) from blobs (object storage).</li>
+      <li><strong>Bandwidth:</strong> QPS × payload size, inbound (writes) and outbound (reads).</li>
+      <li><strong>Memory for cache:</strong> traffic is skewed (the 80/20 rule), so caching ~20% of a day's read data usually serves most reads.</li>
+      <li><strong>Servers:</strong> peak QPS ÷ what one server handles, plus headroom for failures.</li>
+    </ol>
+
+    <h3>Handy conversions</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Fact</th><th>Round value to use</th></tr></thead>
+        <tbody>
+          <tr><td>Seconds per day</td><td>86,400 ≈ <strong>10<sup>5</sup></strong></td></tr>
+          <tr><td>1M requests / day</td><td>≈ <strong>12 req/s</strong> average</td></tr>
+          <tr><td>1B requests / day</td><td>≈ <strong>12K req/s</strong> average</td></tr>
+          <tr><td>Seconds per month / year</td><td>≈ 2.5M / ≈ 31.5M (≈ π × 10<sup>7</sup>)</td></tr>
+          <tr><td>KB → MB → GB → TB → PB</td><td>each step ×1,000 (10<sup>3</sup>)</td></tr>
+          <tr><td>1 Gbps network link</td><td>≈ 125 MB/s</td></tr>
+          <tr><td>ASCII character / UUID / timestamp</td><td>1 byte / 16 bytes (36 as text) / 8 bytes</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Latency numbers worth knowing</h3>
+    <p>Approximate and hardware-dependent, but the <em>ratios</em> stay true: memory is ~1,000× faster than SSD, which is far faster than crossing an ocean.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Operation</th><th>Time</th><th>Compared to memory read</th></tr></thead>
+        <tbody>
+          <tr><td>L1 cache reference</td><td>~1 ns</td><td>100× faster</td></tr>
+          <tr><td>Main memory reference</td><td>~100 ns</td><td>1×</td></tr>
+          <tr><td>Read 1 MB sequentially from memory</td><td>~10–50 µs</td><td></td></tr>
+          <tr><td>SSD random read (4 KB)</td><td>~20–100 µs</td><td>~500×</td></tr>
+          <tr><td>Round trip inside a data centre</td><td>~0.5 ms</td><td>~5,000×</td></tr>
+          <tr><td>Redis GET over the network</td><td>~0.5–1 ms</td><td></td></tr>
+          <tr><td>Simple indexed SQL query</td><td>~1–5 ms</td><td></td></tr>
+          <tr><td>HDD seek</td><td>~10 ms</td><td>100,000×</td></tr>
+          <tr><td>Round trip US East ↔ Europe</td><td>~80 ms</td><td></td></tr>
+          <tr><td>Round trip US ↔ Australia</td><td>~150–200 ms</td><td>~2,000,000×</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Rough capacity of one machine</h3>
+    <p>For a typical modern server and a simple workload. Real numbers depend heavily on the query and payload, so treat these as starting points:</p>
+    <ul>
+      <li>Stateless API server (Go, Java, Node): <strong>~1K–10K req/s</strong> for simple endpoints.</li>
+      <li>PostgreSQL / MySQL primary: <strong>~5K–20K simple writes/s</strong>, tens of thousands of indexed reads/s. Comfortable up to a few TB.</li>
+      <li>Redis: <strong>~100K+ ops/s</strong> per node, limited by RAM (tens to hundreds of GB).</li>
+      <li>Kafka broker: hundreds of MB/s.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Say your assumptions out loud</span>
+        <p>"I'll assume 100M DAU, each reading 50 items and posting 1 per day, average post 1 KB." Round aggressively (86,400 → 100,000). The interviewer cares that the method is sound and that you act on the result: "about 60K reads/s at peak, so we need a cache and read replicas".</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 260" role="img" aria-label="Estimation flow: daily users times requests per user gives requests per day, divided by 86,400 gives average QPS, times peak factor gives peak QPS, divided by per-server capacity gives servers. A second branch: writes per day times size times days times replicas gives storage.">
+        <text class="zone-label" x="10" y="20">Traffic</text>
+        <g class="node client" transform="translate(10,40)"><rect width="104" height="52" rx="9"/><text x="52" y="18">DAU</text><text class="sub" x="52" y="36">100M users</text></g>
+        <g class="node external" transform="translate(150,40)"><rect width="114" height="52" rx="9"/><text x="57" y="18">Requests/day</text><text class="sub" x="57" y="36">× 20 = 2B</text></g>
+        <g class="node lb" transform="translate(300,40)"><rect width="104" height="52" rx="9"/><text x="52" y="18">Avg QPS</text><text class="sub" x="52" y="36">÷ 10⁵ ≈ 20K</text></g>
+        <g class="node lb" transform="translate(440,40)"><rect width="104" height="52" rx="9"/><text x="52" y="18">Peak QPS</text><text class="sub" x="52" y="36">× 3 ≈ 60K</text></g>
+        <g class="node server" transform="translate(580,40)"><rect width="130" height="52" rx="9"/><text x="65" y="18">Servers</text><text class="sub" x="65" y="36">÷ 2K/server ≈ 30 (+N)</text></g>
+        <path class="edge" d="M114 66 H148" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M264 66 H298" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M404 66 H438" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M544 66 H578" marker-end="url(#sd-arrow)"/>
+
+        <text class="zone-label" x="10" y="140">Storage</text>
+        <g class="node queue" transform="translate(10,160)"><rect width="104" height="52" rx="9"/><text x="52" y="18">Writes/day</text><text class="sub" x="52" y="36">100M posts</text></g>
+        <g class="node external" transform="translate(150,160)"><rect width="114" height="52" rx="9"/><text x="57" y="18">Bytes/day</text><text class="sub" x="57" y="36">× 1 KB = 100 GB</text></g>
+        <g class="node db" transform="translate(300,160)"><rect width="104" height="52" rx="9"/><text x="52" y="18">Per year</text><text class="sub" x="52" y="36">× 365 ≈ 36 TB</text></g>
+        <g class="node db" transform="translate(440,160)"><rect width="104" height="52" rx="9"/><text x="52" y="18">5 years × 3</text><text class="sub" x="52" y="36">≈ 550 TB</text></g>
+        <g class="node storage" transform="translate(580,160)"><rect width="130" height="52" rx="9"/><text x="65" y="18">Decision</text><text class="sub" x="65" y="36">shard / object storage</text></g>
+        <path class="edge" d="M114 186 H148" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M264 186 H298" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M404 186 H438" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M544 186 H578" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M62 92 V126 H62 V158" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="96" y="130">write share</text>
+        <text class="label muted" x="360" y="250" text-anchor="middle">Every arrow is one multiplication or division you can do out loud.</text>
+      </svg>
+      <figcaption>Figure 1 — Two chains of arithmetic from the same assumptions. The last box is the point: numbers lead to decisions.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>A live capacity calculator. Pick a preset or type your own numbers. Every result shows its arithmetic, and the "what this means" list turns the numbers into design decisions.</p>
+
+    <div class="sim calc" id="est-sim">
+      <div class="sim-head">
+        <h3>Capacity calculator</h3>
+        <span class="spacer"></span>
+        <label class="ctl" style="flex-direction: row; align-items: center; gap: var(--s-2)">
+          <span class="muted">Preset</span>
+          <select id="est-preset">
+            <option value="twitter">Microblog (Twitter-like)</option>
+            <option value="url">URL shortener</option>
+            <option value="chat">Chat app</option>
+            <option value="photos">Photo sharing</option>
+            <option value="startup">Early-stage SaaS</option>
+          </select>
+        </label>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid" id="est-inputs">
+          <div class="group-title">Traffic</div>
+          <label class="ctl"><span class="ctl-label">Daily active users <output id="o-dau"></output></span><input type="number" id="dau" min="1" step="1000"></label>
+          <label class="ctl"><span class="ctl-label">Reads per user / day</span><input type="number" id="reads" min="0" step="1"></label>
+          <label class="ctl"><span class="ctl-label">Writes per user / day</span><input type="number" id="writes" min="0" step="0.1"></label>
+          <label class="ctl"><span class="ctl-label">Peak factor <output for="peak"></output></span><input type="range" id="peak" min="1" max="10" step="0.5" data-format="x"></label>
+
+          <div class="group-title">Data size</div>
+          <label class="ctl"><span class="ctl-label">Bytes per write (record) <output id="o-wsize"></output></span><input type="number" id="wsize" min="1" step="100"></label>
+          <label class="ctl"><span class="ctl-label">Writes with media <output for="mediaPct"></output></span><input type="range" id="mediaPct" min="0" max="1" step="0.05" data-format="pct"></label>
+          <label class="ctl"><span class="ctl-label">Media size (KB) <output id="o-msize"></output></span><input type="number" id="msize" min="0" step="50"></label>
+          <label class="ctl"><span class="ctl-label">Bytes per read response <output id="o-rsize"></output></span><input type="number" id="rsize" min="1" step="100"></label>
+
+          <div class="group-title">Retention & infrastructure</div>
+          <label class="ctl"><span class="ctl-label">Retention <output for="years"></output></span><input type="range" id="years" min="1" max="10" step="1" data-unit=" years"></label>
+          <label class="ctl"><span class="ctl-label">Replication factor <output for="repl"></output></span><input type="range" id="repl" min="1" max="5" step="1" data-format="x"></label>
+          <label class="ctl"><span class="ctl-label">Hot data cached <output for="hot"></output></span><input type="range" id="hot" min="0.05" max="0.5" step="0.05" data-format="pct"></label>
+          <label class="ctl"><span class="ctl-label">Req/s one app server handles</span><input type="number" id="cap" min="50" step="100"></label>
+        </div>
+
+        <div class="stats" id="est-results">
+          <div class="stat"><span class="stat-label">Read QPS (avg → peak)</span><span class="stat-value" id="r-rqps">—</span></div>
+          <div class="stat"><span class="stat-label">Write QPS (avg → peak)</span><span class="stat-value" id="r-wqps">—</span></div>
+          <div class="stat"><span class="stat-label">New data / day</span><span class="stat-value" id="r-day">—</span></div>
+          <div class="stat"><span class="stat-label">Total storage (all copies)</span><span class="stat-value" id="r-total">—</span></div>
+          <div class="stat"><span class="stat-label">Ingress (peak)</span><span class="stat-value" id="r-in">—</span></div>
+          <div class="stat"><span class="stat-label">Egress (peak)</span><span class="stat-value" id="r-out">—</span></div>
+          <div class="stat"><span class="stat-label">Cache memory</span><span class="stat-value" id="r-cache">—</span></div>
+          <div class="stat"><span class="stat-label">App servers (peak, N+1)</span><span class="stat-value" id="r-servers">—</span></div>
+        </div>
+
+        <details class="qa" style="margin-top: var(--s-4)" open>
+          <summary>Show the math</summary>
+          <div class="answer"><div class="math" id="est-math"></div></div>
+        </details>
+
+        <h4 style="margin-top: var(--s-5)">What this means for the design</h4>
+        <ul class="signals" id="est-signals" aria-live="polite"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The calculator's core as a function you can reuse in a design doc or a capacity-planning script. Inputs are assumptions; outputs are the numbers you reason about.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="estimate.go" data-note="Run: go run estimate.go">
+        package main
+
+        import (
+            "fmt"
+            "math"
+        )
+
+        type Assumptions struct {
+            DAU            float64
+            ReadsPerUser   float64 // per day
+            WritesPerUser  float64 // per day
+            PeakFactor     float64
+            BytesPerWrite  float64
+            BytesPerRead   float64
+            RetentionYears float64
+            Replication    float64
+            ServerCapacity float64 // req/s one app server handles
+        }
+
+        type Estimate struct {
+            PeakReadQPS, PeakWriteQPS float64
+            StoragePerDay, TotalBytes float64
+            EgressBytesPerSec         float64
+            Servers                   int
+        }
+
+        const secondsPerDay = 86_400
+
+        func Calc(a Assumptions) Estimate {
+            readQPS := a.DAU * a.ReadsPerUser / secondsPerDay
+            writeQPS := a.DAU * a.WritesPerUser / secondsPerDay
+            peakR, peakW := readQPS*a.PeakFactor, writeQPS*a.PeakFactor
+
+            perDay := a.DAU * a.WritesPerUser * a.BytesPerWrite
+            total := perDay * 365 * a.RetentionYears * a.Replication
+
+            servers := int(math.Ceil((peakR+peakW)/a.ServerCapacity)) + 1 // N+1 headroom
+            return Estimate{peakR, peakW, perDay, total, peakR * a.BytesPerRead, servers}
+        }
+
+        // human prints 1234567 as "1.2M" — estimates should look rough.
+        func human(v float64) string {
+            for _, u := range []struct {
+                f float64
+                s string
+            }{{1e15, "P"}, {1e12, "T"}, {1e9, "G"}, {1e6, "M"}, {1e3, "K"}} {
+                if v >= u.f {
+                    return fmt.Sprintf("%.1f%s", v/u.f, u.s)
+                }
+            }
+            return fmt.Sprintf("%.0f", v)
+        }
+
+        func main() {
+            e := Calc(Assumptions{
+                DAU: 200e6, ReadsPerUser: 100, WritesPerUser: 2, PeakFactor: 3,
+                BytesPerWrite: 1_000, BytesPerRead: 10_000,
+                RetentionYears: 5, Replication: 3, ServerCapacity: 2_000,
+            })
+            fmt.Printf("peak reads   %s/s\n", human(e.PeakReadQPS))
+            fmt.Printf("peak writes  %s/s\n", human(e.PeakWriteQPS))
+            fmt.Printf("storage/day  %sB\n", human(e.StoragePerDay))
+            fmt.Printf("5y storage   %sB (×3 copies)\n", human(e.TotalBytes))
+            fmt.Printf("peak egress  %sB/s\n", human(e.EgressBytesPerSec))
+            fmt.Printf("app servers  %d\n", e.Servers)
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="Estimate.java" data-note="Run: java Estimate.java   (Java 21+)">
+        public class Estimate {
+
+            record Assumptions(double dau, double readsPerUser, double writesPerUser,
+                               double peakFactor, double bytesPerWrite, double bytesPerRead,
+                               double retentionYears, double replication, double serverCapacity) {}
+
+            record Result(double peakReadQps, double peakWriteQps, double storagePerDay,
+                          double totalBytes, double egressBytesPerSec, int servers) {}
+
+            static final double SECONDS_PER_DAY = 86_400;
+
+            static Result calc(Assumptions a) {
+                double readQps = a.dau() * a.readsPerUser() / SECONDS_PER_DAY;
+                double writeQps = a.dau() * a.writesPerUser() / SECONDS_PER_DAY;
+                double peakR = readQps * a.peakFactor(), peakW = writeQps * a.peakFactor();
+
+                double perDay = a.dau() * a.writesPerUser() * a.bytesPerWrite();
+                double total = perDay * 365 * a.retentionYears() * a.replication();
+
+                int servers = (int) Math.ceil((peakR + peakW) / a.serverCapacity()) + 1; // N+1
+                return new Result(peakR, peakW, perDay, total, peakR * a.bytesPerRead(), servers);
+            }
+
+            // Estimates should look rough: 1234567 -> "1.2M".
+            static String human(double v) {
+                String[] units = {"P", "T", "G", "M", "K"};
+                double[] factors = {1e15, 1e12, 1e9, 1e6, 1e3};
+                for (int i = 0; i < units.length; i++)
+                    if (v >= factors[i]) return "%.1f%s".formatted(v / factors[i], units[i]);
+                return "%.0f".formatted(v);
+            }
+
+            public static void main(String[] args) {
+                Result r = calc(new Assumptions(200e6, 100, 2, 3, 1_000, 10_000, 5, 3, 2_000));
+                System.out.println("peak reads   " + human(r.peakReadQps()) + "/s");
+                System.out.println("peak writes  " + human(r.peakWriteQps()) + "/s");
+                System.out.println("storage/day  " + human(r.storagePerDay()) + "B");
+                System.out.println("5y storage   " + human(r.totalBytes()) + "B (x3 copies)");
+                System.out.println("peak egress  " + human(r.egressBytesPerSec()) + "B/s");
+                System.out.println("app servers  " + r.servers());
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="estimate.js" data-run>
+        // Change the numbers and press Run again.
+        const SECONDS_PER_DAY = 86_400;
+
+        function estimate(a) {
+          const readQps = (a.dau * a.readsPerUser) / SECONDS_PER_DAY;
+          const writeQps = (a.dau * a.writesPerUser) / SECONDS_PER_DAY;
+          const peakR = readQps * a.peakFactor, peakW = writeQps * a.peakFactor;
+          const perDay = a.dau * a.writesPerUser * a.bytesPerWrite;
+          return {
+            peakR, peakW, perDay,
+            total: perDay * 365 * a.retentionYears * a.replication,
+            egress: peakR * a.bytesPerRead,
+            servers: Math.ceil((peakR + peakW) / a.serverCapacity) + 1,
+          };
+        }
+
+        const human = (v) => {
+          for (const [f, s] of [[1e15, 'P'], [1e12, 'T'], [1e9, 'G'], [1e6, 'M'], [1e3, 'K']])
+            if (v >= f) return (v / f).toFixed(1) + s;
+          return v.toFixed(0);
+        };
+
+        const e = estimate({
+          dau: 200e6, readsPerUser: 100, writesPerUser: 2, peakFactor: 3,
+          bytesPerWrite: 1_000, bytesPerRead: 10_000, retentionYears: 5,
+          replication: 3, serverCapacity: 2_000,
+        });
+        console.log('peak reads ', human(e.peakR) + '/s');
+        console.log('peak writes', human(e.peakW) + '/s');
+        console.log('storage/day', human(e.perDay) + 'B');
+        console.log('5y storage ', human(e.total) + 'B (x3 copies)');
+        console.log('peak egress', human(e.egress) + 'B/s =', human(e.egress * 8) + 'bps');
+        console.log('app servers', e.servers);
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Rough round numbers</td><td>Interviews, early design, choosing between architectures</td><td>Buying hardware, signing cloud commitments</td><td>Fast; keeps focus on orders of magnitude</td><td>Can hide a 2–3× error that matters for cost</td></tr>
+          <tr><td>Provision for peak</td><td>Traffic is spiky and latency matters</td><td>Batch workloads that can wait</td><td>No overload at peak</td><td>Idle capacity (and cost) most of the day; autoscaling helps (lesson 20)</td></tr>
+          <tr><td>Provision for average + queue</td><td>Work can be delayed (emails, reports, encoding)</td><td>User is waiting for the response</td><td>Much cheaper; smooths bursts</td><td>Higher latency at peak; queue must be monitored</td></tr>
+          <tr><td>Benchmark instead of estimate</td><td>Before launch, when one component dominates cost</td><td>Very early, when requirements still move</td><td>Real numbers for your code and data</td><td>Takes days; benchmark ≠ production traffic</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Estimate the QPS for a service with 50M DAU where each user makes 20 requests a day.</summary>
+      <div class="answer"><p>50M × 20 = 1B requests/day. 1B ÷ 10<sup>5</sup> ≈ 10K req/s average (exactly ~11.6K). With a 3× peak factor, ~30–35K req/s at peak. Then say what it means: at ~2K req/s per server that is ~15–20 app servers at peak, and the database needs a cache in front of it if most of these are reads.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why do we apply a peak factor?</summary>
+      <div class="answer"><p>Traffic follows the day (lunch, evenings), weekly cycles and events (a match, a sale, a push notification). A system sized for the daily average falls over at peak. 2–3× is a common starting assumption; event-driven products (ticketing, sports) can see 10× or more.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Estimate storage for 5 years of a photo app: 10M photos uploaded per day at 2 MB each.</summary>
+      <div class="answer"><p>10M × 2 MB = 20 TB/day. × 365 ≈ 7.3 PB/year. × 5 ≈ 36 PB, and with 3× replication (or ~1.5× with erasure coding) ~55–110 PB. Conclusion: object storage, never a database; tiered storage for old photos; and thumbnails/variants add maybe 20–30% more.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How much memory do you need to cache a day's hot data?</summary>
+      <div class="answer"><p>Apply the 80/20 rule: about 20% of items get 80% of reads. Estimate the daily read volume (reads/day × response size) and take ~20%. For 1B reads/day of 1 KB that is 1 TB × 0.2 = 200 GB: a small Redis cluster. It is an upper bound, since many reads hit the same items.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Your estimate says 3 servers, but production needed 30. What usually went wrong?</summary>
+      <div class="answer"><p>Typical causes: per-request cost was far higher than a "hello world" benchmark (serialisation, ORM, N+1 queries); fan-out (one user request → many internal calls); background traffic not counted (crawlers, retries, health checks, mobile clients polling); peak much spikier than assumed; and headroom for failure and deploys forgotten. Fix: benchmark the real endpoint, count internal requests, and measure the peak-to-average ratio from logs.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-03"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Aim for the right order of magnitude, using round numbers: a day ≈ 10<sup>5</sup> s, 1M/day ≈ 12/s.</li>
+      <li>Estimate traffic (avg and peak), storage, bandwidth and memory, with reads and writes counted separately.</li>
+      <li>Always apply a peak factor and replication factor; forgetting them is the most common error.</li>
+      <li>Know the latency ladder: memory ≪ SSD ≪ network ≪ cross-continent.</li>
+      <li>An estimate is only useful if it leads to a decision: cache, shard, object storage, CDN, or "one server is fine".</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Capacity calculator
+     ------------------------------------------------------------------------
+     read() collects inputs → calc() is pure arithmetic → render() shows
+     results, the worked math, and design signals (thresholds are rules of
+     thumb from the concept section).
+     ======================================================================== */
+  var PRESETS = {
+    twitter: { dau: 200e6, reads: 100, writes: 2, peak: 3, wsize: 300, mediaPct: 0.2, msize: 500, rsize: 10000, years: 5, repl: 3, hot: 0.2, cap: 2000 },
+    url:     { dau: 10e6, reads: 30, writes: 0.3, peak: 3, wsize: 500, mediaPct: 0, msize: 0, rsize: 500, years: 10, repl: 3, hot: 0.2, cap: 5000 },
+    chat:    { dau: 50e6, reads: 80, writes: 40, peak: 2.5, wsize: 200, mediaPct: 0.05, msize: 300, rsize: 1000, years: 5, repl: 3, hot: 0.1, cap: 3000 },
+    photos:  { dau: 500e6, reads: 20, writes: 0.2, peak: 3, wsize: 1000, mediaPct: 1, msize: 2000, rsize: 200000, years: 5, repl: 3, hot: 0.2, cap: 2000 },
+    startup: { dau: 5000, reads: 40, writes: 5, peak: 4, wsize: 2000, mediaPct: 0.02, msize: 500, rsize: 5000, years: 3, repl: 2, hot: 0.3, cap: 1000 }
+  };
+  var FIELDS = ['dau', 'reads', 'writes', 'peak', 'wsize', 'mediaPct', 'msize', 'rsize', 'years', 'repl', 'hot', 'cap'];
+  var F = SD.fmt;
+
+  function el(id) { return document.getElementById(id); }
+
+  function applyPreset(name) {
+    var p = PRESETS[name];
+    FIELDS.forEach(function (f) {
+      el(f).value = p[f];
+      el(f).dispatchEvent(new Event('input')); // refresh <output> labels
+    });
+    render();
+  }
+
+  function read() {
+    var a = {};
+    FIELDS.forEach(function (f) { a[f] = Math.max(0, parseFloat(el(f).value) || 0); });
+    a.cap = Math.max(1, a.cap);
+    a.peak = Math.max(1, a.peak);
+    return a;
+  }
+
+  function calc(a) {
+    var r = {};
+    r.readsDay = a.dau * a.reads;
+    r.writesDay = a.dau * a.writes;
+    r.rqps = r.readsDay / 86400;
+    r.wqps = r.writesDay / 86400;
+    r.prqps = r.rqps * a.peak;
+    r.pwqps = r.wqps * a.peak;
+
+    r.recordDay = r.writesDay * a.wsize;                      // DB bytes/day
+    r.mediaDay = r.writesDay * a.mediaPct * a.msize * 1000;   // blob bytes/day
+    r.day = r.recordDay + r.mediaDay;
+    r.recordTotal = r.recordDay * 365 * a.years * a.repl;
+    r.mediaTotal = r.mediaDay * 365 * a.years * a.repl;
+    r.total = r.recordTotal + r.mediaTotal;
+
+    r.ingress = (r.day / 86400) * a.peak;                     // bytes/s at peak
+    r.egress = r.prqps * a.rsize;                             // bytes/s at peak
+    r.cache = r.readsDay * a.rsize * a.hot;                   // bytes (upper bound)
+    r.servers = Math.ceil((r.prqps + r.pwqps) / a.cap) + 1;   // N+1 headroom
+    return r;
+  }
+
+  // Design signals: each rule returns [level, message] or null.
+  function signals(a, r) {
+    var out = [];
+    if (r.prqps + r.pwqps < 500 && r.total < 1e12) out.push(['ok', 'Peak traffic is ~' + F.num(r.prqps + r.pwqps) + ' req/s and storage under 1 TB: one app server (two for redundancy) and one database are enough. Don\'t over-build.']);
+    if (r.pwqps > 5000) out.push(['bad', 'Peak writes ≈ ' + F.num(r.pwqps) + '/s: more than one relational primary handles comfortably → shard, batch writes, or buffer through a queue (lessons 12, 15).']);
+    else if (r.pwqps > 1000) out.push(['warn', 'Peak writes ≈ ' + F.num(r.pwqps) + '/s: fine for a tuned primary, but watch index count and write amplification.']);
+    if (r.prqps > 20000) out.push(['bad', 'Peak reads ≈ ' + F.num(r.prqps) + '/s → a cache in front of the DB is mandatory, plus read replicas for misses (lessons 08, 11).']);
+    else if (r.prqps > 2000) out.push(['warn', 'Peak reads ≈ ' + F.num(r.prqps) + '/s → a cache will cut DB load and latency significantly.']);
+    if (r.recordTotal / a.repl > 5e12) out.push(['bad', 'Structured data reaches ' + F.bytes(r.recordTotal / a.repl) + ' (one copy) over ' + a.years + ' years → too big for one DB node; plan sharding or a distributed store.']);
+    if (r.mediaTotal > 0) out.push([r.mediaTotal > 1e15 ? 'bad' : 'warn', 'Media totals ' + F.bytes(r.mediaTotal) + ' with copies → object storage (S3-style), never the database. Consider tiering old files to cold storage.']);
+    if (r.egress * 8 > 10e9) out.push(['bad', 'Peak egress ≈ ' + F.bps(r.egress * 8) + ' → a CDN is essential; serving this from your origin is slow and very expensive (lesson 14).']);
+    else if (r.egress * 8 > 1e9) out.push(['warn', 'Peak egress ≈ ' + F.bps(r.egress * 8) + ' exceeds a 1 Gbps link → spread across servers and put static/media content on a CDN.']);
+    if (r.cache > 512e9) out.push(['warn', 'Cache needs ~' + F.bytes(r.cache) + ' → a distributed cache cluster, sharded by key.']);
+    if (r.servers > 50) out.push(['warn', r.servers + ' app servers at peak → autoscaling saves a lot of money off-peak (lesson 20).']);
+    if (a.writes > 0 && a.reads / a.writes >= 50) out.push(['ok', 'Read:write ≈ ' + Math.round(a.reads / a.writes) + ':1 — strongly read-heavy, so caching and replicas give you the most leverage.']);
+    if (a.writes > 0 && a.reads / a.writes <= 3) out.push(['warn', 'Read:write ≈ ' + (a.reads / a.writes).toFixed(1) + ':1 — write-heavy; caching helps less, so write path design (partitioning, queues, LSM-tree stores) matters more.']);
+    return out;
+  }
+
+  function line(k, expr, result) {
+    return '<div><span class="k">' + SD.esc(k.padEnd(18, ' ')).replace(/ /g, '&nbsp;') + '</span>' + SD.esc(expr) + ' = <span class="r">' + SD.esc(result) + '</span></div>';
+  }
+
+  function render() {
+    var a = read(), r = calc(a);
+
+    // Friendly labels beside raw number inputs.
+    el('o-dau').textContent = F.num(a.dau);
+    el('o-wsize').textContent = F.bytes(a.wsize);
+    el('o-msize').textContent = F.bytes(a.msize * 1000);
+    el('o-rsize').textContent = F.bytes(a.rsize);
+
+    SD.setStat('r-rqps', F.num(r.rqps) + ' → ' + F.num(r.prqps) + '/s', r.prqps > 20000 ? 'bad' : r.prqps > 2000 ? 'warn' : 'ok');
+    SD.setStat('r-wqps', F.num(r.wqps) + ' → ' + F.num(r.pwqps) + '/s', r.pwqps > 5000 ? 'bad' : r.pwqps > 1000 ? 'warn' : 'ok');
+    SD.setStat('r-day', F.bytes(r.day));
+    SD.setStat('r-total', F.bytes(r.total), r.total > 1e15 ? 'bad' : r.total > 1e13 ? 'warn' : null);
+    SD.setStat('r-in', F.bps(r.ingress * 8));
+    SD.setStat('r-out', F.bps(r.egress * 8), r.egress * 8 > 10e9 ? 'bad' : r.egress * 8 > 1e9 ? 'warn' : null);
+    SD.setStat('r-cache', F.bytes(r.cache));
+    SD.setStat('r-servers', F.int(r.servers));
+
+    el('est-math').innerHTML = [
+      line('reads/day', F.num(a.dau) + ' users × ' + a.reads, F.num(r.readsDay)),
+      line('avg read QPS', F.num(r.readsDay) + ' ÷ 86,400', F.num(r.rqps) + '/s'),
+      line('peak read QPS', F.num(r.rqps) + ' × ' + a.peak, F.num(r.prqps) + '/s'),
+      line('writes/day', F.num(a.dau) + ' × ' + a.writes, F.num(r.writesDay)),
+      line('peak write QPS', F.num(r.writesDay) + ' ÷ 86,400 × ' + a.peak, F.num(r.pwqps) + '/s'),
+      line('records/day', F.num(r.writesDay) + ' × ' + F.bytes(a.wsize), F.bytes(r.recordDay)),
+      line('media/day', F.num(r.writesDay) + ' × ' + Math.round(a.mediaPct * 100) + '% × ' + F.bytes(a.msize * 1000), F.bytes(r.mediaDay)),
+      line('total storage', F.bytes(r.day) + ' × 365 × ' + a.years + 'y × ' + a.repl + ' copies', F.bytes(r.total)),
+      line('peak egress', F.num(r.prqps) + '/s × ' + F.bytes(a.rsize) + ' × 8 bits', F.bps(r.egress * 8)),
+      line('cache memory', F.num(r.readsDay) + ' × ' + F.bytes(a.rsize) + ' × ' + Math.round(a.hot * 100) + '%', F.bytes(r.cache)),
+      line('app servers', '⌈' + F.num(r.prqps + r.pwqps) + ' ÷ ' + F.num(a.cap) + '⌉ + 1', String(r.servers))
+    ].join('');
+
+    var list = el('est-signals');
+    list.innerHTML = '';
+    signals(a, r).forEach(function (s) { list.appendChild(SD.h('li', { class: s[0], text: s[1] })); });
+  }
+
+  el('est-preset').addEventListener('input', function (e) { applyPreset(e.target.value); });
+  SD.$$('#est-inputs input').forEach(function (i) { i.addEventListener('input', render); });
+  applyPreset('twitter');
+
+  /* ========================================================================
+     Quiz
+     ======================================================================== */
+  SD.quiz('#quiz-03', {
+    questions: [
+      {
+        q: 'Roughly how many requests per second is 1 million requests per day?',
+        options: ['~1', '~12', '~120', '~1,200'],
+        answer: 1,
+        explain: '1,000,000 ÷ 86,400 ≈ 11.6. Memorise "1M/day ≈ 12/s" and scale from there.'
+      },
+      {
+        q: '100M users each write 10 records of 1 KB per day. How much new data per day (one copy)?',
+        options: ['100 GB', '1 TB', '10 TB', '100 TB'],
+        answer: 1,
+        explain: '100M × 10 × 1 KB = 10⁹ KB = 10¹² bytes = 1 TB per day.'
+      },
+      {
+        q: 'Why does a 5-year storage estimate multiply by the replication factor?',
+        options: ['To account for compression', 'Each record is stored on several machines for durability and availability', 'Because indexes are always 3× the data', 'To convert bits to bytes'],
+        answer: 1,
+        explain: 'With 3 replicas, every byte exists three times. Indexes and overhead are extra on top.'
+      },
+      {
+        q: 'An estimate shows 150K reads/s at peak and 300 writes/s. What is the most important design consequence?',
+        options: ['Shard the database for writes', 'Add a cache (and read replicas) in front of the database', 'Use UDP instead of TCP', 'Nothing; one server handles it'],
+        answer: 1,
+        explain: 'Strongly read-heavy at high volume: caching and replicas give the most leverage. 300 writes/s is easy for one primary.'
+      },
+      {
+        q: 'Peak egress is 40 Gbps of images. What should you do?',
+        options: ['Buy a bigger app server', 'Serve images from a CDN and object storage', 'Store images in PostgreSQL', 'Lower the replication factor'],
+        answer: 1,
+        explain: 'Large static content belongs on a CDN close to users. The origin then serves only cache misses.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

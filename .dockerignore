@@ -1,0 +1,6 @@
+# Keep the build context small: only what the Dockerfile copies is needed.
+.git
+.claude
+.DS_Store
+README.md
+*.md

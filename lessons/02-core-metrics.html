@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>02 · Core Metrics — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .hist { display: block; width: 100%; height: 240px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+    .tier-table td, .tier-table th { vertical-align: middle; }
+    .tier-table select, .tier-table input[type=number] { min-height: 32px; padding: 4px 8px; }
+    .tier-table input[type=number] { width: 64px; }
+    .tier-bar { height: 6px; margin-top: 4px; border-radius: 99px; background: var(--surface-3); overflow: hidden; min-width: 80px; }
+    .tier-bar > span { display: block; height: 100%; background: var(--ok); transition: width var(--dur); }
+    .big-number { font-size: var(--fs-2xl); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  </style>
+</head>
+<body data-root="../" data-lesson="02">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Non-functional requirements are only useful when they are numbers you can measure. Five metrics come up in every design.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">☕</span>
+      <div><span class="title">Analogy: a coffee shop</span>
+        <p><strong>Latency</strong> is how long <em>you</em> wait for your coffee. <strong>Throughput</strong> is how many coffees the shop makes per hour. <strong>Availability</strong> is whether the shop is open when you arrive. <strong>Durability</strong> is whether your loyalty points are still there next year. <strong>Consistency</strong> is whether every barista sees the same order list, or one of them is still working from an old copy.</p>
+      </div>
+    </div>
+
+    <h3>Latency: measure percentiles, not averages</h3>
+    <p>Latency is the time from sending a request to receiving the response. It is a <em>distribution</em>, not a single number, and it has a long tail: garbage-collection pauses, cache misses, a slow disk, a lock held a bit too long.</p>
+    <ul>
+      <li><strong>p50</strong> (median): half of requests are faster than this. The "typical" experience.</li>
+      <li><strong>p99</strong>: 99% are faster; 1 in 100 is slower. Users who make many requests hit it constantly.</li>
+      <li><strong>Average</strong>: hides the tail. 99 requests at 10 ms and one at 2 s average 30 ms, a number nobody actually experienced.</li>
+    </ul>
+    <p><strong>Tail amplification:</strong> when one user request fans out to N backend calls and waits for all of them, it is as slow as the slowest call. With 100 calls, the chance at least one hits its own p99 is <code>1 − 0.99<sup>100</sup> ≈ 63%</code>. The backend's p99 becomes the user's <em>median</em>. Try it in the simulation.</p>
+
+    <h3>Throughput and Little's Law</h3>
+    <p>Throughput is work completed per unit of time: requests/s, messages/s, MB/s. It links to latency through <strong>Little's Law</strong>:</p>
+    <p style="text-align:center"><code>in-flight requests = throughput × latency</code></p>
+    <p>At 2,000 req/s and 50 ms latency, about 100 requests are in progress at any moment, so you need at least 100 concurrent workers, connections or goroutines. If latency jumps to 500 ms (a slow database), you suddenly need 1,000, and if the pool is capped at 200, requests queue up and latency climbs further. This is how a slow dependency becomes an outage (Part 4).</p>
+
+    <h3>Availability: the "nines"</h3>
+    <p>Availability is the fraction of time the system works correctly: <code>uptime / (uptime + downtime)</code>, or for request-based systems, <code>successful requests / total requests</code>.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Availability</th><th>"Nines"</th><th>Downtime / year</th><th>Downtime / month</th><th>Downtime / day</th></tr></thead>
+        <tbody>
+          <tr><td>99%</td><td>two</td><td>3.65 days</td><td>7.3 hours</td><td>14.4 min</td></tr>
+          <tr><td>99.9%</td><td>three</td><td>8.77 hours</td><td>43.8 min</td><td>1.44 min</td></tr>
+          <tr><td>99.95%</td><td>three and a half</td><td>4.38 hours</td><td>21.9 min</td><td>43 s</td></tr>
+          <tr><td>99.99%</td><td>four</td><td>52.6 min</td><td>4.38 min</td><td>8.6 s</td></tr>
+          <tr><td>99.999%</td><td>five</td><td>5.26 min</td><td>26 s</td><td>0.86 s</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Two rules decide a system's availability:</p>
+    <ul>
+      <li><strong>In series</strong> (A needs B needs C), availabilities <em>multiply</em>: three 99.9% components give <code>0.999³ ≈ 99.7%</code>. Every dependency on the critical path lowers the total.</li>
+      <li><strong>In parallel</strong> (any one of N redundant copies is enough), failure probabilities multiply: two 99% servers give <code>1 − 0.01² = 99.99%</code>. Redundancy is how you buy nines.</li>
+    </ul>
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">The parallel formula assumes independent failures</span>
+        <p>Two servers in the same rack, with the same bad deploy, or the same expired certificate fail <em>together</em>. Real redundancy means different machines, zones, and staged rollouts.</p>
+      </div>
+    </div>
+
+    <h3>Durability</h3>
+    <p>Durability is the probability that data, once acknowledged, is never lost. Availability asks "can I reach my data now?"; durability asks "does my data still exist?" A system can be unavailable for an hour and lose nothing (durable), or always reachable while silently dropping writes. S3 advertises 99.999999999% (eleven nines) durability by storing copies across several facilities. You get durability from replication, write-ahead logs, <code>fsync</code> before acknowledging, and backups you have actually tested restoring.</p>
+
+    <h3>Consistency</h3>
+    <p>Consistency asks: after a write, do all readers see it? <strong>Strong</strong> consistency means every read returns the latest write, as if there were a single copy. <strong>Eventual</strong> consistency means replicas converge if writes stop, but a read may briefly return old data. Strong consistency costs latency and availability; lessons 11 and 13 cover the details.</p>
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Write requirements as numbers</span>
+        <p>"Fast and reliable" is not a requirement. "p99 &lt; 200 ms for GET /feed at 10K req/s, 99.95% monthly availability, zero acknowledged-write loss" is. You can design for it, test it and alert on it.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 270" role="img" aria-label="Left: three components in series, each 99.9%, giving 99.7%. Right: two app servers at 99% in parallel giving 99.99%.">
+        <text class="zone-label" x="10" y="20">In series: availabilities multiply</text>
+        <g class="node client" transform="translate(10,60)"><rect width="70" height="44" rx="9"/><text x="35" y="22">Client</text></g>
+        <g class="node lb" transform="translate(100,60)"><rect width="76" height="44" rx="9"/><text x="38" y="16">LB</text><text class="sub" x="38" y="32">99.9%</text></g>
+        <g class="node server" transform="translate(196,60)"><rect width="76" height="44" rx="9"/><text x="38" y="16">App</text><text class="sub" x="38" y="32">99.9%</text></g>
+        <g class="node db" transform="translate(292,60)"><rect width="76" height="44" rx="9"/><text x="38" y="16">DB</text><text class="sub" x="38" y="32">99.9%</text></g>
+        <path class="edge" d="M80 82 H98" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M176 82 H194" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M272 82 H290" marker-end="url(#sd-arrow)"/>
+        <text class="label" x="190" y="136" text-anchor="middle">0.999 × 0.999 × 0.999 = <tspan font-weight="700">99.7%</tspan></text>
+        <text class="label muted" x="190" y="156" text-anchor="middle">≈ 26 hours down per year</text>
+
+        <line x1="396" y1="10" x2="396" y2="250" stroke="var(--border)" stroke-dasharray="4 4"/>
+
+        <text class="zone-label" x="420" y="20">In parallel: failures multiply</text>
+        <g class="node lb" transform="translate(420,104)"><rect width="76" height="44" rx="9"/><text x="38" y="22">LB</text></g>
+        <g class="node server" transform="translate(560,50)"><rect width="100" height="44" rx="9"/><text x="50" y="16">App A</text><text class="sub" x="50" y="32">99%</text></g>
+        <g class="node server is-down" transform="translate(560,158)"><rect width="100" height="44" rx="9"/><text x="50" y="16">App B</text><text class="sub" x="50" y="32">99% (down now)</text></g>
+        <path class="edge" d="M496 120 L558 74" marker-end="url(#sd-arrow)"/>
+        <path class="edge bad dashed" d="M496 132 L558 178" marker-end="url(#sd-arrow-bad)"/>
+        <text class="label" x="560" y="232" text-anchor="middle">1 − (0.01 × 0.01) = <tspan font-weight="700">99.99%</tspan></text>
+        <text class="label muted" x="560" y="252" text-anchor="middle">down only if both fail at once</text>
+      </svg>
+      <div class="legend" data-items="client lb server db"></div>
+      <figcaption>Figure 1 — Dependencies on the critical path cost you nines; redundancy buys them back.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+
+    <!-- 3a. Latency lab -->
+    <div class="sim" id="lat-sim">
+      <div class="sim-head">
+        <h3>Latency lab: percentiles and tail amplification</h3>
+        <span class="hint">4,000 simulated requests</span>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="lat-reroll">New sample</button>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl">
+            <span class="ctl-label">Typical call latency <output for="lat-median"></output></span>
+            <input type="range" id="lat-median" min="5" max="200" step="5" value="40" data-unit=" ms">
+            <span class="help">The median of one backend call</span>
+          </label>
+          <label class="ctl">
+            <span class="ctl-label">Variability <output for="lat-sigma"></output></span>
+            <input type="range" id="lat-sigma" min="0.05" max="1" step="0.05" value="0.3">
+            <span class="help">Log-normal spread (0 = always the same)</span>
+          </label>
+          <label class="ctl">
+            <span class="ctl-label">Slow-path chance <output id="lat-slowp-out"></output></span>
+            <input type="range" id="lat-slowp" min="0" max="0.1" step="0.0025" value="0.01">
+            <span class="help">GC pause, cache miss, retry…</span>
+          </label>
+          <label class="ctl">
+            <span class="ctl-label">Slow-path latency <output for="lat-slow"></output></span>
+            <input type="range" id="lat-slow" min="100" max="3000" step="50" value="600" data-unit=" ms">
+          </label>
+          <label class="ctl">
+            <span class="ctl-label">Fan-out: calls per request <output for="lat-fan"></output></span>
+            <input type="range" id="lat-fan" min="1" max="100" step="1" value="1">
+            <span class="help">Request waits for the slowest call</span>
+          </label>
+        </div>
+        <canvas class="hist" id="lat-hist" style="margin-top: var(--s-4)" aria-label="Histogram of request latencies with percentile markers"></canvas>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Average</span><span class="stat-value" id="lat-avg">—</span></div>
+          <div class="stat"><span class="stat-label">p50</span><span class="stat-value" id="lat-p50">—</span></div>
+          <div class="stat"><span class="stat-label">p95</span><span class="stat-value" id="lat-p95">—</span></div>
+          <div class="stat"><span class="stat-label">p99</span><span class="stat-value" id="lat-p99">—</span></div>
+          <div class="stat"><span class="stat-label">p99.9</span><span class="stat-value" id="lat-p999">—</span></div>
+          <div class="stat"><span class="stat-label">Hit ≥1 slow call <span id="lat-theory"></span></span><span class="stat-value" id="lat-hit">—</span></div>
+        </div>
+        <p class="muted" style="font-size: var(--fs-sm); margin: var(--s-3) 0 0">Try this: set fan-out to 1 and note p50 and p99. Now raise fan-out to 50 while keeping everything else the same. The backend did not get slower, but your users did.</p>
+      </div>
+    </div>
+
+    <!-- 3b. Availability composer -->
+    <div class="sim" id="av-sim">
+      <div class="sim-head">
+        <h3>Availability composer</h3>
+        <span class="hint">Tiers in series; instances inside a tier in parallel</span>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="av-reset">Reset</button>
+      </div>
+      <div class="sim-body">
+        <div class="table-wrap" style="margin-top: 0">
+          <table class="tier-table">
+            <thead><tr><th>Tier</th><th>Each instance</th><th>Instances</th><th>Critical path</th><th>Tier availability</th></tr></thead>
+            <tbody id="av-rows"></tbody>
+          </table>
+        </div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">System availability</span><span class="big-number" id="av-total">—</span></div>
+          <div class="stat"><span class="stat-label">Downtime / year</span><span class="stat-value" id="av-year">—</span></div>
+          <div class="stat"><span class="stat-label">Downtime / month</span><span class="stat-value" id="av-month">—</span></div>
+          <div class="stat"><span class="stat-label">Weakest tier</span><span class="stat-value" id="av-weak">—</span></div>
+        </div>
+        <p class="muted" style="font-size: var(--fs-sm); margin: var(--s-3) 0 0">Untick "critical path" for the cache: if the app falls back to the database when the cache is down, the cache no longer limits availability (but the DB must survive the extra load). Assumes failures are independent.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Computing percentiles from raw samples, plus the availability and Little's Law formulas. In production you would not keep every sample; you would use a histogram (Prometheus) or a sketch (HDRHistogram, t-digest), but the idea is the same.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="metrics.go" data-note="Run: go run metrics.go">
+        package main
+
+        import (
+            "fmt"
+            "math"
+            "math/rand"
+            "sort"
+            "time"
+        )
+
+        // Percentile uses the nearest-rank method on a sorted copy.
+        func Percentile(samples []time.Duration, p float64) time.Duration {
+            s := append([]time.Duration(nil), samples...)
+            sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
+            rank := int(math.Ceil(p/100*float64(len(s)))) - 1
+            return s[max(0, min(rank, len(s)-1))]
+        }
+
+        // Serial: every component must work. Parallel: at least one must work.
+        func Serial(a ...float64) float64 {
+            total := 1.0
+            for _, x := range a {
+                total *= x
+            }
+            return total
+        }
+
+        func Parallel(a float64, n int) float64 {
+            return 1 - math.Pow(1-a, float64(n))
+        }
+
+        func main() {
+            // 10,000 requests: mostly ~40 ms, 1% hit a 600 ms slow path.
+            r := rand.New(rand.NewSource(1))
+            samples := make([]time.Duration, 10_000)
+            var sum time.Duration
+            for i := range samples {
+                ms := 40 * math.Exp(0.3*r.NormFloat64()) // log-normal around 40 ms
+                if r.Float64() < 0.01 {
+                    ms += 600
+                }
+                samples[i] = time.Duration(ms * float64(time.Millisecond))
+                sum += samples[i]
+            }
+            fmt.Println("avg ", (sum / time.Duration(len(samples))).Round(time.Millisecond))
+            for _, p := range []float64{50, 95, 99, 99.9} {
+                fmt.Printf("p%-4v %v\n", p, Percentile(samples, p).Round(time.Millisecond))
+            }
+
+            // LB (99.99) → 2 app servers (99.9 each) → DB (99.95)
+            sys := Serial(0.9999, Parallel(0.999, 2), 0.9995)
+            downtime := time.Duration((1 - sys) * 365 * 24 * float64(time.Hour))
+            fmt.Printf("availability %.4f%%, ~%v down/year\n", sys*100, downtime.Round(time.Minute))
+
+            // Little's Law: in-flight = throughput × latency
+            rps, latency := 2000.0, 0.050 // 2,000 req/s at 50 ms
+            fmt.Printf("in-flight requests ≈ %.0f\n", rps*latency)
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="Metrics.java" data-note="Run: java Metrics.java   (Java 21+)">
+        import java.time.Duration;
+        import java.util.Arrays;
+        import java.util.Random;
+
+        public class Metrics {
+
+            // Nearest-rank percentile on a sorted copy (values in milliseconds).
+            static double percentile(double[] samples, double p) {
+                double[] s = samples.clone();
+                Arrays.sort(s);
+                int rank = (int) Math.ceil(p / 100.0 * s.length) - 1;
+                return s[Math.max(0, Math.min(rank, s.length - 1))];
+            }
+
+            // Serial: every component must work. Parallel: at least one must work.
+            static double serial(double... a) {
+                double total = 1.0;
+                for (double x : a) total *= x;
+                return total;
+            }
+
+            static double parallel(double a, int n) {
+                return 1 - Math.pow(1 - a, n);
+            }
+
+            public static void main(String[] args) {
+                Random r = new Random(1);
+                double[] samples = new double[10_000];
+                double sum = 0;
+                for (int i = 0; i < samples.length; i++) {
+                    double ms = 40 * Math.exp(0.3 * r.nextGaussian()); // log-normal around 40 ms
+                    if (r.nextDouble() < 0.01) ms += 600;              // 1% slow path
+                    samples[i] = ms;
+                    sum += ms;
+                }
+                System.out.printf("avg   %.0f ms%n", sum / samples.length);
+                for (double p : new double[]{50, 95, 99, 99.9}) {
+                    System.out.printf("p%-5s %.0f ms%n", p, percentile(samples, p));
+                }
+
+                double sys = serial(0.9999, parallel(0.999, 2), 0.9995);
+                Duration down = Duration.ofSeconds((long) ((1 - sys) * 365 * 24 * 3600));
+                System.out.printf("availability %.4f%%, ~%d h %d min down/year%n",
+                        sys * 100, down.toHours(), down.toMinutesPart());
+
+                double rps = 2000, latency = 0.050; // Little's Law
+                System.out.printf("in-flight requests ≈ %.0f%n", rps * latency);
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="metrics.js" data-run>
+        // Same ideas, runnable here. Watch how far the average is from p99.
+        function percentile(samples, p) {
+          const s = [...samples].sort((a, b) => a - b);
+          const rank = Math.ceil((p / 100) * s.length) - 1;
+          return s[Math.max(0, Math.min(rank, s.length - 1))];
+        }
+
+        // Box–Muller for a normal sample, then exp() for log-normal latency.
+        const gaussian = () => Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random());
+
+        const samples = Array.from({ length: 10000 }, () => {
+          let ms = 40 * Math.exp(0.3 * gaussian());
+          if (Math.random() < 0.01) ms += 600; // 1% slow path
+          return ms;
+        });
+
+        const avg = samples.reduce((a, b) => a + b, 0) / samples.length;
+        console.log('avg  ', avg.toFixed(0), 'ms');
+        for (const p of [50, 95, 99, 99.9]) console.log(`p${p}`.padEnd(6), percentile(samples, p).toFixed(0), 'ms');
+
+        const serial = (...a) => a.reduce((x, y) => x * y, 1);
+        const parallel = (a, n) => 1 - (1 - a) ** n;
+        const sys = serial(0.9999, parallel(0.999, 2), 0.9995);
+        console.log('availability', (sys * 100).toFixed(4) + '%', '→', ((1 - sys) * 365 * 24).toFixed(1), 'hours down/year');
+
+        // Tail amplification: chance a request with N calls hits at least one p99.
+        for (const n of [1, 10, 50, 100]) console.log(`fan-out ${n}:`.padEnd(14), ((1 - 0.99 ** n) * 100).toFixed(0) + '% of requests see a p99 call');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <p>The metrics pull against each other. Improving one usually costs another.</p>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Trade-off</th><th>Push it when</th><th>Ease off when</th><th>You gain</th><th>You pay</th></tr></thead>
+        <tbody>
+          <tr><td>Throughput vs latency</td><td>Batch jobs, analytics, log shipping</td><td>Interactive requests a user waits on</td><td>Batching and buffering raise throughput a lot</td><td>Each item waits for its batch: higher latency</td></tr>
+          <tr><td>More nines</td><td>Payments, auth, anything revenue-critical</td><td>Internal tools, early products</td><td>Fewer outages, trust, SLA compliance</td><td>Each nine costs roughly 10× more effort: redundancy, multi-zone, on-call</td></tr>
+          <tr><td>Strong consistency</td><td>Balances, inventory, uniqueness (usernames)</td><td>Likes, view counts, feeds</td><td>Simple reasoning: reads see the latest write</td><td>Coordination latency; less available during network partitions</td></tr>
+          <tr><td>Durability (sync replication, fsync)</td><td>Data you cannot recreate</td><td>Caches, derived data, metrics you can lose a few seconds of</td><td>Acknowledged writes survive crashes</td><td>Higher write latency; lower write throughput</td></tr>
+          <tr><td>Optimising tail latency (hedged requests, timeouts)</td><td>High fan-out services, user-facing p99 targets</td><td>Low-traffic, single-call paths</td><td>Predictable experience for every user</td><td>Extra load from duplicate requests; more complex clients</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why use p99 instead of average latency?</summary>
+      <div class="answer"><p>The average hides the tail and can describe an experience no user had. p99 tells you how bad it gets for 1 in 100 requests, and heavy users, who matter most, make hundreds of requests per session, so they hit the p99 regularly. SLOs are almost always written on percentiles.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What is the difference between availability and durability?</summary>
+      <div class="answer"><p>Availability: can I use the system right now? Durability: is my data still there? An outage hurts availability but loses nothing; a disk failure without replication loses data while the service might keep running. You need both, and they are achieved differently (redundant compute vs replicated, fsynced storage plus backups).</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Your service calls five dependencies, each 99.9% available. What is your availability, and how do you improve it?</summary>
+      <div class="answer"><p>In series: <code>0.999⁵ ≈ 99.5%</code>, about 44 hours of downtime a year. Improve it by taking dependencies off the critical path (call them asynchronously, cache their results, degrade gracefully when they fail), adding redundancy, and using timeouts and circuit breakers so a failing dependency does not hang your service (lesson 22).</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Explain Little's Law and how you would use it.</summary>
+      <div class="answer"><p><code>L = λ × W</code>: average items in the system equals arrival rate times average time in the system. Use it to size pools: at 5,000 req/s and 20 ms per DB query you need about 100 DB connections in use. It also explains outages: if latency jumps 10×, the needed concurrency jumps 10×, pools exhaust, and requests queue.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> A page makes 80 backend calls in parallel and its p99 is terrible, though each backend's p99 looks fine. What do you do?</summary>
+      <div class="answer"><p>That is tail amplification: with 80 calls, most page loads include at least one backend p99. Options: reduce fan-out (aggregate data, precompute), set tight per-call timeouts and render partial results, send <em>hedged requests</em> (send a duplicate to another replica if the first has not answered by the p95), and attack the tail itself (GC tuning, avoiding head-of-line blocking, separate pools for slow requests).</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-02"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Latency is a distribution. Track p50, p95 and p99, never only the average.</li>
+      <li>Fan-out amplifies the tail: a request waiting on N calls is as slow as the slowest one.</li>
+      <li>Little's Law (<code>in-flight = throughput × latency</code>) sizes pools and explains why slow dependencies cause outages.</li>
+      <li>Availability multiplies in series and improves in parallel, as long as failures are truly independent.</li>
+      <li>Durability (data survives) and consistency (reads see the latest write) are separate promises, each with its own cost.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     3a. Latency lab
+     ------------------------------------------------------------------------
+     Model of one backend call: log-normal latency around `median` with
+     spread `sigma`, plus with probability `slowP` an extra `slow` ms.
+     A user request makes `fan` calls in parallel and finishes when the
+     slowest finishes → latency = max(call latencies).
+     We draw 4,000 requests, sort them and read off percentiles.
+     ======================================================================== */
+  var N = 4000;
+  var seed = 7;
+  var canvas = document.getElementById('lat-hist');
+  var ctx = canvas.getContext('2d');
+  var last = null; // last computed result, so resize/theme can redraw without resampling
+
+  function val(id) { return +document.getElementById(id).value; }
+
+  function simulate() {
+    var median = val('lat-median'), sigma = val('lat-sigma'), slowP = val('lat-slowp'), slow = val('lat-slow'), fan = val('lat-fan');
+    var rng = SD.rng(seed);
+    var lat = new Float64Array(N);
+    var sum = 0, hitSlow = 0;
+    for (var i = 0; i < N; i++) {
+      var worst = 0, sawSlow = false;
+      for (var k = 0; k < fan; k++) {
+        var ms = median * Math.exp(sigma * rng.normal(0, 1));
+        if (rng.chance(slowP)) { ms += slow; sawSlow = true; }
+        if (ms > worst) worst = ms;
+      }
+      lat[i] = worst;
+      sum += worst;
+      if (sawSlow) hitSlow++;
+    }
+    var sorted = Array.prototype.slice.call(lat).sort(function (a, b) { return a - b; });
+    var pct = function (p) { return sorted[Math.min(N - 1, Math.max(0, Math.ceil(p / 100 * N) - 1))]; };
+    return {
+      sorted: sorted, avg: sum / N,
+      p50: pct(50), p95: pct(95), p99: pct(99), p999: pct(99.9),
+      hitRatio: hitSlow / N,
+      expectedHit: 1 - Math.pow(1 - slowP, fan)
+    };
+  }
+
+  function cssVar(name) { return getComputedStyle(canvas).getPropertyValue(name).trim(); }
+
+  // Histogram: 60 linear bins from 0 to just past p99.9 (beyond that is an overflow bar).
+  function draw(res) {
+    var dpr = window.devicePixelRatio || 1;
+    var rect = canvas.getBoundingClientRect();
+    var w = rect.width, h = rect.height;
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    var padL = 12, padR = 12, padT = 34, padB = 26;
+    var plotW = w - padL - padR, plotH = h - padT - padB;
+    var xMax = res.p999 * 1.12;
+    var BINS = 60;
+    var bins = new Array(BINS + 1).fill(0); // last bin = overflow
+    res.sorted.forEach(function (v) {
+      var b = Math.floor(v / xMax * BINS);
+      bins[Math.min(b, BINS)]++;
+    });
+    var maxCount = Math.max.apply(null, bins);
+    var barW = plotW / (BINS + 1);
+    var x = function (ms) { return padL + Math.min(ms / xMax, 1) * (plotW - barW) ; };
+
+    // Bars
+    ctx.fillStyle = cssVar('--c-server');
+    ctx.globalAlpha = 0.55;
+    bins.forEach(function (c, i) {
+      var bh = c / maxCount * plotH;
+      ctx.fillRect(padL + i * barW + 1, padT + plotH - bh, Math.max(1, barW - 2), bh);
+    });
+    ctx.globalAlpha = 1;
+
+    // Axis
+    ctx.strokeStyle = cssVar('--border-strong');
+    ctx.beginPath(); ctx.moveTo(padL, padT + plotH + 0.5); ctx.lineTo(w - padR, padT + plotH + 0.5); ctx.stroke();
+    ctx.fillStyle = cssVar('--text-3');
+    ctx.font = '11px ' + cssVar('--font-sans');
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    for (var t = 0; t <= 4; t++) {
+      var ms = xMax * t / 4;
+      ctx.fillText(t === 0 ? '0' : SD.fmt.ms(ms), padL + t / 4 * (plotW - barW), padT + plotH + 6);
+    }
+
+    // Percentile markers, staggered vertically so labels do not collide.
+    var markers = [
+      { v: res.avg, label: 'avg', color: '--text-2', dash: [3, 3] },
+      { v: res.p50, label: 'p50', color: '--ok' },
+      { v: res.p95, label: 'p95', color: '--warn' },
+      { v: res.p99, label: 'p99', color: '--bad' },
+      { v: res.p999, label: 'p99.9', color: '--c-db' }
+    ];
+    // Lines are drawn without labels (close percentiles would overlap);
+    // a colour-keyed legend row at the top carries the values instead.
+    var lx = padL;
+    ctx.font = '600 11px ' + cssVar('--font-sans');
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    markers.forEach(function (m) {
+      var mx = Math.round(x(m.v)) + 0.5;
+      ctx.save();
+      ctx.strokeStyle = cssVar(m.color);
+      ctx.setLineDash(m.dash || []);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(mx, padT - 6); ctx.lineTo(mx, padT + plotH); ctx.stroke();
+      ctx.restore();
+      var text = m.label + ' ' + SD.fmt.ms(m.v);
+      ctx.fillStyle = cssVar(m.color);
+      ctx.fillRect(lx, 12, 10, 3);
+      ctx.fillText(text, lx + 14, 14);
+      lx += ctx.measureText(text).width + 28;
+    });
+  }
+
+  function update() {
+    document.getElementById('lat-slowp-out').textContent = (val('lat-slowp') * 100).toFixed(2).replace(/\.?0+$/, '') + '%';
+    last = simulate();
+    draw(last);
+    // Colour stats against a 200 ms user-facing target (arbitrary but typical).
+    var state = function (ms) { return ms < 100 ? 'ok' : ms < 300 ? 'warn' : 'bad'; };
+    SD.setStat('lat-avg', SD.fmt.ms(last.avg));
+    SD.setStat('lat-p50', SD.fmt.ms(last.p50), state(last.p50));
+    SD.setStat('lat-p95', SD.fmt.ms(last.p95), state(last.p95));
+    SD.setStat('lat-p99', SD.fmt.ms(last.p99), state(last.p99));
+    SD.setStat('lat-p999', SD.fmt.ms(last.p999), state(last.p999));
+    document.getElementById('lat-theory').textContent = '(theory ' + SD.fmt.pct(last.expectedHit, 0) + ')';
+    SD.setStat('lat-hit', SD.fmt.pct(last.hitRatio, 1), last.hitRatio > 0.5 ? 'bad' : last.hitRatio > 0.05 ? 'warn' : 'ok');
+  }
+
+  SD.$$('#lat-sim input').forEach(function (el) { el.addEventListener('input', update); });
+  document.getElementById('lat-reroll').addEventListener('click', function () { seed++; update(); });
+  window.addEventListener('sd:theme', function () { if (last) draw(last); });
+  if ('ResizeObserver' in window) new ResizeObserver(function () { if (last) draw(last); }).observe(canvas);
+  update();
+
+  /* ========================================================================
+     3b. Availability composer
+     ------------------------------------------------------------------------
+     tier availability  = 1 − (1 − a)^instances      (parallel)
+     system             = Π tier availability        (series, critical tiers only)
+     ======================================================================== */
+  var DEFAULT_TIERS = [
+    { name: 'Load balancer', type: 'lb', a: 0.9999, n: 1, critical: true },
+    { name: 'App servers', type: 'server', a: 0.999, n: 1, critical: true },
+    { name: 'Cache', type: 'cache', a: 0.999, n: 1, critical: true },
+    { name: 'Database', type: 'db', a: 0.9995, n: 1, critical: true }
+  ];
+  var CHOICES = [0.99, 0.995, 0.999, 0.9995, 0.9999];
+  var tiers = JSON.parse(JSON.stringify(DEFAULT_TIERS));
+  var rows = document.getElementById('av-rows');
+
+  function pctLabel(a) { return (a * 100).toFixed(4).replace(/\.?0+$/, '') + '%'; }
+
+  function buildRows() {
+    rows.innerHTML = '';
+    tiers.forEach(function (t, i) {
+      var sel = SD.h('select', { 'aria-label': t.name + ' availability per instance', on: { input: function (e) { t.a = +e.target.value; compute(); } } },
+        CHOICES.map(function (c) { var o = SD.h('option', { value: c, text: pctLabel(c) }); if (c === t.a) o.selected = true; return o; }));
+      var num = SD.h('input', { type: 'number', min: 1, max: 5, value: t.n, 'aria-label': t.name + ' instances',
+        on: { input: function (e) { t.n = SD.clamp(Math.round(+e.target.value) || 1, 1, 5); compute(); } } });
+      var crit = SD.h('input', { type: 'checkbox', 'aria-label': t.name + ' on critical path', on: { input: function (e) { t.critical = e.target.checked; compute(); } } });
+      crit.checked = t.critical;
+      rows.appendChild(SD.h('tr', {}, [
+        SD.h('td', {}, [SD.h('span', { class: 'legend-item' }, [SD.h('span', { class: 'legend-swatch', style: { '--c': 'var(--c-' + t.type + ')' } }), t.name])]),
+        SD.h('td', {}, [sel]),
+        SD.h('td', {}, [num]),
+        SD.h('td', {}, [SD.h('label', { class: 'check' }, [crit, 'on path'])]),
+        SD.h('td', {}, [SD.h('div', { class: 'mono', id: 'av-tier-' + i }), SD.h('div', { class: 'tier-bar' }, [SD.h('span', { id: 'av-bar-' + i })])])
+      ]));
+    });
+  }
+
+  function compute() {
+    var total = 1, weakest = null;
+    tiers.forEach(function (t, i) {
+      var ta = 1 - Math.pow(1 - t.a, t.n);
+      document.getElementById('av-tier-' + i).textContent = pctLabel(ta) + (t.critical ? '' : ' (not counted)');
+      // Bar scale: 99% → empty, 100% → full, on a log ("nines") scale.
+      var nines = Math.min(6, -Math.log10(Math.max(1e-12, 1 - ta)));
+      var bar = document.getElementById('av-bar-' + i);
+      bar.style.width = Math.max(0, (nines - 2) / 4 * 100) + '%';
+      bar.style.background = t.critical ? 'var(--c-' + t.type + ')' : 'var(--idle)';
+      if (t.critical) {
+        total *= ta;
+        if (!weakest || ta < weakest.a) weakest = { name: t.name, a: ta };
+      }
+    });
+    var down = (1 - total) * 365 * 24 * 3600;
+    var state = total >= 0.9999 ? 'ok' : total >= 0.999 ? 'warn' : 'bad';
+    var el = document.getElementById('av-total');
+    el.textContent = (total * 100).toFixed(4) + '%';
+    el.style.color = 'var(--' + state + ')';
+    SD.setStat('av-year', SD.fmt.duration(down), state);
+    SD.setStat('av-month', SD.fmt.duration(down / 12), state);
+    SD.setStat('av-weak', weakest ? weakest.name : '—');
+  }
+
+  document.getElementById('av-reset').addEventListener('click', function () {
+    tiers = JSON.parse(JSON.stringify(DEFAULT_TIERS));
+    buildRows(); compute();
+  });
+  buildRows();
+  compute();
+
+  /* ========================================================================
+     Quiz
+     ======================================================================== */
+  SD.quiz('#quiz-02', {
+    questions: [
+      {
+        q: '99 requests take 10 ms and 1 takes 2,000 ms. Which statement is true?',
+        options: ['The average (≈30 ms) describes users well', 'p50 is 10 ms and the average is ≈30 ms, which no request actually took', 'p99 is 30 ms', 'p50 is 2,000 ms'],
+        answer: 1,
+        explain: '(99 × 10 + 2000) / 100 ≈ 30 ms. The median is 10 ms. The average sits between, describing nobody.'
+      },
+      {
+        q: 'A request calls 100 backends in parallel and waits for all. Each backend is slower than its p99 for 1% of calls. Roughly what fraction of requests is slow?',
+        options: ['1%', '10%', '63%', '100%'],
+        answer: 2,
+        explain: '1 − 0.99¹⁰⁰ ≈ 0.63. Fan-out turns a backend\'s rare tail into a common user experience.'
+      },
+      {
+        q: 'Three services in series are each 99.9% available. What is the end-to-end availability?',
+        options: ['99.9%', 'About 99.7%', '99.99%', 'About 97%'],
+        answer: 1,
+        explain: '0.999³ ≈ 0.997. Series dependencies multiply, so each one lowers the total.'
+      },
+      {
+        q: 'Your service handles 1,000 req/s with 200 ms average latency. By Little\'s Law, how many requests are in flight on average?',
+        options: ['5', '200', '1,000', '200,000'],
+        answer: 1,
+        explain: 'L = λ × W = 1,000/s × 0.2 s = 200 concurrent requests. Your worker pool must handle at least that.'
+      },
+      {
+        q: 'Which scenario is a <em>durability</em> failure rather than an availability failure?',
+        options: ['The API returns 503 for ten minutes during a deploy', 'A disk dies and acknowledged orders from the last hour are gone', 'Latency rises to 2 s at peak', 'DNS stops resolving the domain'],
+        answer: 1,
+        explain: 'Durability means acknowledged data is never lost. The others make the system unreachable or slow, but the data is still there.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,776 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>04 · Networking Basics — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .wf-legend { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-4); margin-top: var(--s-3); font-size: var(--fs-xs); color: var(--text-2); }
+    .wf-legend i { display: inline-block; width: 12px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; background: var(--c); }
+    .wf-stage { padding: var(--s-2); }
+    .wf-stage svg text { font-family: var(--font-sans); }
+    .rt-table td:first-child { font-weight: 600; white-space: nowrap; }
+    .rt-table td { font-variant-numeric: tabular-nums; }
+    .seq .msg { fill: none; stroke: var(--edge); stroke-width: 1.4; }
+    .seq .msg.tcp { stroke: var(--c-lb); }
+    .seq .msg.tls { stroke: var(--c-db); }
+    .seq .msg.http { stroke: var(--c-client); }
+    .seq .msg.dns { stroke: var(--c-external); }
+    .seq .life { stroke: var(--border-strong); stroke-dasharray: 4 4; }
+    .seq .bracket { fill: none; stroke: var(--text-3); stroke-width: 1.2; }
+  </style>
+</head>
+<body data-root="../" data-lesson="04">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Before your handler runs, the client has already spent several network round trips finding your server and setting up a secure connection. On a phone with 150 ms round-trip time (RTT), that setup alone can cost more than half a second. Knowing what happens underneath tells you where latency comes from and which protocol fits which traffic.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">📞</span>
+      <div><span class="title">Analogy: phone calls and postcards</span>
+        <p><strong>DNS</strong> is the phone book: it turns a name into a number. <strong>TCP</strong> is a phone call: you dial, wait for "hello?", then talk; nothing is lost and everything arrives in order, but setting up the call takes time. <strong>UDP</strong> is sending postcards: no setup, cheap and fast, but some may get lost or arrive out of order. <strong>TLS</strong> is agreeing on a secret code at the start of the call so nobody can listen in.</p>
+      </div>
+    </div>
+
+    <h3>DNS: name → IP address</h3>
+    <p>The client asks a <em>recursive resolver</em> (ISP, 8.8.8.8, 1.1.1.1). On a cache miss, the resolver walks the hierarchy: root servers → <code>.com</code> servers → your domain's <em>authoritative</em> server, which answers with the IP. Answers are cached for their <strong>TTL</strong>.</p>
+    <ul>
+      <li>Low TTL (30–60 s): fast failover and traffic shifting, more DNS queries.</li>
+      <li>High TTL (hours): fewer lookups, but a bad record stays in caches for hours.</li>
+      <li>DNS is also a load-balancing tool: several A records, or <em>GeoDNS</em> returning the nearest region's IP (lessons 14, 24).</li>
+    </ul>
+
+    <h3>TCP vs UDP</h3>
+    <ul>
+      <li><strong>TCP</strong>: connection-oriented. A 3-way handshake (SYN, SYN-ACK, ACK) costs 1 RTT. Guarantees delivery and order with retransmission, and flow/congestion control. Downside: <em>head-of-line blocking</em>. One lost packet stalls everything behind it, even data for unrelated requests.</li>
+      <li><strong>UDP</strong>: no connection, no guarantees, no ordering. Each datagram stands alone. Used where speed beats completeness (video calls, games, DNS) and as the base for protocols that implement their own reliability, such as <strong>QUIC</strong>.</li>
+    </ul>
+
+    <h3>TLS: the cost of HTTPS</h3>
+    <p>TLS adds a handshake on top of TCP to agree on keys and verify the server's certificate. <strong>TLS 1.2</strong> needs 2 RTT; <strong>TLS 1.3</strong> needs 1 RTT (0 on resumption, with replay caveats). A cold HTTPS request with TLS 1.3 therefore costs DNS + 1 (TCP) + 1 (TLS) + 1 (request) RTTs before the first byte arrives.</p>
+
+    <h3>HTTP/1.1, HTTP/2, HTTP/3</h3>
+    <ul>
+      <li><strong>HTTP/1.1</strong>: one request at a time per connection. Keep-alive reuses the connection. Browsers open ~6 parallel connections per host, each paying its own handshake.</li>
+      <li><strong>HTTP/2</strong>: many requests <em>multiplexed</em> over one TCP connection, with binary framing and header compression. Still suffers TCP head-of-line blocking on packet loss.</li>
+      <li><strong>HTTP/3</strong>: HTTP over <strong>QUIC</strong> (on UDP). Transport and TLS 1.3 handshakes are combined into 1 RTT, streams are independent (no head-of-line blocking across them), and connections survive network changes (Wi-Fi → 4G).</li>
+    </ul>
+
+    <h3>API styles: REST, gRPC, WebSocket</h3>
+    <ul>
+      <li><strong>REST</strong> (JSON over HTTP): universal, human-readable, cacheable by URL with standard HTTP semantics. The default for public and mobile APIs.</li>
+      <li><strong>gRPC</strong> (Protocol Buffers over HTTP/2): typed contracts generated for Go, Java, Dart…, compact binary payloads, built-in deadlines and streaming. Great for service-to-service calls; awkward from browsers (needs gRPC-Web).</li>
+      <li><strong>WebSocket</strong>: starts as an HTTP request that is <em>upgraded</em> to a persistent, full-duplex connection. The server can push at any time with ~2–6 bytes of framing per message. For chat, live dashboards, multiplayer.</li>
+      <li>Alternatives for server push: <strong>short polling</strong> (ask every N seconds), <strong>long polling</strong> (server holds the request until there is data), and <strong>Server-Sent Events</strong> (one-way stream over plain HTTP).</li>
+    </ul>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">Persistent connections change your architecture</span>
+        <p>A WebSocket server holds state: which user is on which connection. You can no longer route every request to any server, deploys must drain connections, and a load balancer must support long-lived connections. That is why real-time features usually get their own gateway tier (lesson 26).</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram seq" viewBox="0 0 720 370" role="img" aria-label="Sequence diagram of a cold HTTPS request: DNS lookup, TCP handshake, TLS 1.3 handshake, then HTTP request and response; four round trips before the first response byte.">
+        <g class="node client" transform="translate(50,12)"><rect width="120" height="36" rx="8"/><text x="60" y="18">Client</text></g>
+        <g class="node external" transform="translate(270,12)"><rect width="120" height="36" rx="8"/><text x="60" y="18">DNS resolver</text></g>
+        <g class="node server" transform="translate(500,12)"><rect width="120" height="36" rx="8"/><text x="60" y="18">Server</text></g>
+        <line class="life" x1="110" y1="48" x2="110" y2="360"/>
+        <line class="life" x1="330" y1="48" x2="330" y2="360"/>
+        <line class="life" x1="560" y1="48" x2="560" y2="360"/>
+
+        <path class="msg dns" d="M110 70 L328 86" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="220" y="68">A? api.example.com</text>
+        <path class="msg dns" d="M330 94 L112 110" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="220" y="116">203.0.113.7 (TTL 60)</text>
+
+        <path class="msg tcp" d="M110 136 L558 152" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="335" y="136">SYN</text>
+        <path class="msg tcp" d="M560 158 L112 174" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="335" y="180">SYN-ACK</text>
+
+        <path class="msg tls" d="M110 192 L558 208" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="335" y="192">ACK + TLS ClientHello (key share)</text>
+        <path class="msg tls" d="M560 214 L112 230" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="335" y="236">ServerHello, certificate, Finished</text>
+
+        <path class="msg http" d="M110 252 L558 268" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="335" y="252">Finished + GET /feed</text>
+        <rect x="552" y="270" width="16" height="30" rx="3" fill="color-mix(in srgb, var(--c-server) 25%, var(--surface))" stroke="var(--c-server)"/>
+        <text class="edge-label" x="610" y="290">handler runs</text>
+        <path class="msg http" d="M560 304 L112 320" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="335" y="326">200 OK + body</text>
+
+        <path class="bracket" d="M40 70 H32 V110 H40"/>
+        <text class="label" x="26" y="94" text-anchor="end">DNS</text>
+        <path class="bracket" d="M40 136 H32 V174 H40"/>
+        <text class="label" x="26" y="158" text-anchor="end">TCP</text>
+        <path class="bracket" d="M40 192 H32 V230 H40"/>
+        <text class="label" x="26" y="214" text-anchor="end">TLS</text>
+        <path class="bracket" d="M40 252 H32 V320 H40"/>
+        <text class="label" x="26" y="290" text-anchor="end">HTTP</text>
+        <text class="label" x="360" y="354" text-anchor="middle" font-weight="600">≈ 4 round trips + server time before the first byte (cold, TLS 1.3)</text>
+      </svg>
+      <div class="wf-legend">
+        <span><i style="--c: var(--c-external)"></i>DNS</span>
+        <span><i style="--c: var(--c-lb)"></i>TCP handshake</span>
+        <span><i style="--c: var(--c-db)"></i>TLS handshake</span>
+        <span><i style="--c: var(--c-client)"></i>HTTP request / response</span>
+      </div>
+      <figcaption>Figure 1 — A cold HTTPS request. Connection reuse removes the TCP and TLS steps; a DNS cache hit removes the first.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+
+    <!-- 3a. Waterfall -->
+    <div class="sim" id="wf-sim">
+      <div class="sim-head">
+        <h3>Page-load waterfall</h3>
+        <span class="hint">Model: latency only, bandwidth ignored</span>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl">
+            <span class="ctl-label">Round-trip time <output for="wf-rtt"></output></span>
+            <input type="range" id="wf-rtt" min="5" max="300" step="5" value="100" data-unit=" ms">
+            <span class="help">Same city ~5–20 ms · 4G ~50–100 · other continent ~150+</span>
+          </label>
+          <label class="ctl">
+            <span class="ctl-label">Server time per request <output for="wf-server"></output></span>
+            <input type="range" id="wf-server" min="0" max="300" step="5" value="40" data-unit=" ms">
+          </label>
+          <label class="ctl">
+            <span class="ctl-label">Requests on the page <output for="wf-n"></output></span>
+            <input type="range" id="wf-n" min="1" max="12" step="1" value="6">
+          </label>
+          <div class="ctl">
+            <span class="ctl-label">Protocol</span>
+            <div class="seg" id="wf-proto" role="group" aria-label="HTTP version">
+              <button type="button" data-v="h1" aria-pressed="true">HTTP/1.1</button>
+              <button type="button" data-v="h2" aria-pressed="false">HTTP/2</button>
+              <button type="button" data-v="h3" aria-pressed="false">HTTP/3</button>
+            </div>
+          </div>
+          <div class="ctl">
+            <span class="ctl-label">TLS</span>
+            <div class="seg" id="wf-tls" role="group" aria-label="TLS version">
+              <button type="button" data-v="none" aria-pressed="false">None</button>
+              <button type="button" data-v="1.2" aria-pressed="true">1.2</button>
+              <button type="button" data-v="1.3" aria-pressed="false">1.3</button>
+            </div>
+          </div>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="wf-dns"> DNS answer cached</label>
+            <label class="check"><input type="checkbox" id="wf-reuse"> Connection already open (keep-alive)</label>
+          </div>
+        </div>
+        <div class="sim-stage wf-stage" style="margin-top: var(--s-4)">
+          <svg id="wf-svg" viewBox="0 0 720 300" role="img" aria-label="Waterfall chart of connection setup and requests over time"></svg>
+        </div>
+        <div class="wf-legend">
+          <span><i style="--c: var(--c-external)"></i>DNS</span>
+          <span><i style="--c: var(--c-lb)"></i>TCP</span>
+          <span><i style="--c: var(--c-db)"></i>TLS</span>
+          <span><i style="--c: var(--c-cdn)"></i>QUIC (transport + TLS)</span>
+          <span><i style="--c: var(--c-client)"></i>Request / response on the wire</span>
+          <span><i style="--c: var(--c-server)"></i>Server processing</span>
+          <span><i style="--c: var(--idle)"></i>Queued (waiting for a free connection)</span>
+        </div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Page complete</span><span class="stat-value" id="wf-total">—</span></div>
+          <div class="stat"><span class="stat-label">First byte of first response</span><span class="stat-value" id="wf-ttfb">—</span></div>
+          <div class="stat"><span class="stat-label">Spent on setup</span><span class="stat-value" id="wf-setup">—</span></div>
+          <div class="stat"><span class="stat-label">Connections opened</span><span class="stat-value" id="wf-conns">—</span></div>
+        </div>
+        <p class="muted" id="wf-note" style="font-size: var(--fs-sm); margin: var(--s-3) 0 0"></p>
+      </div>
+    </div>
+
+    <!-- 3b. Real-time delivery -->
+    <div class="sim" id="rt-sim">
+      <div class="sim-head">
+        <h3>Getting updates to the client: polling vs long polling vs WebSocket</h3>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="rt-reroll">New messages</button>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl">
+            <span class="ctl-label">Messages per minute <output for="rt-rate"></output></span>
+            <input type="range" id="rt-rate" min="1" max="60" step="1" value="6">
+          </label>
+          <label class="ctl">
+            <span class="ctl-label">Short-poll interval <output for="rt-interval"></output></span>
+            <input type="range" id="rt-interval" min="1" max="30" step="1" value="5" data-unit=" s">
+          </label>
+          <label class="ctl">
+            <span class="ctl-label">Round-trip time <output for="rt-rtt"></output></span>
+            <input type="range" id="rt-rtt" min="20" max="400" step="10" value="100" data-unit=" ms">
+          </label>
+          <label class="ctl">
+            <span class="ctl-label">Connected clients <output id="rt-clients-out"></output></span>
+            <input type="range" id="rt-clients" min="0" max="3" step="1" value="1">
+          </label>
+        </div>
+        <div class="sim-stage" style="margin-top: var(--s-4)">
+          <svg id="rt-svg" viewBox="0 0 720 230" role="img" aria-label="Timeline of one minute: message arrivals and when each strategy delivers them"></svg>
+        </div>
+        <div class="table-wrap">
+          <table class="rt-table">
+            <thead><tr><th>Strategy</th><th>Avg delay</th><th>Worst delay</th><th>HTTP requests / client / min</th><th>Empty responses</th><th>Server load (all clients)</th><th>Header overhead / client / min</th></tr></thead>
+            <tbody id="rt-rows"></tbody>
+          </table>
+        </div>
+        <p class="muted" style="font-size: var(--fs-sm); margin: 0">Assumes ~800 bytes of HTTP headers per request/response pair, ~6 bytes per WebSocket frame and one ping every 30 s. Long polls time out after 30 s.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Measure the phases yourself. The Go version uses <code>net/http/httptrace</code> to time DNS, TCP connect, TLS and time-to-first-byte; the second request reuses the connection and skips the handshakes. The Java version shows the same effect and which HTTP version was negotiated. The JavaScript version is the waterfall model from the simulation.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="trace.go" data-note="Run: go run trace.go https://example.com   (needs internet access)">
+        package main
+
+        import (
+            "crypto/tls"
+            "fmt"
+            "io"
+            "net/http"
+            "net/http/httptrace"
+            "os"
+            "time"
+        )
+
+        // timeRequest prints how long each network phase of one GET took.
+        func timeRequest(client *http.Client, url string) {
+            var start, dnsStart, connStart, tlsStart time.Time
+            var dns, conn, tlsDur, ttfb time.Duration
+            reused := false
+
+            trace := &httptrace.ClientTrace{
+                DNSStart:          func(httptrace.DNSStartInfo) { dnsStart = time.Now() },
+                DNSDone:           func(httptrace.DNSDoneInfo) { dns = time.Since(dnsStart) },
+                ConnectStart:      func(_, _ string) { connStart = time.Now() },
+                ConnectDone:       func(_, _ string, _ error) { conn = time.Since(connStart) },
+                TLSHandshakeStart: func() { tlsStart = time.Now() },
+                TLSHandshakeDone:  func(tls.ConnectionState, error) { tlsDur = time.Since(tlsStart) },
+                GotConn:           func(i httptrace.GotConnInfo) { reused = i.Reused },
+                GotFirstResponseByte: func() { ttfb = time.Since(start) },
+            }
+
+            req, _ := http.NewRequest("GET", url, nil)
+            req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+            start = time.Now()
+            resp, err := client.Do(req)
+            if err != nil {
+                fmt.Println("error:", err)
+                return
+            }
+            io.Copy(io.Discard, resp.Body) // drain so the connection can be reused
+            resp.Body.Close()
+
+            fmt.Printf("%s reused=%-5v dns=%-8v tcp=%-8v tls=%-8v ttfb=%-8v total=%v\n",
+                resp.Proto, reused, dns.Round(time.Millisecond), conn.Round(time.Millisecond),
+                tlsDur.Round(time.Millisecond), ttfb.Round(time.Millisecond),
+                time.Since(start).Round(time.Millisecond))
+        }
+
+        func main() {
+            url := "https://example.com"
+            if len(os.Args) > 1 {
+                url = os.Args[1]
+            }
+            // One client = one connection pool. Create it once and share it;
+            // a new client per request throws away keep-alive.
+            client := &http.Client{
+                Timeout: 10 * time.Second, // always set a timeout
+                Transport: &http.Transport{
+                    MaxIdleConnsPerHost: 10,
+                    IdleConnTimeout:     90 * time.Second,
+                    ForceAttemptHTTP2:   true,
+                },
+            }
+            timeRequest(client, url) // cold: DNS + TCP + TLS
+            timeRequest(client, url) // warm: connection reused, no handshakes
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="Trace.java" data-note="Run: java Trace.java https://example.com   (Java 21+, needs internet access)">
+        import java.net.URI;
+        import java.net.http.HttpClient;
+        import java.net.http.HttpRequest;
+        import java.net.http.HttpResponse;
+        import java.time.Duration;
+
+        public class Trace {
+
+            public static void main(String[] args) throws Exception {
+                String url = args.length > 0 ? args[0] : "https://example.com";
+
+                // One HttpClient = one connection pool. Build it once and reuse it.
+                HttpClient client = HttpClient.newBuilder()
+                        .version(HttpClient.Version.HTTP_2)       // falls back to 1.1 if the server can't
+                        .connectTimeout(Duration.ofSeconds(5))
+                        .build();
+
+                HttpRequest req = HttpRequest.newBuilder(URI.create(url))
+                        .timeout(Duration.ofSeconds(10))          // per-request deadline
+                        .GET()
+                        .build();
+
+                // The JDK client doesn't expose per-phase timings, but the
+                // difference between a cold and a warm request shows the
+                // DNS + TCP + TLS cost clearly.
+                for (String label : new String[]{"cold", "warm", "warm"}) {
+                    long start = System.nanoTime();
+                    HttpResponse<Void> resp = client.send(req, HttpResponse.BodyHandlers.discarding());
+                    long ms = (System.nanoTime() - start) / 1_000_000;
+                    System.out.printf("%-5s %s status=%d total=%d ms%n",
+                            label, resp.version(), resp.statusCode(), ms);
+                }
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="waterfall.js" data-run>
+        // The simulation's model: how long until N requests complete?
+        function pageTime({ rtt, server, n, proto, tls, dnsCached, reused }) {
+          const dns = dnsCached ? 0 : rtt;
+          let setup = 0;
+          if (!reused) {
+            if (proto === 'h3') setup = rtt;                  // QUIC: transport + TLS 1.3 in 1 RTT
+            else setup = rtt + (tls === '1.2' ? 2 * rtt : tls === '1.3' ? rtt : 0);
+          }
+          const perRequest = rtt + server;
+          if (proto === 'h1') {
+            const conns = Math.min(6, n);                     // browser limit per host
+            const rounds = Math.ceil(n / conns);              // requests queue per connection
+            return dns + setup + rounds * perRequest;
+          }
+          return dns + setup + perRequest;                    // h2/h3: all multiplexed at once
+        }
+
+        const base = { rtt: 100, server: 40, n: 12, dnsCached: false, reused: false };
+        for (const [proto, tls] of [['h1', '1.2'], ['h1', '1.3'], ['h2', '1.3'], ['h3', '1.3']]) {
+          console.log(`${proto} TLS ${tls}:`.padEnd(14), pageTime({ ...base, proto, tls }), 'ms');
+        }
+        console.log('h2 warm conn: ', pageTime({ ...base, proto: 'h2', tls: '1.3', dnsCached: true, reused: true }), 'ms');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Option</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>REST / JSON</td><td>Public APIs, mobile and web clients, CRUD resources</td><td>Chatty internal calls with strict latency budgets</td><td>Universal, debuggable, HTTP caching, huge tooling</td><td>Verbose payloads, loose contracts, over/under-fetching</td></tr>
+          <tr><td>gRPC</td><td>Service-to-service, polyglot backends, streaming</td><td>Browsers without a proxy, public third-party APIs</td><td>Typed contracts, codegen (Go, Java, Dart), small payloads, deadlines</td><td>Binary (harder to debug), needs HTTP/2, load balancing per request needs L7</td></tr>
+          <tr><td>WebSocket</td><td>Chat, collaboration, live games, frequent bidirectional updates</td><td>Occasional updates; simple request/response</td><td>Instant push both ways, tiny per-message overhead</td><td>Stateful servers, harder scaling and deploys, proxies/firewalls</td></tr>
+          <tr><td>Server-Sent Events</td><td>One-way live feeds (notifications, prices, progress)</td><td>Client needs to send frequent messages</td><td>Plain HTTP, auto-reconnect built in, simple</td><td>Server → client only; text-only</td></tr>
+          <tr><td>Long polling</td><td>Push where WebSockets are blocked; low message rates</td><td>High message rates</td><td>Works everywhere HTTP works</td><td>A request per message batch; header overhead; timeouts to manage</td></tr>
+          <tr><td>Short polling</td><td>Updates are rare and a delay is fine (job status every 10 s)</td><td>Real-time needs or many clients</td><td>Trivial, stateless, cache-friendly</td><td>Delay up to the interval; mostly empty responses waste capacity</td></tr>
+          <tr><td>TCP</td><td>Anything that must arrive complete and in order</td><td>Real-time media where late data is useless</td><td>Reliable, ordered, congestion control</td><td>Handshake cost, head-of-line blocking</td></tr>
+          <tr><td>UDP</td><td>Voice/video, games, DNS, as a base for QUIC</td><td>You would end up rebuilding TCP badly</td><td>No setup, no head-of-line blocking, low overhead</td><td>No delivery or order guarantees; you handle loss</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What happens when you type a URL into the browser and press Enter?</summary>
+      <div class="answer"><p>DNS lookup (browser cache → OS → recursive resolver → root → TLD → authoritative), TCP handshake to the IP (or QUIC for HTTP/3), TLS handshake with certificate validation, HTTP request, server processing (often load balancer → app server → cache/DB), response, then the browser parses HTML and fetches CSS/JS/images, reusing connections. Mention where each step can be made faster: DNS caching, keep-alive, TLS 1.3, CDN, HTTP/2.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> When would you choose UDP over TCP?</summary>
+      <div class="answer"><p>When late data is worthless and you'd rather skip a lost packet than wait for it: voice and video calls, game state updates, live metrics. Also for request/response protocols with tiny messages (DNS) and as the base for QUIC, which adds its own reliability per stream while avoiding TCP's head-of-line blocking.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> REST or gRPC for communication between your Go and Java microservices?</summary>
+      <div class="answer"><p>gRPC is usually the better fit internally: a shared <code>.proto</code> contract generates clients for both languages, payloads are smaller, deadlines propagate across calls, and streaming is built in. Keep REST at the edge for browsers and third parties. Watch the load balancing: gRPC uses long-lived HTTP/2 connections, so an L4 balancer pins all calls to one backend; use an L7 balancer, a service mesh, or client-side balancing.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you choose between polling, long polling, SSE and WebSockets for notifications?</summary>
+      <div class="answer"><p>Rare updates where a delay is fine: short polling. One-way server-to-client stream: SSE (simple, plain HTTP, auto-reconnect). Bidirectional, frequent, low-latency (chat, collaboration): WebSockets. Long polling is the fallback when persistent connections are blocked. Then consider scale: a million WebSocket connections need a dedicated gateway tier and a pub/sub backbone to route messages to the right gateway.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Your mobile app's API p50 is fine on Wi-Fi but terrible on cellular. Where do you look?</summary>
+      <div class="answer"><p>High RTT multiplies every round trip. Count round trips per screen: cold connections (DNS + TCP + TLS each time because the client is not reusing connections), sequential dependent calls (call A then B then C), and HTTP/1.1 queueing. Fixes: reuse one HTTP client, HTTP/2 or HTTP/3 (QUIC also handles network switches), TLS 1.3 with session resumption, batch or aggregate endpoints (BFF), prefetching, a CDN or edge closer to users, and smaller payloads.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-04"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>A cold HTTPS request costs several round trips (DNS, TCP, TLS) before your handler runs. On high-RTT networks, round trips dominate latency.</li>
+      <li>Connection reuse, TLS 1.3, HTTP/2 multiplexing and HTTP/3 (QUIC) each remove round trips or queueing.</li>
+      <li>TCP gives reliable ordered delivery at the cost of handshakes and head-of-line blocking; UDP gives speed without guarantees.</li>
+      <li>REST at the edge, gRPC between services, WebSocket/SSE when the server must push.</li>
+      <li>Persistent connections make servers stateful, which affects load balancing, deploys and scaling.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Shared helper: segmented buttons (one pressed at a time)
+     ======================================================================== */
+  function seg(id, onChange) {
+    var group = document.getElementById(id);
+    group.addEventListener('click', function (e) {
+      var b = e.target.closest('button');
+      if (!b) return;
+      SD.$$('button', group).forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+      onChange();
+    });
+    return function () { return SD.$('button[aria-pressed="true"]', group).getAttribute('data-v'); };
+  }
+
+  /* ========================================================================
+     3a. Waterfall
+     ------------------------------------------------------------------------
+     model(opts) returns a list of rows, each with segments {start, end, kind}.
+     Rules (latency-only model):
+       DNS               cached ? 0 : 1 RTT
+       TCP               1 RTT per new connection
+       TLS               1.2 → 2 RTT, 1.3 → 1 RTT, none → 0
+       QUIC (HTTP/3)     1 RTT for transport + TLS together
+       Request           RTT/2 to send + server time + RTT/2 to receive
+       HTTP/1.1          up to 6 connections; one request at a time each
+       HTTP/2 and /3     one connection; all requests in parallel
+     ======================================================================== */
+  var getProto = seg('wf-proto', renderWF);
+  var getTls = seg('wf-tls', renderWF);
+  var wfSvg = document.getElementById('wf-svg');
+
+  function model(o) {
+    var rows = [];
+    var rtt = o.rtt;
+    var dnsEnd = o.dnsCached ? 0 : rtt;
+    if (!o.dnsCached) rows.push({ label: 'DNS lookup', segs: [{ s: 0, e: dnsEnd, kind: 'dns' }] });
+
+    var connCount = o.proto === 'h1' ? Math.min(6, o.n) : 1;
+    var connReady = [];
+    for (var c = 0; c < connCount; c++) {
+      var t = dnsEnd, segs = [];
+      if (!o.reused) {
+        if (o.proto === 'h3') {
+          segs.push({ s: t, e: t + rtt, kind: 'quic' }); t += rtt;
+        } else {
+          segs.push({ s: t, e: t + rtt, kind: 'tcp' }); t += rtt;
+          var tlsRtts = o.tls === '1.2' ? 2 : o.tls === '1.3' ? 1 : 0;
+          if (tlsRtts) { segs.push({ s: t, e: t + tlsRtts * rtt, kind: 'tls' }); t += tlsRtts * rtt; }
+        }
+        rows.push({ label: 'Connection ' + (c + 1), segs: segs });
+      }
+      connReady.push(t);
+    }
+
+    // Requests: on HTTP/1.1 they queue per connection; on h2/h3 they all start together.
+    var free = connReady.slice();
+    var firstByte = Infinity, end = 0;
+    for (var i = 0; i < o.n; i++) {
+      var ci = o.proto === 'h1' ? i % connCount : 0;
+      var start = o.proto === 'h1' ? free[ci] : connReady[0];
+      var s = [];
+      if (start > dnsEnd + 0.01 && (o.proto === 'h1' && i >= connCount)) s.push({ s: connReady[ci], e: start, kind: 'queued' });
+      s.push({ s: start, e: start + rtt / 2, kind: 'req' });
+      s.push({ s: start + rtt / 2, e: start + rtt / 2 + o.server, kind: 'server' });
+      var done = start + rtt + o.server;
+      s.push({ s: start + rtt / 2 + o.server, e: done, kind: 'req' });
+      if (o.proto === 'h1') free[ci] = done;
+      firstByte = Math.min(firstByte, done); // small responses: first byte ≈ whole response
+      end = Math.max(end, done);
+      rows.push({ label: 'GET /asset-' + (i + 1) + (o.proto === 'h1' ? '  (conn ' + (ci + 1) + ')' : ''), segs: s });
+    }
+    var setup = connReady[0];
+    return { rows: rows, total: end, ttfb: firstByte, setup: setup, conns: o.reused ? 0 : connCount };
+  }
+
+  var COLOR = { dns: '--c-external', tcp: '--c-lb', tls: '--c-db', quic: '--c-cdn', req: '--c-client', server: '--c-server', queued: '--idle' };
+
+  function niceStep(maxMs) {
+    var raw = maxMs / 6, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    var f = [1, 2, 2.5, 5, 10].find(function (x) { return x * mag >= raw; });
+    return f * mag;
+  }
+
+  function renderWF() {
+    var o = {
+      rtt: +document.getElementById('wf-rtt').value,
+      server: +document.getElementById('wf-server').value,
+      n: +document.getElementById('wf-n').value,
+      proto: getProto(), tls: getTls(),
+      dnsCached: document.getElementById('wf-dns').checked,
+      reused: document.getElementById('wf-reuse').checked
+    };
+    // HTTP/3 always uses TLS 1.3 inside QUIC; reflect that in the note.
+    var m = model(o);
+    var rowH = 20, top = 26, labelW = 150, W = 720, plotW = W - labelW - 20;
+    var H = top + m.rows.length * rowH + 10;
+    wfSvg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    wfSvg.parentNode.style.height = 'auto';
+    wfSvg.innerHTML = '';
+    var xMax = Math.max(m.total * 1.05, 1);
+    var x = function (ms) { return labelW + (ms / xMax) * plotW; };
+
+    // Time grid
+    var step = niceStep(xMax);
+    for (var t = 0; t <= xMax; t += step) {
+      wfSvg.appendChild(SD.s('line', { x1: x(t), x2: x(t), y1: top - 6, y2: H - 6, stroke: 'var(--border)', 'stroke-dasharray': '2 3' }));
+      wfSvg.appendChild(SD.s('text', { x: x(t), y: 14, 'text-anchor': 'middle', 'font-size': 10, fill: 'var(--text-3)', text: SD.fmt.ms(t).replace('0 µs', '0') }));
+    }
+    // Rows
+    m.rows.forEach(function (r, i) {
+      var y = top + i * rowH;
+      wfSvg.appendChild(SD.s('text', { x: 4, y: y + 13, 'font-size': 11, fill: 'var(--text-2)', text: r.label }));
+      r.segs.forEach(function (sg) {
+        if (sg.e - sg.s <= 0) return;
+        var rect = SD.s('rect', { x: x(sg.s), y: y + 3, width: Math.max(1.5, x(sg.e) - x(sg.s)), height: rowH - 7, rx: 2, fill: 'var(' + COLOR[sg.kind] + ')', opacity: sg.kind === 'queued' ? 0.35 : 0.85 });
+        rect.appendChild(SD.s('title', { text: sg.kind + ': ' + Math.round(sg.e - sg.s) + ' ms' }));
+        wfSvg.appendChild(rect);
+      });
+    });
+    // Finish line
+    wfSvg.appendChild(SD.s('line', { x1: x(m.total), x2: x(m.total), y1: top - 6, y2: H - 6, stroke: 'var(--accent)', 'stroke-width': 1.5 }));
+
+    SD.setStat('wf-total', SD.fmt.ms(m.total), m.total < 500 ? 'ok' : m.total < 1500 ? 'warn' : 'bad');
+    SD.setStat('wf-ttfb', SD.fmt.ms(m.ttfb));
+    SD.setStat('wf-setup', SD.fmt.ms(m.setup) + ' (' + Math.round(m.setup / o.rtt) + ' RTT)');
+    SD.setStat('wf-conns', String(m.conns));
+
+    var notes = [];
+    if (o.proto === 'h3') notes.push('HTTP/3 runs over QUIC, which always uses TLS 1.3 and combines transport and crypto setup into one round trip.');
+    if (o.proto === 'h2' && o.tls === 'none') notes.push('Browsers only speak HTTP/2 over TLS; plaintext HTTP/2 (h2c) is used between services.');
+    if (o.proto === 'h1' && o.n > 6) notes.push('HTTP/1.1: only 6 connections per host, so requests 7+ queue behind earlier ones (grey).');
+    if (o.proto === 'h1' && !o.reused && o.n > 1) notes.push('Each of the ' + Math.min(6, o.n) + ' connections pays its own handshake.');
+    if (o.reused && o.dnsCached) notes.push('Warm connection: no DNS, no handshakes. This is why keeping one shared HTTP client matters.');
+    document.getElementById('wf-note').textContent = notes.join(' ');
+  }
+  SD.$$('#wf-sim input').forEach(function (i) { i.addEventListener('input', renderWF); });
+  renderWF();
+
+  /* ========================================================================
+     3b. Real-time delivery over one simulated minute
+     ------------------------------------------------------------------------
+     Messages arrive at random times. For each strategy we compute when each
+     message reaches the client and how many HTTP requests that cost.
+     ======================================================================== */
+  var CLIENTS = [1e3, 1e4, 1e5, 1e6];
+  var HEADER_BYTES = 800, WS_FRAME = 6, LP_TIMEOUT = 30, WINDOW = 60;
+  var rtSeed = 3;
+  var rtSvg = document.getElementById('rt-svg');
+
+  function rtParams() {
+    return {
+      rate: +document.getElementById('rt-rate').value,
+      interval: +document.getElementById('rt-interval').value,
+      rtt: +document.getElementById('rt-rtt').value / 1000,
+      clients: CLIENTS[+document.getElementById('rt-clients').value]
+    };
+  }
+
+  function messageTimes(rate) {
+    var rng = SD.rng(rtSeed), t = rng.exp(rate / 60), out = [];
+    while (t < WINDOW) { out.push(t); t += rng.exp(rate / 60); }
+    return out;
+  }
+
+  // Short polling: the client asks every `interval` s. A message is picked up by
+  // the first poll that reaches the server after it arrived.
+  function shortPoll(msgs, p) {
+    var polls = [], deliveries = [], empty = 0;
+    for (var t = p.interval * 0.37; t < WINDOW; t += p.interval) polls.push(t);
+    var mi = 0;
+    polls.forEach(function (pt) {
+      var atServer = pt + p.rtt / 2, got = 0;
+      while (mi < msgs.length && msgs[mi] <= atServer) { deliveries.push({ m: msgs[mi], d: pt + p.rtt }); mi++; got++; }
+      if (!got) empty++;
+    });
+    // Messages after the last poll in the window are delivered by the next one.
+    while (mi < msgs.length) { var next = polls.length ? polls[polls.length - 1] + p.interval : p.interval; deliveries.push({ m: msgs[mi], d: next + p.rtt }); mi++; }
+    return { requests: polls, deliveries: deliveries, empty: empty, reqCount: polls.length };
+  }
+
+  // Long polling: a request waits at the server. When a message arrives it is
+  // answered immediately; the client re-requests, arriving one RTT later.
+  // Messages arriving in that gap wait for the next request.
+  function longPoll(msgs, p) {
+    var requests = [], deliveries = [], empty = 0;
+    var waitingSince = p.rtt / 2; // first request reaches the server
+    requests.push(0);
+    var mi = 0;
+    while (waitingSince < WINDOW + 5) {
+      var timeoutAt = waitingSince + LP_TIMEOUT;
+      if (mi < msgs.length && msgs[mi] <= timeoutAt) {
+        var respondAt = Math.max(msgs[mi], waitingSince);
+        // Every message already waiting goes in the same response.
+        while (mi < msgs.length && msgs[mi] <= respondAt) { deliveries.push({ m: msgs[mi], d: respondAt + p.rtt / 2 }); mi++; }
+        requests.push(respondAt + p.rtt / 2);          // client re-requests on receipt
+        waitingSince = respondAt + p.rtt;              // ...which reaches the server one RTT later
+      } else {
+        empty++;
+        requests.push(timeoutAt + p.rtt / 2);
+        waitingSince = timeoutAt + p.rtt;
+      }
+      if (mi >= msgs.length && waitingSince > WINDOW) break;
+    }
+    var inWindow = requests.filter(function (t) { return t < WINDOW; });
+    return { requests: inWindow, deliveries: deliveries, empty: empty, reqCount: inWindow.length };
+  }
+
+  // WebSocket: server pushes on arrival; one-way trip.
+  function webSocket(msgs, p) {
+    return { requests: [0], deliveries: msgs.map(function (m) { return { m: m, d: m + p.rtt / 2 }; }), empty: 0, reqCount: 0 };
+  }
+
+  function renderRT() {
+    var p = rtParams();
+    document.getElementById('rt-clients-out').textContent = SD.fmt.num(p.clients);
+    var msgs = messageTimes(p.rate);
+    var strategies = [
+      { name: 'Short polling', r: shortPoll(msgs, p), type: 'lb' },
+      { name: 'Long polling', r: longPoll(msgs, p), type: 'queue' },
+      { name: 'WebSocket', r: webSocket(msgs, p), type: 'server' }
+    ];
+
+    // ---- Timeline ----
+    var W = 720, labelW = 110, plotW = W - labelW - 16, rowH = 46, top = 30;
+    var x = function (t) { return labelW + Math.min(t, WINDOW) / WINDOW * plotW; };
+    rtSvg.innerHTML = '';
+    for (var s = 0; s <= WINDOW; s += 10) {
+      rtSvg.appendChild(SD.s('line', { x1: x(s), x2: x(s), y1: 18, y2: 222, stroke: 'var(--border)', 'stroke-dasharray': '2 3' }));
+      rtSvg.appendChild(SD.s('text', { x: x(s), y: 12, 'text-anchor': 'middle', 'font-size': 10, fill: 'var(--text-3)', text: s + ' s' }));
+    }
+    // Message row
+    rtSvg.appendChild(SD.s('text', { x: 4, y: top + 4, 'font-size': 11, 'font-weight': 600, fill: 'var(--text-2)', text: 'New messages' }));
+    msgs.forEach(function (m) { rtSvg.appendChild(SD.s('circle', { cx: x(m), cy: top, r: 4, fill: 'var(--accent)' })); });
+
+    strategies.forEach(function (st, i) {
+      var y = top + 40 + i * rowH;
+      rtSvg.appendChild(SD.s('text', { x: 4, y: y + 4, 'font-size': 11, 'font-weight': 600, fill: 'var(--text-2)', text: st.name }));
+      rtSvg.appendChild(SD.s('line', { x1: labelW, x2: W - 16, y1: y, y2: y, stroke: 'var(--border-strong)' }));
+      // Request ticks (HTTP requests sent by the client)
+      if (st.name === 'WebSocket') {
+        rtSvg.appendChild(SD.s('rect', { x: labelW, y: y - 3, width: plotW, height: 6, rx: 3, fill: 'var(--c-server)', opacity: 0.25 }));
+        rtSvg.appendChild(SD.s('text', { x: labelW + 4, y: y - 8, 'font-size': 9.5, fill: 'var(--text-3)', text: 'one open connection' }));
+      } else {
+        st.r.requests.forEach(function (t) {
+          rtSvg.appendChild(SD.s('line', { x1: x(t), x2: x(t), y1: y - 7, y2: y + 7, stroke: 'var(--c-' + st.type + ')', 'stroke-width': 1.5 }));
+        });
+      }
+      // Delivery: a thin line from arrival to delivery, a dot at delivery.
+      st.r.deliveries.forEach(function (dv) {
+        if (dv.m > WINDOW) return;
+        rtSvg.appendChild(SD.s('line', { x1: x(dv.m), x2: x(dv.d), y1: y + 12, y2: y + 12, stroke: 'var(--accent)', 'stroke-width': 2, opacity: 0.5 }));
+        rtSvg.appendChild(SD.s('circle', { cx: x(dv.d), cy: y + 12, r: 3, fill: 'var(--accent)' }));
+      });
+    });
+
+    // ---- Table ----
+    var rows = document.getElementById('rt-rows');
+    rows.innerHTML = '';
+    strategies.forEach(function (st) {
+      var delays = st.r.deliveries.map(function (d) { return (d.d - d.m) * 1000; });
+      var avg = delays.length ? delays.reduce(function (a, b) { return a + b; }, 0) / delays.length : 0;
+      var worst = delays.length ? Math.max.apply(null, delays) : 0;
+      var perMin = st.r.reqCount * (60 / WINDOW);
+      var serverRps = perMin * p.clients / 60;
+      var overhead = st.name === 'WebSocket' ? (msgs.length + 2) * WS_FRAME : st.r.reqCount * HEADER_BYTES;
+      var emptyPct = st.r.reqCount ? st.r.empty / st.r.reqCount : 0;
+      rows.appendChild(SD.h('tr', {}, [
+        SD.h('td', {}, [SD.h('span', { class: 'legend-item' }, [SD.h('span', { class: 'legend-swatch', style: { '--c': 'var(--c-' + st.type + ')' } }), st.name])]),
+        SD.h('td', { class: avg < 300 ? 'yes' : avg > 2000 ? 'no' : '', text: SD.fmt.ms(avg) }),
+        SD.h('td', { text: SD.fmt.ms(worst) }),
+        SD.h('td', { text: st.name === 'WebSocket' ? '0 (1 connection)' : perMin.toFixed(0) }),
+        SD.h('td', { text: st.name === 'WebSocket' ? '—' : SD.fmt.pct(emptyPct, 0) }),
+        SD.h('td', { text: st.name === 'WebSocket' ? SD.fmt.num(p.clients) + ' open conns' : SD.fmt.num(serverRps) + ' req/s' }),
+        SD.h('td', { text: SD.fmt.bytes(overhead) })
+      ]));
+    });
+  }
+  SD.$$('#rt-sim input').forEach(function (i) { i.addEventListener('input', renderRT); });
+  document.getElementById('rt-reroll').addEventListener('click', function () { rtSeed++; renderRT(); });
+  renderRT();
+
+  /* ========================================================================
+     Quiz
+     ======================================================================== */
+  SD.quiz('#quiz-04', {
+    questions: [
+      {
+        q: 'With an RTT of 100 ms, roughly how long before the first response byte of a cold HTTPS request (TLS 1.3, DNS not cached), ignoring server time?',
+        options: ['100 ms', '200 ms', '~400 ms', '1 s'],
+        answer: 2,
+        explain: 'DNS (1) + TCP (1) + TLS 1.3 (1) + HTTP request (1) = 4 round trips ≈ 400 ms. On a warm connection it is 1 round trip.'
+      },
+      {
+        q: 'What problem does HTTP/2 multiplexing solve compared to HTTP/1.1?',
+        options: ['It removes the need for TLS', 'Many requests share one connection concurrently instead of queueing or opening many connections', 'It switches transport to UDP', 'It makes DNS lookups faster'],
+        answer: 1,
+        explain: 'HTTP/1.1 handles one request at a time per connection. HTTP/2 interleaves many streams on one connection. HTTP/3 then moves to QUIC over UDP.'
+      },
+      {
+        q: 'Why does HTTP/3 use QUIC over UDP instead of TCP?',
+        options: ['UDP is encrypted by default', 'To avoid TCP head-of-line blocking and combine transport + TLS setup in one round trip', 'Because TCP cannot carry HTTP headers', 'UDP guarantees ordering'],
+        answer: 1,
+        explain: 'QUIC implements reliability per stream, so a lost packet only stalls its own stream, and its handshake includes TLS 1.3.'
+      },
+      {
+        q: 'Which is the best fit for calls between your Go and Java backend services with strict latency budgets?',
+        options: ['Short polling', 'gRPC', 'SOAP over SMTP', 'WebSocket per request'],
+        answer: 1,
+        explain: 'gRPC gives typed, generated clients for both languages, compact protobuf payloads, deadlines and streaming over HTTP/2.'
+      },
+      {
+        q: 'A notification feed updates a few times per hour per user, for 5M users. What does short polling every 5 s cost?',
+        options: ['Almost nothing', 'About 1M mostly-empty requests per second', 'Exactly one request per notification', 'It only works over UDP'],
+        answer: 1,
+        explain: '5M ÷ 5 s = 1M req/s, nearly all returning "nothing new". SSE or WebSockets push only when there is data.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

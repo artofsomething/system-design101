@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Component showcase — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+</head>
+<!--
+  LESSON TEMPLATE
+  This page shows every shared building block and is the template every
+  lesson follows. A real lesson sets data-lesson="NN" (an id from
+  course-data.js); core.js then generates the header, section pills,
+  "mark complete" button and prev/next pager automatically.
+  This showcase is not a registered lesson, so it writes its own header.
+-->
+<body data-root="../" data-page="showcase">
+
+<article class="lesson">
+  <header class="lesson-head">
+    <p class="eyebrow">Phase 1 · Shared components</p>
+    <h1>Component showcase</h1>
+    <p class="lede">Every lesson is built from these parts: concept text with an analogy, an SVG diagram, a simulation, code, a trade-offs table, interview questions, a quiz and key takeaways.</p>
+    <nav class="section-pills" aria-label="Sections">
+      <a href="#concept">Concept</a><a href="#diagram">Diagram</a><a href="#simulation">Simulation</a><a href="#code">Code</a>
+      <a href="#tradeoffs">Trade-offs</a><a href="#interview">Interview</a><a href="#quiz">Quiz</a><a href="#takeaways">Takeaways</a>
+    </nav>
+  </header>
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>A <strong>load balancer</strong> sits in front of a pool of identical servers and decides which one handles each request. The simplest policy, <em>round robin</em>, hands requests out in turn: A, B, C, A, B, C…</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🏪</span>
+      <div><span class="title">Analogy</span>
+        <p>A supermarket host pointing each shopper to the next free checkout lane. If a lane closes, the host stops sending people there — that is a health check.</p>
+      </div>
+    </div>
+
+    <div class="callout tip"><span class="ico" aria-hidden="true">✅</span><div><span class="title">Tip</span><p>Callouts come in <code>analogy</code>, <code>tip</code>, <code>warn</code> and <code>danger</code> flavours.</p></div></div>
+    <div class="callout warn"><span class="ico" aria-hidden="true">⚠️</span><div><span class="title">Watch out</span><p>Round robin ignores how busy each server already is.</p></div></div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <!-- Nodes: <g class="node TYPE">. Edges: <path class="edge" marker-end="url(#sd-arrow)">. -->
+      <svg class="diagram" viewBox="0 0 680 230" role="img" aria-label="Clients send requests to a load balancer that spreads them over three servers, which share a cache and a database.">
+        <g class="node client" transform="translate(10,91)"><rect width="100" height="48" rx="9"/><text x="50" y="24">Clients</text></g>
+        <g class="node lb" transform="translate(160,91)"><rect width="120" height="48" rx="9"/><text x="60" y="17">Load balancer</text><text class="sub" x="60" y="33">round robin</text></g>
+        <g class="node server" transform="translate(340,20)"><rect width="100" height="44" rx="9"/><text x="50" y="22">Server A</text></g>
+        <g class="node server" transform="translate(340,93)"><rect width="100" height="44" rx="9"/><text x="50" y="22">Server B</text></g>
+        <g class="node server is-down" transform="translate(340,166)"><rect width="100" height="44" rx="9"/><text x="50" y="22">Server C ✗</text></g>
+        <g class="node cache" transform="translate(520,30)"><rect width="140" height="44" rx="9"/><text x="70" y="22">Redis cache</text></g>
+        <g class="node db" transform="translate(520,140)"><path class="shape" d="M0 10 a70 10 0 0 0 140 0 v34 a70 10 0 0 1 -140 0 z M0 10 a70 10 0 0 1 140 0"/><text x="70" y="32">PostgreSQL</text></g>
+
+        <path class="edge" d="M110 115 H158" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="134" y="106">HTTPS</text>
+        <path class="edge" d="M280 108 L338 44" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M280 115 H338" marker-end="url(#sd-arrow)"/>
+        <path class="edge bad dashed" d="M280 122 L338 186" marker-end="url(#sd-arrow-bad)"/>
+        <text class="edge-label" x="300" y="170">health check failing</text>
+        <path class="edge" d="M440 42 H518" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M440 115 L518 155" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M440 52 L518 145" marker-end="url(#sd-arrow)"/>
+      </svg>
+      <div class="legend" data-items="client lb server cache db"></div>
+      <figcaption>Figure 1 — The same colours are used in every lesson. A failed node gets the <code>is-down</code> class.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Send requests and watch round robin spread them. Kill a server: with health checks on, the balancer stops routing to it after a short detection delay; with them off, requests to it fail.</p>
+
+    <div class="sim" id="lb-sim">
+      <div class="sim-head">
+        <h3>Round-robin load balancer</h3>
+        <span class="hint">Sim time runs only while playing</span>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm btn-primary" id="lb-play">▶ Play</button>
+        <button type="button" class="btn btn-sm" id="lb-reset">Reset</button>
+      </div>
+      <div class="sim-body">
+        <div class="sim-grid">
+          <div class="controls">
+            <label class="ctl">
+              <span class="ctl-label">Traffic <output for="lb-rate"></output></span>
+              <input type="range" id="lb-rate" min="1" max="20" step="1" value="4" data-unit=" req/s">
+            </label>
+            <label class="ctl">
+              <span class="ctl-label">Sim speed <output for="lb-speed"></output></span>
+              <input type="range" id="lb-speed" min="0.5" max="3" step="0.5" value="1" data-format="x">
+            </label>
+            <label class="check"><input type="checkbox" id="lb-health" checked> Health checks (2 s detection)</label>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm" id="lb-send">Send 1 request</button>
+            </div>
+            <div class="btn-row" id="lb-kill-buttons"></div>
+          </div>
+          <div class="sim-stage" style="height: 260px">
+            <svg id="lb-svg" viewBox="0 0 520 260" role="img" aria-label="Animated load balancer simulation"></svg>
+          </div>
+        </div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Requests sent</span><span class="stat-value" id="lb-sent">0</span></div>
+          <div class="stat"><span class="stat-label">Succeeded</span><span class="stat-value ok" id="lb-ok">0</span></div>
+          <div class="stat"><span class="stat-label">Failed</span><span class="stat-value" id="lb-fail">0</span></div>
+          <div class="stat"><span class="stat-label">Success rate</span><span class="stat-value" id="lb-rate-ok">—</span></div>
+        </div>
+        <canvas class="chart" id="lb-chart" aria-label="Requests per second chart"></canvas>
+        <ul id="lb-log"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Go for the backend version. Write code inside <code>&lt;script type="text/plain" class="code"&gt;</code> so no HTML escaping is needed.</p>
+
+    <script type="text/plain" class="code" data-lang="go" data-title="roundrobin.go" data-note="Run locally: go run roundrobin.go">
+      package main
+
+      import (
+          "fmt"
+          "sync/atomic"
+      )
+
+      // RoundRobin picks backends in turn. atomic.Uint64 makes Next safe
+      // to call from many goroutines without a mutex.
+      type RoundRobin struct {
+          backends []string
+          next     atomic.Uint64
+      }
+
+      func (r *RoundRobin) Next() string {
+          n := r.next.Add(1) - 1
+          return r.backends[n%uint64(len(r.backends))]
+      }
+
+      func main() {
+          rr := &RoundRobin{backends: []string{"A", "B", "C"}}
+          for i := 0; i < 6; i++ {
+              fmt.Printf("request %d -> %s\n", i, rr.Next()) // A B C A B C
+          }
+      }
+    </script>
+
+    <p>JavaScript snippets marked <code>data-run</code> get a Run button and show their console output:</p>
+
+    <script type="text/plain" class="code" data-lang="js" data-title="round-robin.js" data-run>
+      // Round robin with health awareness: skip backends marked down.
+      function makeBalancer(backends) {
+        let i = 0;
+        return function next() {
+          for (let tries = 0; tries < backends.length; tries++) {
+            const b = backends[i++ % backends.length];
+            if (b.healthy) return b.name;
+          }
+          throw new Error('no healthy backends');
+        };
+      }
+
+      const pool = [{ name: 'A', healthy: true }, { name: 'B', healthy: false }, { name: 'C', healthy: true }];
+      const next = makeBalancer(pool);
+      console.log([1, 2, 3, 4, 5, 6].map(() => next()).join(' ')); // A C A C A C
+    </script>
+
+    <script type="text/plain" class="code" data-lang="sql">
+      -- SQL is highlighted too
+      SELECT server, COUNT(*) AS requests
+      FROM access_log
+      WHERE created_at > now() - interval '5 minutes'
+      GROUP BY server
+      ORDER BY requests DESC;
+    </script>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Algorithm</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Round robin</td><td>Requests cost about the same; servers are identical</td><td>Request cost varies a lot</td><td>Trivial, stateless, fair on average</td><td>Ignores current load</td></tr>
+          <tr><td>Least connections</td><td>Long-lived or uneven requests</td><td>Very short requests where counts are noisy</td><td>Adapts to slow servers</td><td>LB must track connections</td></tr>
+          <tr><td>Consistent hashing</td><td>You want affinity (caches, sessions)</td><td>Keys are heavily skewed</td><td>Minimal remapping on change</td><td>Hot keys overload one node</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How does a load balancer know a server is down?</summary>
+      <div class="answer"><p>Active health checks (it polls <code>/healthz</code> every few seconds and removes a server after N failures) and passive checks (it watches real traffic for errors and timeouts). Detection is never instant, so some requests fail in the gap — clients still need retries.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Senior</span> The load balancer itself is a single point of failure. What do you do?</summary>
+      <div class="answer"><p>Run at least two in active-passive with a floating IP (keepalived/VRRP), or active-active behind DNS or anycast. Managed cloud LBs do this for you across availability zones.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-showcase"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>A load balancer turns many servers into one logical endpoint.</li>
+      <li>Health checks need time to detect failure; the gap is why clients retry.</li>
+      <li>Round robin is a good default when requests cost about the same.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+/* ==========================================================================
+   Showcase simulation: round-robin load balancer with optional health checks
+   --------------------------------------------------------------------------
+   Model
+     • Requests arrive as a Poisson process at `rate` req/s (random gaps,
+       like real traffic, rather than a perfect metronome).
+     • The LB picks the next server in turn. It skips servers it *believes*
+       are down. With health checks on, that belief catches up with reality
+       2 simulated seconds after a kill.
+     • A request to a dead server fails (red); otherwise it succeeds (green).
+   Structure: state → step(dt) updates state → render() draws it.
+   ========================================================================== */
+SD.ready(function () {
+  var svg = document.getElementById('lb-svg');
+  var DETECTION_DELAY = 2; // seconds until a health check notices a dead server
+
+  // ---- State ---------------------------------------------------------------
+  var state;
+  function initialState() {
+    return {
+      rr: 0,                    // round-robin cursor
+      nextArrival: 0,           // sim time of the next request
+      sent: 0, ok: 0, fail: 0,
+      secondBucket: [0, 0],     // [ok, fail] counted in the current sim second
+      bucketStart: 0,
+      servers: ['A', 'B', 'C'].map(function (name) {
+        return { name: name, alive: true, believedAlive: true, diedAt: null, handled: 0 };
+      })
+    };
+  }
+  var rng = SD.rng(42);         // seeded → reproducible traffic after Reset
+
+  // ---- Static scene --------------------------------------------------------
+  var client = SD.svgNode({ type: 'client', x: 16, y: 106, w: 90, h: 48, label: 'Clients' });
+  var lb = SD.svgNode({ type: 'lb', x: 170, y: 106, w: 110, h: 48, label: 'LB', sub: 'round robin' });
+  var serverNodes = [24, 106, 188].map(function (y, i) {
+    return SD.svgNode({ type: 'server', x: 380, y: y, w: 120, h: 48, label: 'Server ' + 'ABC'[i], sub: '0 handled' });
+  });
+  var edges = SD.s('g');
+  edges.appendChild(SD.s('path', { class: 'edge', d: 'M106 130 H168', 'marker-end': 'url(#sd-arrow)' }));
+  serverNodes.forEach(function (n) {
+    edges.appendChild(SD.s('path', { class: 'edge', d: 'M280 130 L378 ' + n.cy, 'marker-end': 'url(#sd-arrow)' }));
+  });
+  var packets = SD.s('g'); // packets drawn above edges, below nothing
+  svg.appendChild(edges);
+  [client, lb].concat(serverNodes).forEach(function (n) { svg.appendChild(n); });
+  svg.appendChild(packets);
+
+  // ---- Request handling ----------------------------------------------------
+  function pickServer() {
+    var n = state.servers.length;
+    for (var tries = 0; tries < n; tries++) {
+      var i = state.rr++ % n;
+      if (state.servers[i].believedAlive) return i;
+    }
+    return -1; // LB thinks everything is down
+  }
+
+  function sendRequest() {
+    state.sent++;
+    var i = pickServer();
+    var s = i >= 0 ? state.servers[i] : null;
+    var success = !!(s && s.alive);
+    var target = i >= 0 ? serverNodes[i].left : lb.right;
+    var cls = 'packet ' + (success ? 'ok' : 'bad');
+
+    // Animate client → LB → server. Counters update on arrival so the
+    // numbers match what you see.
+    var speedScale = 1 / loop.speed;
+    SD.packet(svg, [client.right, lb.left, lb.right, target], { className: cls, duration: 700 * speedScale, layer: packets })
+      .then(function () {
+        if (success) { state.ok++; s.handled++; state.secondBucket[0]++; }
+        else { state.fail++; state.secondBucket[1]++; }
+        render();
+      });
+  }
+
+  // ---- Simulation step (dt in simulated seconds) ----------------------------
+  function step(dt, t) {
+    var rate = +document.getElementById('lb-rate').value;
+    var healthOn = document.getElementById('lb-health').checked;
+
+    // Spawn all requests whose arrival time has passed this frame.
+    while (state.nextArrival <= t) {
+      sendRequest();
+      state.nextArrival += rng.exp(rate);
+    }
+
+    // Health checks: the LB's belief catches up DETECTION_DELAY after a change.
+    state.servers.forEach(function (s, i) {
+      if (!s.alive && s.believedAlive && healthOn && t - s.diedAt >= DETECTION_DELAY) {
+        s.believedAlive = false;
+        log.add('Health check: Server ' + s.name + ' removed from pool', 'warn', t);
+      }
+      if (s.alive && !s.believedAlive) {
+        s.believedAlive = true;
+        log.add('Health check: Server ' + s.name + ' back in pool', 'ok', t);
+      }
+      if (!healthOn && !s.believedAlive) s.believedAlive = true; // no checks → LB assumes all alive
+    });
+
+    // Push one chart sample per simulated second.
+    if (t - state.bucketStart >= 1) {
+      chart.push(state.secondBucket);
+      state.secondBucket = [0, 0];
+      state.bucketStart = t;
+    }
+  }
+
+  // ---- Rendering ------------------------------------------------------------
+  function render() {
+    state.servers.forEach(function (s, i) {
+      var node = serverNodes[i];
+      node.classList.toggle('is-down', !s.alive);
+      node.querySelector('.sub').textContent = s.alive ? s.handled + ' handled' : 'DOWN';
+      var btn = document.getElementById('lb-kill-' + i);
+      btn.textContent = (s.alive ? 'Kill ' : 'Revive ') + s.name;
+      btn.classList.toggle('btn-danger', s.alive);
+    });
+    SD.setStat('lb-sent', SD.fmt.int(state.sent));
+    SD.setStat('lb-ok', SD.fmt.int(state.ok), 'ok');
+    SD.setStat('lb-fail', SD.fmt.int(state.fail), state.fail ? 'bad' : null);
+    var done = state.ok + state.fail;
+    var ratio = done ? state.ok / done : null;
+    SD.setStat('lb-rate-ok', ratio === null ? '—' : SD.fmt.pct(ratio), ratio === null ? null : ratio > 0.99 ? 'ok' : ratio > 0.9 ? 'warn' : 'bad');
+  }
+
+  // ---- Widgets --------------------------------------------------------------
+  var log = new SD.Log(document.getElementById('lb-log'), { max: 30 });
+  var chart = new SD.LineChart(document.getElementById('lb-chart'), {
+    series: [{ name: 'OK/s', color: '--ok', fill: true }, { name: 'Failed/s', color: '--bad' }],
+    window: 60
+  });
+  var playBtn = document.getElementById('lb-play');
+  var loop = new SD.Loop(step, {
+    el: document.getElementById('lb-sim'),
+    onState: function (running) { playBtn.textContent = running ? '❚❚ Pause' : '▶ Play'; }
+  });
+
+  // Kill / revive buttons, one per server.
+  var killRow = document.getElementById('lb-kill-buttons');
+  state = initialState();
+  state.servers.forEach(function (s, i) {
+    killRow.appendChild(SD.h('button', {
+      type: 'button', class: 'btn btn-sm', id: 'lb-kill-' + i,
+      on: {
+        click: function () {
+          var srv = state.servers[i];
+          srv.alive = !srv.alive;
+          srv.diedAt = srv.alive ? null : loop.time;
+          log.add('Server ' + srv.name + (srv.alive ? ' revived' : ' killed'), srv.alive ? 'ok' : 'bad', loop.time);
+          render();
+        }
+      }
+    }));
+  });
+
+  playBtn.addEventListener('click', function () { loop.toggle(); });
+  document.getElementById('lb-speed').addEventListener('input', function (e) { loop.speed = +e.target.value; });
+  document.getElementById('lb-send').addEventListener('click', sendRequest);
+  document.getElementById('lb-reset').addEventListener('click', function () {
+    loop.stop(); loop.reset();
+    rng = SD.rng(42);
+    state = initialState();
+    chart.clear(); log.clear();
+    render();
+  });
+
+  render();
+  log.add('Press Play, then kill a server.', '', 0);
+
+  // ---- Quiz -----------------------------------------------------------------
+  SD.quiz('#quiz-showcase', {
+    id: 'showcase',
+    questions: [
+      {
+        q: 'With round robin over servers A, B, C, where does the 5th request go?',
+        options: ['A', 'B', 'C', 'Whichever is least busy'],
+        answer: 1,
+        explain: 'Requests go A, B, C, A, <strong>B</strong>. Round robin does not look at load at all.'
+      },
+      {
+        q: 'Why do some requests still fail right after a server dies, even with health checks on?',
+        options: ['Health checks are disabled under load', 'Detection takes time; requests routed in the gap hit the dead server', 'Round robin always sends one request to dead servers', 'The LB caches failed responses'],
+        answer: 1,
+        explain: 'Checks run on an interval and usually need several failures before removal. Until then the LB still believes the server is healthy.'
+      },
+      {
+        q: 'Which algorithm is the best fit when request durations vary widely (e.g. some take 10 ms, some 5 s)?',
+        options: ['Round robin', 'Random', 'Least connections', 'Modulo hashing'],
+        answer: 2,
+        explain: 'Least connections steers new work away from servers already busy with slow requests.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>
