@@ -1,0 +1,754 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>07 · Databases — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .bt-key { font-size: 10px; text-anchor: middle; dominant-baseline: central; fill: var(--text-2); font-family: var(--font-mono); }
+    .bt-page { fill: color-mix(in srgb, var(--c-db) 10%, var(--surface)); stroke: var(--c-db); stroke-width: 1.2; transition: fill var(--dur), stroke-width var(--dur); }
+    .bt-page.hit { fill: color-mix(in srgb, var(--c-db) 45%, var(--surface)); stroke-width: 2.5; }
+    .bt-link { stroke: var(--border-strong); stroke-width: 1; }
+    .bt-link.hit { stroke: var(--c-db); stroke-width: 2.5; }
+    .scan-cell { fill: var(--surface-3); stroke: var(--surface); stroke-width: 1; }
+    .scan-cell.read { fill: color-mix(in srgb, var(--warn) 55%, var(--surface)); }
+    .scan-cell.found, .bt-key-cell.found { fill: var(--ok); }
+    .iso-grid { display: grid; grid-template-columns: 1fr 1fr 120px; gap: 0; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; font-size: var(--fs-sm); }
+    .iso-grid > div { padding: 8px 12px; border-bottom: 1px solid var(--border); min-height: 38px; }
+    .iso-grid .h { background: var(--surface-2); font-weight: 650; color: var(--text-2); }
+    .iso-grid .op { font-family: var(--font-mono); font-size: 12.5px; }
+    .iso-grid .op.t1 { border-left: 3px solid var(--c-client); }
+    .iso-grid .op.t2 { border-left: 3px solid var(--c-queue); }
+    .iso-grid .db { font-family: var(--font-mono); font-size: 12px; color: var(--text-3); background: var(--surface-2); }
+    .iso-grid .future { opacity: 0.25; }
+    .iso-grid .now { background: var(--accent-soft); }
+    .iso-grid .err { color: var(--bad); font-weight: 600; }
+    .iso-grid .warnc { color: var(--warn); font-weight: 600; }
+    .iso-result { margin-top: var(--s-3); padding: var(--s-3) var(--s-4); border-radius: var(--radius); border: 1px solid var(--border); border-left-width: 3px; font-size: var(--fs-sm); }
+    .iso-result.ok { border-left-color: var(--ok); }
+    .iso-result.bad { border-left-color: var(--bad); }
+    .iso-matrix td, .iso-matrix th { text-align: center; }
+    .iso-matrix td:first-child, .iso-matrix th:first-child { text-align: left; }
+  </style>
+</head>
+<body data-root="../" data-lesson="07">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>The database is where most system design decisions get hard: it holds the state, it is usually the first bottleneck, and it is the hardest component to change later. This lesson covers the three choices that matter most early on: the <strong>data model</strong> (SQL or NoSQL), <strong>indexes</strong>, and <strong>transactions</strong>.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">📚</span>
+      <div><span class="title">Analogy: a library</span>
+        <p>A table without an index is a library with books in arrival order: to find one title you walk every shelf (a full scan). An index is the catalogue sorted by title: a few lookups and you know the exact shelf. A transaction is checking out three books as one action: either you leave with all three recorded, or none are.</p>
+      </div>
+    </div>
+
+    <h3>SQL vs NoSQL</h3>
+    <p><strong>Relational databases</strong> (PostgreSQL, MySQL) store rows in tables with a schema, support joins and multi-row ACID transactions, and let you ask new questions of your data with SQL. <strong>NoSQL</strong> is a family of different models, each optimised for specific access patterns:</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Model</th><th>Examples</th><th>Great at</th><th>Weak at</th></tr></thead>
+        <tbody>
+          <tr><td>Relational</td><td>PostgreSQL, MySQL</td><td>Relations, transactions, ad-hoc queries, integrity constraints</td><td>Horizontal write scaling (needs sharding)</td></tr>
+          <tr><td>Document</td><td>MongoDB, Firestore</td><td>Nested objects read as a whole, flexible fields</td><td>Joins and cross-document transactions (limited)</td></tr>
+          <tr><td>Key-value</td><td>Redis, DynamoDB</td><td>Get/put by key at huge scale, very low latency</td><td>Queries by anything except the key</td></tr>
+          <tr><td>Wide-column</td><td>Cassandra, ScyllaDB, Bigtable</td><td>Massive write throughput, time series, multi-region</td><td>Ad-hoc queries; you design tables per query</td></tr>
+          <tr><td>Graph</td><td>Neo4j</td><td>Multi-hop relationships (friends of friends)</td><td>Bulk aggregation, simple CRUD at scale</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>Default to PostgreSQL</strong> unless you can name the access pattern or scale requirement it cannot meet. It also handles JSON documents (<code>jsonb</code>), full-text search and geospatial data well enough for many products.</p>
+
+    <h3>Indexes: B-trees</h3>
+    <p>Without an index, <code>WHERE email = ?</code> reads every row: O(N). A <strong>B-tree index</strong> keeps keys sorted in a shallow tree of disk pages. Each page holds hundreds of keys, so a billion rows need only ~4 levels: <strong>~4 page reads instead of a billion</strong>.</p>
+    <ul>
+      <li>Indexes speed up reads but slow down writes: every insert or update must also update each index.</li>
+      <li>A <strong>composite index</strong> on <code>(user_id, created_at)</code> serves <code>WHERE user_id = ? ORDER BY created_at</code>, but not a query on <code>created_at</code> alone (leftmost-prefix rule).</li>
+      <li>A <strong>covering index</strong> contains every column the query needs, so the table is never touched.</li>
+      <li>Check with <code>EXPLAIN ANALYZE</code>: "Seq Scan" on a large table in a hot path is usually a missing index.</li>
+      <li>Write-heavy stores (Cassandra, RocksDB) use <strong>LSM trees</strong> instead: fast sequential writes, slower reads, background compaction.</li>
+    </ul>
+
+    <h3>Transactions and ACID</h3>
+    <ul>
+      <li><strong>Atomicity</strong>: all statements in the transaction happen, or none do.</li>
+      <li><strong>Consistency</strong>: constraints (foreign keys, uniqueness, checks) hold before and after.</li>
+      <li><strong>Isolation</strong>: concurrent transactions don't see each other's half-finished work, to a degree set by the <em>isolation level</em>.</li>
+      <li><strong>Durability</strong>: once committed, the data survives a crash (write-ahead log + fsync).</li>
+    </ul>
+    <p>Isolation is the subtle one. Stronger levels prevent more anomalies but cost more locking or more aborted transactions:</p>
+    <div class="table-wrap">
+      <table class="iso-matrix">
+        <thead><tr><th>Anomaly</th><th>Read uncommitted</th><th>Read committed</th><th>Repeatable read / snapshot</th><th>Serializable</th></tr></thead>
+        <tbody>
+          <tr><td>Dirty read (see uncommitted data)</td><td class="no">possible</td><td class="yes">prevented</td><td class="yes">prevented</td><td class="yes">prevented</td></tr>
+          <tr><td>Non-repeatable read</td><td class="no">possible</td><td class="no">possible</td><td class="yes">prevented</td><td class="yes">prevented</td></tr>
+          <tr><td>Lost update (read-modify-write)</td><td class="no">possible</td><td class="no">possible</td><td class="yes">prevented*</td><td class="yes">prevented</td></tr>
+          <tr><td>Write skew</td><td class="no">possible</td><td class="no">possible</td><td class="no">possible</td><td class="yes">prevented</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted" style="font-size: var(--fs-sm)">* PostgreSQL's repeatable read aborts one of the conflicting transactions; MySQL InnoDB's does not detect it for plain reads. PostgreSQL defaults to read committed.</p>
+
+    <h3>ACID vs BASE</h3>
+    <p>Many distributed NoSQL stores trade strict ACID for <strong>BASE</strong>: <em>Basically Available, Soft state, Eventually consistent</em>. They stay writable during failures and partitions, and replicas converge later. That is right for likes, feeds and analytics; it is wrong for balances, inventory and uniqueness. Many systems use both: an ACID store for money and a BASE store for high-volume, loss-tolerant data.</p>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">The bug most apps have</span>
+        <p>Read a value, change it in application code, write it back: <code>balance = read(); write(balance - 30)</code>. Under read committed (the default), two concurrent requests both read 100 and one update is lost. Fix it with an atomic statement (<code>UPDATE … SET balance = balance - 30</code>), a row lock (<code>SELECT … FOR UPDATE</code>), optimistic concurrency (a <code>version</code> column), or a stricter isolation level with retries. Try it in the simulation.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 250" role="img" aria-label="A B-tree index: a root page points to internal pages, which point to leaf pages holding keys and row pointers into the table heap.">
+        <text class="zone-label" x="10" y="20">B-tree index on users(email)</text>
+        <g class="node db" transform="translate(290,34)"><rect width="140" height="40" rx="6"/><text x="70" y="20">root: [g · n · t]</text></g>
+        <g class="node db" transform="translate(40,110)"><rect width="130" height="36" rx="6"/><text x="65" y="18">[a · c · e]</text></g>
+        <g class="node db" transform="translate(210,110)"><rect width="130" height="36" rx="6"/><text x="65" y="18">[h · j · l]</text></g>
+        <g class="node db" transform="translate(380,110)"><rect width="130" height="36" rx="6"/><text x="65" y="18">[o · q · s]</text></g>
+        <g class="node db" transform="translate(550,110)"><rect width="130" height="36" rx="6"/><text x="65" y="18">[u · w · y]</text></g>
+        <path class="edge" d="M310 74 L110 108" marker-end="url(#sd-arrow)"/>
+        <path class="edge accent" d="M345 74 L280 108" marker-end="url(#sd-arrow-accent)"/>
+        <path class="edge" d="M375 74 L445 108" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M410 74 L612 108" marker-end="url(#sd-arrow)"/>
+        <g class="node storage" transform="translate(150,184)"><rect width="260" height="40" rx="6"/><text x="130" y="20">leaf: … jane@x.io → row 8812 …</text></g>
+        <path class="edge accent" d="M275 146 L280 182" marker-end="url(#sd-arrow-accent)"/>
+        <g class="node external" transform="translate(470,184)"><rect width="230" height="40" rx="6"/><text x="115" y="20">table heap: row 8812</text></g>
+        <path class="edge accent" d="M410 204 H468" marker-end="url(#sd-arrow-accent)"/>
+        <text class="label muted" x="360" y="246" text-anchor="middle">lookup "jane@x.io": root → internal → leaf → row = 4 page reads, at any table size up to billions</text>
+      </svg>
+      <figcaption>Figure 1 — Each level multiplies the reach by the fan-out (hundreds of keys per page), so depth grows with log(N).</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+
+    <!-- 3a. Index vs scan -->
+    <div class="sim" id="bt-sim">
+      <div class="sim-head">
+        <h3>Index lookup vs full table scan</h3>
+        <span class="spacer"></span>
+        <label class="ctl" style="flex-direction: row; align-items: center; gap: var(--s-2)"><span class="muted">Find key</span>
+          <input type="number" id="bt-key" min="1" max="64" value="42" style="width: 72px"></label>
+        <button type="button" class="btn btn-sm btn-primary" id="bt-run">▶ Look up</button>
+      </div>
+      <div class="sim-body">
+        <div class="sim-stage" style="min-height: 0">
+          <svg id="bt-svg" viewBox="0 0 720 300" role="img" aria-label="A small B-tree with 64 keys and the same 64 rows as an unsorted table being scanned"></svg>
+        </div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">B-tree page reads</span><span class="stat-value ok" id="bt-reads">—</span></div>
+          <div class="stat"><span class="stat-label">Full scan rows read</span><span class="stat-value" id="bt-scan">—</span></div>
+        </div>
+
+        <h4 style="margin-top: var(--s-5)">Now at real sizes</h4>
+        <div class="controls grid">
+          <label class="ctl">
+            <span class="ctl-label">Rows in table <output id="bt-n-out"></output></span>
+            <input type="range" id="bt-n" min="3" max="10" step="0.5" value="7">
+          </label>
+          <label class="ctl">
+            <span class="ctl-label">Keys per index page (fan-out) <output for="bt-fan"></output></span>
+            <input type="range" id="bt-fan" min="50" max="500" step="10" value="300">
+          </label>
+          <label class="ctl">
+            <span class="ctl-label">Where pages live</span>
+            <select id="bt-media"><option value="0.0002">RAM (buffer cache, ~0.2 µs/page)</option><option value="0.1" selected>SSD (~100 µs/page)</option><option value="8">HDD (~8 ms/page)</option></select>
+          </label>
+        </div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Index depth (page reads)</span><span class="stat-value ok" id="bt-depth">—</span></div>
+          <div class="stat"><span class="stat-label">Index lookup time</span><span class="stat-value ok" id="bt-itime">—</span></div>
+          <div class="stat"><span class="stat-label">Full scan pages (100 rows/page)</span><span class="stat-value" id="bt-spages">—</span></div>
+          <div class="stat"><span class="stat-label">Full scan time</span><span class="stat-value" id="bt-stime">—</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 3b. Isolation playground -->
+    <div class="sim" id="iso-sim">
+      <div class="sim-head">
+        <h3>Isolation-level playground</h3>
+        <span class="hint">Two transactions, interleaved</span>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Scenario</span>
+            <select id="iso-scenario">
+              <option value="lost">Lost update: two withdrawals</option>
+              <option value="dirty">Dirty read: rolled-back write</option>
+              <option value="skew">Write skew: on-call doctors</option>
+            </select>
+          </label>
+          <label class="ctl"><span class="ctl-label">Isolation level</span>
+            <select id="iso-level">
+              <option value="ru">Read uncommitted</option>
+              <option value="rc" selected>Read committed (PostgreSQL default)</option>
+              <option value="rr">Repeatable read (snapshot)</option>
+              <option value="ser">Serializable</option>
+            </select>
+          </label>
+          <div class="ctl"><span class="ctl-label">Step through</span>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm" id="iso-prev">← Back</button>
+              <button type="button" class="btn btn-sm btn-primary" id="iso-next">Next step →</button>
+              <button type="button" class="btn btn-sm" id="iso-all">Show all</button>
+            </div>
+          </div>
+        </div>
+        <p class="muted" id="iso-desc" style="font-size: var(--fs-sm); margin: var(--s-3) 0"></p>
+        <div class="iso-grid" id="iso-grid"></div>
+        <div class="iso-result" id="iso-result" hidden></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>First the SQL you would actually run: an index, a check with <code>EXPLAIN</code>, and three safe ways to change a balance.</p>
+
+    <script type="text/plain" class="code" data-lang="sql" data-title="schema.sql">
+      CREATE TABLE accounts (
+        id       BIGSERIAL PRIMARY KEY,
+        email    TEXT NOT NULL UNIQUE,          -- UNIQUE creates a B-tree index
+        balance  BIGINT NOT NULL CHECK (balance >= 0),
+        version  INT NOT NULL DEFAULT 0
+      );
+
+      -- Composite index: serves WHERE account_id = ? ORDER BY created_at DESC
+      CREATE INDEX idx_tx_account_time ON transactions (account_id, created_at DESC);
+
+      EXPLAIN ANALYZE SELECT * FROM accounts WHERE email = 'jane@x.io';
+      -- Index Scan using accounts_email_key ... (not "Seq Scan")
+
+      -- 1) Atomic update: the database does read-modify-write in one step.
+      UPDATE accounts SET balance = balance - 30 WHERE id = 1 AND balance >= 30;
+
+      -- 2) Pessimistic: lock the row until COMMIT.
+      BEGIN;
+      SELECT balance FROM accounts WHERE id = 1 FOR UPDATE;
+      UPDATE accounts SET balance = 70 WHERE id = 1;
+      COMMIT;
+
+      -- 3) Optimistic: succeed only if nobody changed the row since we read it.
+      UPDATE accounts SET balance = 70, version = version + 1
+      WHERE id = 1 AND version = 7;            -- 0 rows updated → reload and retry
+    </script>
+
+    <p>Then the application side: a transfer in one transaction with row locks taken in a fixed order (to avoid deadlocks) and a retry when the database reports a serialization failure. The JavaScript version reproduces the lost-update bug in the browser and fixes it with a lock.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="transfer.go" data-note="Needs PostgreSQL and a driver, e.g. go get github.com/jackc/pgx/v5/stdlib">
+        package bank
+
+        import (
+            "context"
+            "database/sql"
+            "errors"
+            "fmt"
+            "strings"
+        )
+
+        var ErrInsufficientFunds = errors.New("insufficient funds")
+
+        // Transfer moves amount between two accounts atomically.
+        func Transfer(ctx context.Context, db *sql.DB, from, to, amount int64) error {
+            for attempt := 1; attempt <= 3; attempt++ {
+                err := transferOnce(ctx, db, from, to, amount)
+                if err == nil || !isRetryable(err) {
+                    return err
+                }
+                // Serialization failure or deadlock: safe to retry the whole tx.
+            }
+            return fmt.Errorf("transfer: gave up after retries")
+        }
+
+        func transferOnce(ctx context.Context, db *sql.DB, from, to, amount int64) error {
+            tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+            if err != nil {
+                return err
+            }
+            defer tx.Rollback() // no-op after Commit
+
+            // Lock both rows in a fixed order (lowest id first) so two opposite
+            // transfers can't deadlock each other.
+            first, second := min(from, to), max(from, to)
+            for _, id := range []int64{first, second} {
+                if _, err := tx.ExecContext(ctx, `SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE`, id); err != nil {
+                    return err
+                }
+            }
+
+            res, err := tx.ExecContext(ctx,
+                `UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1`, amount, from)
+            if err != nil {
+                return err
+            }
+            if n, _ := res.RowsAffected(); n == 0 {
+                return ErrInsufficientFunds
+            }
+            if _, err := tx.ExecContext(ctx,
+                `UPDATE accounts SET balance = balance + $1 WHERE id = $2`, amount, to); err != nil {
+                return err
+            }
+            return tx.Commit()
+        }
+
+        // PostgreSQL SQLSTATE 40001 = serialization_failure, 40P01 = deadlock_detected.
+        func isRetryable(err error) bool {
+            s := err.Error()
+            return strings.Contains(s, "40001") || strings.Contains(s, "40P01")
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="Bank.java" data-note="Needs PostgreSQL and the JDBC driver (org.postgresql:postgresql)">
+        import java.sql.*;
+
+        public class Bank {
+
+            public static class InsufficientFunds extends Exception {}
+
+            // Transfer atomically, retrying on serialization failure / deadlock.
+            public static void transfer(Connection conn, long from, long to, long amount) throws Exception {
+                for (int attempt = 1; attempt <= 3; attempt++) {
+                    try {
+                        transferOnce(conn, from, to, amount);
+                        return;
+                    } catch (SQLException e) {
+                        String state = e.getSQLState();
+                        boolean retryable = "40001".equals(state) || "40P01".equals(state);
+                        if (!retryable) throw e;
+                    }
+                }
+                throw new IllegalStateException("transfer: gave up after retries");
+            }
+
+            private static void transferOnce(Connection conn, long from, long to, long amount)
+                    throws SQLException, InsufficientFunds {
+                conn.setAutoCommit(false);
+                conn.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+                try {
+                    // Lock rows in a fixed order to avoid deadlocks.
+                    for (long id : new long[]{Math.min(from, to), Math.max(from, to)}) {
+                        try (var ps = conn.prepareStatement("SELECT 1 FROM accounts WHERE id = ? FOR UPDATE")) {
+                            ps.setLong(1, id);
+                            ps.executeQuery();
+                        }
+                    }
+                    try (var debit = conn.prepareStatement(
+                            "UPDATE accounts SET balance = balance - ? WHERE id = ? AND balance >= ?")) {
+                        debit.setLong(1, amount);
+                        debit.setLong(2, from);
+                        debit.setLong(3, amount);
+                        if (debit.executeUpdate() == 0) throw new InsufficientFunds();
+                    }
+                    try (var credit = conn.prepareStatement(
+                            "UPDATE accounts SET balance = balance + ? WHERE id = ?")) {
+                        credit.setLong(1, amount);
+                        credit.setLong(2, to);
+                        credit.executeUpdate();
+                    }
+                    conn.commit();
+                } catch (SQLException | InsufficientFunds e) {
+                    conn.rollback();
+                    throw e;
+                } finally {
+                    conn.setAutoCommit(true);
+                }
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="lost-update.js" data-run>
+        // A fake "database" with slow reads and writes, so requests interleave.
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const db = { balance: 100 };
+        const read = async () => { await sleep(Math.random() * 20); return db.balance; };
+        const write = async (v) => { await sleep(Math.random() * 20); db.balance = v; };
+
+        // BUG: read-modify-write without coordination.
+        async function withdrawUnsafe(amount) {
+          const b = await read();
+          await write(b - amount);
+        }
+
+        // FIX: a mutex around the critical section (like SELECT ... FOR UPDATE).
+        let chain = Promise.resolve();
+        function withLock(fn) {
+          const run = chain.then(fn);
+          chain = run.catch(() => {});
+          return run;
+        }
+        const withdrawSafe = (amount) => withLock(() => withdrawUnsafe(amount));
+
+        db.balance = 100;
+        await Promise.all([withdrawUnsafe(30), withdrawUnsafe(50)]);
+        console.log('unsafe: expected 20, got', db.balance, db.balance === 20 ? '' : '← lost update');
+
+        db.balance = 100;
+        await Promise.all([withdrawSafe(30), withdrawSafe(50)]);
+        console.log('locked: expected 20, got', db.balance);
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Relational (PostgreSQL)</td><td>Default for business data: relations, money, constraints</td><td>Write volume or data size far beyond one machine with simple access patterns</td><td>Transactions, joins, ad-hoc SQL, integrity, mature tooling</td><td>Scaling writes needs sharding; schema migrations need care</td></tr>
+          <tr><td>Document store</td><td>Self-contained aggregates read as a whole (a product with variants)</td><td>Highly relational data with many cross-entity queries</td><td>Flexible schema, natural mapping to objects</td><td>Joins/transactions across documents are limited; data duplication</td></tr>
+          <tr><td>Wide-column (Cassandra)</td><td>Huge write rates, time series, multi-region availability</td><td>You need ad-hoc queries or strong consistency</td><td>Linear write scaling, no single leader</td><td>Model tables per query; eventual consistency; operational complexity</td></tr>
+          <tr><td>More indexes</td><td>Frequent queries on those columns</td><td>Write-heavy tables; columns rarely filtered</td><td>Fast reads, sorted results</td><td>Slower writes, more storage, more memory pressure</td></tr>
+          <tr><td>Stronger isolation (serializable)</td><td>Invariants across rows (inventory, on-call rules, double booking)</td><td>High-contention hot rows where aborts would pile up</td><td>Correctness without hand-written locking</td><td>Aborted transactions you must retry; lower throughput</td></tr>
+          <tr><td>Row locks (FOR UPDATE)</td><td>Short critical sections on known rows</td><td>Long transactions or user think-time inside the transaction</td><td>Simple, predictable</td><td>Blocking, risk of deadlocks (lock in a fixed order)</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> SQL or NoSQL for a new product? How do you decide?</summary>
+      <div class="answer"><p>Start from the access patterns and requirements, not the hype. If the data is relational, needs transactions or ad-hoc querying, and fits on one (large) machine for the foreseeable future, choose PostgreSQL. Choose NoSQL when a specific need dominates: key-value access at very high scale, huge write throughput across regions, or a flexible document model where entities are always read whole. Many systems use both.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How does an index speed up a query, and what does it cost?</summary>
+      <div class="answer"><p>A B-tree keeps keys sorted in pages with high fan-out, so a lookup takes O(log N) page reads (3–4 for billions of rows) instead of scanning every row. Costs: every insert/update/delete must also update the index, it takes disk and buffer-cache memory, and the planner may still ignore it if the filter matches a large fraction of rows.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Two users buy the last item in stock at the same time. How do you prevent overselling?</summary>
+      <div class="answer"><p>Make the check and the decrement one atomic operation: <code>UPDATE items SET stock = stock - 1 WHERE id = ? AND stock &gt; 0</code> and check that one row was updated. Alternatives: <code>SELECT … FOR UPDATE</code> inside a transaction, optimistic locking with a version column, or serializable isolation with retries. For extreme contention (flash sales) use reservations or a queue in front of the item.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What is write skew, and which isolation level prevents it?</summary>
+      <div class="answer"><p>Two transactions read the same set of rows, each checks an invariant ("at least one doctor on call"), and each updates a <em>different</em> row. Neither overwrites the other, so snapshot isolation allows both, breaking the invariant. Only serializable isolation (or explicit locks on the rows read, or a constraint/materialised conflict) prevents it.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> A table has 12 indexes and inserts are slow. What do you do?</summary>
+      <div class="answer"><p>Check index usage statistics (<code>pg_stat_user_indexes</code>) and drop unused or redundant ones (an index on <code>(a)</code> is redundant if <code>(a, b)</code> exists). Consider partial indexes for hot subsets, batching inserts, and whether some queries belong in a separate read model (replica, search index, analytics store) instead of indexing the write path for every query.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-07"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Pick the data model from access patterns. PostgreSQL is the right default for most business data.</li>
+      <li>B-tree indexes turn O(N) scans into a handful of page reads, at the cost of slower writes.</li>
+      <li>ACID: atomic, consistent, isolated, durable. Isolation level decides which concurrency anomalies you can get.</li>
+      <li>Read-modify-write in application code loses updates under the default level. Use atomic updates, row locks, version checks or serializable with retries.</li>
+      <li>BASE stores trade strict consistency for availability and scale: fine for likes, wrong for money.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     3a. Index vs scan (small, animated)
+     ------------------------------------------------------------------------
+     A 3-level B-tree with fan-out 4 over keys 1..64:
+       root    : 1 page, separators [17, 33, 49]
+       internal: 4 pages, each with 3 separators
+       leaves  : 16 pages, 4 keys each
+     The "table" below holds the same 64 keys in random (insertion) order.
+     ======================================================================== */
+  var bt = document.getElementById('bt-svg');
+  var LEAF_W = 40, GAP = 4, X0 = (720 - (16 * LEAF_W + 15 * GAP)) / 2;
+  var tableOrder = (function () {
+    var rng = SD.rng(5), a = [];
+    for (var i = 1; i <= 64; i++) a.push(i);
+    for (var j = a.length - 1; j > 0; j--) { var k = rng.int(0, j); var t = a[j]; a[j] = a[k]; a[k] = t; }
+    return a;
+  })();
+  var nodes = { root: null, internal: [], leaves: [], links: [], scan: [] };
+
+  function pageGroup(x, y, w, keys, cls) {
+    var g = SD.s('g');
+    var r = SD.s('rect', { class: 'bt-page', x: x, y: y, width: w, height: 22, rx: 4 });
+    g.appendChild(r);
+    keys.forEach(function (k, i) {
+      g.appendChild(SD.s('text', { class: 'bt-key', x: x + (i + 0.5) * w / keys.length, y: y + 11, text: k }));
+    });
+    g.rect = r;
+    bt.appendChild(g);
+    return g;
+  }
+
+  function buildTree() {
+    bt.innerHTML = '';
+    var leafX = function (i) { return X0 + i * (LEAF_W + GAP); };
+    // Links first (behind pages)
+    var rootX = 360 - 70, intW = 120;
+    var intX = function (i) { return X0 + i * 4 * (LEAF_W + GAP) + (4 * LEAF_W + 3 * GAP - intW) / 2; };
+    for (var i = 0; i < 4; i++) {
+      nodes.links.push(SD.s('line', { class: 'bt-link', x1: rootX + 17.5 + i * 35, y1: 46, x2: intX(i) + intW / 2, y2: 90 }));
+      for (var j = 0; j < 4; j++) {
+        nodes.links.push(SD.s('line', { class: 'bt-link', x1: intX(i) + 15 + j * 30, y1: 112, x2: leafX(i * 4 + j) + LEAF_W / 2, y2: 160 }));
+      }
+    }
+    nodes.links.forEach(function (l) { bt.appendChild(l); });
+
+    bt.appendChild(SD.s('text', { class: 'zone-label', x: 8, y: 16, text: 'B-tree index (fan-out 4)' }));
+    nodes.root = pageGroup(rootX, 24, 140, [17, 33, 49], 'root');
+    nodes.internal = [];
+    for (var a = 0; a < 4; a++) {
+      var base = a * 16;
+      nodes.internal.push(pageGroup(intX(a), 90, intW, [base + 5, base + 9, base + 13]));
+    }
+    nodes.leaves = [];
+    for (var b = 0; b < 16; b++) {
+      nodes.leaves.push(pageGroup(leafX(b), 160, LEAF_W, [b * 4 + 1, b * 4 + 2, b * 4 + 3, b * 4 + 4]));
+    }
+    // Table heap: 64 cells in insertion order.
+    bt.appendChild(SD.s('text', { class: 'zone-label', x: 8, y: 222, text: 'Table without index: rows in insertion order' }));
+    var cw = (720 - 16) / 64;
+    nodes.scan = tableOrder.map(function (k, i) {
+      var g = SD.s('g');
+      var r = SD.s('rect', { class: 'scan-cell', x: 8 + i * cw, y: 232, width: cw, height: 26 });
+      g.appendChild(r);
+      g.appendChild(SD.s('text', { class: 'bt-key', x: 8 + (i + 0.5) * cw, y: 245, 'font-size': 7.5, text: k }));
+      bt.appendChild(g);
+      return r;
+    });
+    bt.appendChild(SD.s('text', { class: 'label', x: 8, y: 285, 'font-size': 11, text: 'Index: one page per level. Scan: every row until a match (and the whole table if the key might repeat).' }));
+  }
+
+  var timers = [];
+  function clearRun() {
+    timers.forEach(clearTimeout); timers = [];
+    SD.$$('.hit', bt).forEach(function (e) { e.classList.remove('hit'); });
+    nodes.scan.forEach(function (r) { r.classList.remove('read', 'found'); });
+    SD.$$('.found', bt).forEach(function (e) { e.classList.remove('found'); });
+  }
+  function later(ms, fn) { timers.push(setTimeout(fn, SD.reducedMotion() ? 0 : ms)); }
+
+  function lookup() {
+    clearRun();
+    var key = SD.clamp(Math.round(+document.getElementById('bt-key').value) || 1, 1, 64);
+    document.getElementById('bt-key').value = key;
+    var i = Math.floor((key - 1) / 16), j = Math.floor(((key - 1) % 16) / 4), leaf = i * 4 + j;
+    // Index path: root → internal i → leaf.
+    var path = [nodes.root.rect, nodes.internal[i].rect, nodes.leaves[leaf].rect];
+    var links = [nodes.links[i * 5], nodes.links[i * 5 + 1 + j]];
+    path.forEach(function (r, step) {
+      later(step * 450, function () {
+        r.classList.add('hit');
+        if (links[step - 1]) links[step - 1].classList.add('hit');
+        SD.setStat('bt-reads', String(step + 1), 'ok');
+      });
+    });
+    // Scan: read cells one by one until the key is found.
+    var pos = tableOrder.indexOf(key);
+    var per = Math.max(8, 1800 / (pos + 1));
+    for (var c = 0; c <= pos; c++) {
+      (function (c) {
+        later(c * per, function () {
+          nodes.scan[c].classList.add(c === pos ? 'found' : 'read');
+          SD.setStat('bt-scan', String(c + 1), c > 3 ? 'warn' : null);
+        });
+      })(c);
+    }
+  }
+
+  buildTree();
+  document.getElementById('bt-run').addEventListener('click', lookup);
+  document.getElementById('bt-key').addEventListener('keydown', function (e) { if (e.key === 'Enter') lookup(); });
+
+  /* ---- Real sizes: depth = ⌈log_fanout(N)⌉ -------------------------------- */
+  function sizes() {
+    var n = Math.pow(10, +document.getElementById('bt-n').value);
+    var fan = +document.getElementById('bt-fan').value;
+    var perPageMs = +document.getElementById('bt-media').value;
+    var depth = Math.max(1, Math.ceil(Math.log(n) / Math.log(fan)));
+    var scanPages = Math.ceil(n / 100);
+    document.getElementById('bt-n-out').textContent = SD.fmt.num(n);
+    SD.setStat('bt-depth', String(depth + 1) + ' (' + depth + ' index + 1 row)', 'ok');
+    SD.setStat('bt-itime', SD.fmt.ms((depth + 1) * perPageMs), 'ok');
+    SD.setStat('bt-spages', SD.fmt.num(scanPages));
+    // Sequential scans read faster than random pages; assume 10× on SSD/HDD.
+    var seqMs = perPageMs < 0.01 ? perPageMs : perPageMs / 10;
+    var t = scanPages * seqMs;
+    SD.setStat('bt-stime', SD.fmt.duration(t / 1000), t > 1000 ? 'bad' : t > 50 ? 'warn' : null);
+  }
+  SD.$$('#bt-n, #bt-fan, #bt-media').forEach(function (e) { e.addEventListener('input', sizes); });
+  sizes();
+
+  /* ========================================================================
+     3b. Isolation playground
+     ------------------------------------------------------------------------
+     Each scenario is a list of steps. A step's text and the DB state can
+     depend on the isolation level: `per` maps level → override.
+     `outcome` per level says whether the anomaly happened.
+     ======================================================================== */
+  var LEVELS = ['ru', 'rc', 'rr', 'ser'];
+  var SCENARIOS = {
+    lost: {
+      desc: 'Account balance starts at 100. T1 withdraws 30 and T2 withdraws 50 at the same time, both using read → compute → write in application code. Correct final balance: 20.',
+      steps: [
+        { t: 1, op: 'BEGIN; SELECT balance → 100', db: 'balance = 100' },
+        { t: 2, op: 'BEGIN; SELECT balance → 100', db: 'balance = 100' },
+        { t: 1, op: 'UPDATE balance = 100 − 30 = 70', db: 'balance = 70 (uncommitted)' },
+        { t: 1, op: 'COMMIT', db: 'balance = 70' },
+        { t: 2, op: 'UPDATE balance = 100 − 50 = 50', db: 'balance = 50 (uncommitted)',
+          per: { rr: { op: 'UPDATE balance = 50 → ERROR: could not serialize access due to concurrent update', db: 'balance = 70', cls: 'err' },
+                 ser: { op: 'UPDATE balance = 50 → ERROR: could not serialize access', db: 'balance = 70', cls: 'err' } } },
+        { t: 2, op: 'COMMIT', db: 'balance = 50',
+          per: { rr: { op: 'ROLLBACK; retry → reads 70, writes 20, COMMIT', db: 'balance = 20', cls: 'warnc' },
+                 ser: { op: 'ROLLBACK; retry → reads 70, writes 20, COMMIT', db: 'balance = 20', cls: 'warnc' } } }
+      ],
+      outcome: {
+        ru: [false, 'Final balance 50: T1\'s withdrawal of 30 is lost. The customer got 80 for the price of 50.'],
+        rc: [false, 'Final balance 50: lost update. Read committed only guarantees you read committed data, not that it stays unchanged. Fix: UPDATE balance = balance − 50, SELECT … FOR UPDATE, or a version check.'],
+        rr: [true, 'PostgreSQL detected the concurrent update and aborted T2. After retry the balance is 20. Correct, but your code must retry on SQLSTATE 40001.'],
+        ser: [true, 'Aborted and retried: final balance 20. Serializable behaves as if the transactions ran one after the other.']
+      }
+    },
+    dirty: {
+      desc: 'T1 sets a price to 0 by mistake and then rolls back. T2 reads the price in between and charges a customer.',
+      steps: [
+        { t: 1, op: 'BEGIN; UPDATE price = 0', db: 'price = 25 (committed), 0 (uncommitted)' },
+        { t: 2, op: 'SELECT price → 0', db: 'price = 25 (committed), 0 (uncommitted)',
+          per: { rc: { op: 'SELECT price → 25' }, rr: { op: 'SELECT price → 25' }, ser: { op: 'SELECT price → 25' } } },
+        { t: 1, op: 'ROLLBACK', db: 'price = 25' },
+        { t: 2, op: 'charge customer price; COMMIT', db: 'price = 25',
+          per: { ru: { op: 'charge customer 0 (!); COMMIT', cls: 'err' } } }
+      ],
+      outcome: {
+        ru: [false, 'Dirty read: T2 used a value that never officially existed. The customer was charged 0. (PostgreSQL never actually allows this; it treats read uncommitted as read committed.)'],
+        rc: [true, 'T2 only sees committed data, so it read 25. Read committed prevents dirty reads.'],
+        rr: [true, 'No dirty read: T2 reads from its snapshot of committed data.'],
+        ser: [true, 'No dirty read.']
+      }
+    },
+    skew: {
+      desc: 'Rule: at least one doctor must be on call. Alice and Bob are both on call and both ask to go off call at the same moment.',
+      steps: [
+        { t: 1, op: 'BEGIN; SELECT count(*) on call → 2', db: 'alice: on · bob: on' },
+        { t: 2, op: 'BEGIN; SELECT count(*) on call → 2', db: 'alice: on · bob: on' },
+        { t: 1, op: '2 ≥ 2, OK → UPDATE alice off', db: 'alice: off* · bob: on' },
+        { t: 2, op: '2 ≥ 2, OK → UPDATE bob off', db: 'alice: off* · bob: off*' },
+        { t: 1, op: 'COMMIT', db: 'alice: off · bob: off*' },
+        { t: 2, op: 'COMMIT', db: 'alice: off · bob: off',
+          per: { ser: { op: 'COMMIT → ERROR: could not serialize access (read/write dependency)', db: 'alice: off · bob: on', cls: 'err' } } }
+      ],
+      outcome: {
+        ru: [false, 'Nobody is on call. Each transaction updated a different row, so there was no write conflict to detect.'],
+        rc: [false, 'Nobody is on call. Read committed doesn\'t notice: no row was written twice.'],
+        rr: [false, 'Nobody is on call. Snapshot isolation only detects write-write conflicts on the same row: this is write skew.'],
+        ser: [true, 'Serializable tracked that T2 read data T1 changed and aborted T2. Bob stays on call; the invariant holds. Alternatives: SELECT … FOR UPDATE on the on-call rows.']
+      }
+    }
+  };
+
+  var cur = 0;
+  function isoRender() {
+    var sc = SCENARIOS[document.getElementById('iso-scenario').value];
+    var lvl = document.getElementById('iso-level').value;
+    document.getElementById('iso-desc').textContent = sc.desc;
+    var grid = document.getElementById('iso-grid');
+    grid.innerHTML = '<div class="h">T1</div><div class="h">T2</div><div class="h">Database</div>';
+    sc.steps.forEach(function (st, i) {
+      var o = Object.assign({}, st, (st.per && st.per[lvl]) || {});
+      // Steps before `cur` have run; the last one that ran is highlighted.
+      var state = i >= cur ? ' future' : i === cur - 1 ? ' now' : '';
+      var cell = function (t) {
+        return '<div class="op' + (o.t === t ? ' t' + t : '') + state + (o.t === t && o.cls ? ' ' + o.cls : '') + '">' + (o.t === t ? SD.esc(o.op) : '') + '</div>';
+      };
+      grid.innerHTML += cell(1) + cell(2) + '<div class="db' + state + '">' + SD.esc(o.db) + '</div>';
+    });
+    var res = document.getElementById('iso-result');
+    if (cur >= sc.steps.length) {
+      var out = sc.outcome[lvl];
+      res.hidden = false;
+      res.className = 'iso-result ' + (out[0] ? 'ok' : 'bad');
+      res.innerHTML = '<strong>' + (out[0] ? '✓ Correct result' : '✗ Anomaly') + '</strong> — ' + SD.esc(out[1]);
+    } else {
+      res.hidden = true;
+    }
+    document.getElementById('iso-prev').disabled = cur === 0;
+    document.getElementById('iso-next').disabled = cur >= sc.steps.length;
+  }
+  document.getElementById('iso-next').addEventListener('click', function () { cur++; isoRender(); });
+  document.getElementById('iso-prev').addEventListener('click', function () { cur = Math.max(0, cur - 1); isoRender(); });
+  document.getElementById('iso-all').addEventListener('click', function () { cur = SCENARIOS[document.getElementById('iso-scenario').value].steps.length; isoRender(); });
+  document.getElementById('iso-scenario').addEventListener('input', function () { cur = 0; isoRender(); });
+  document.getElementById('iso-level').addEventListener('input', isoRender);
+  isoRender();
+
+  /* ========================================================================
+     Quiz
+     ======================================================================== */
+  SD.quiz('#quiz-07', {
+    questions: [
+      {
+        q: 'A B-tree index with ~300 keys per page covers 1 billion rows. Roughly how many index levels does a lookup traverse?',
+        options: ['1', '~4', '~30', '~1,000'],
+        answer: 1,
+        explain: '300⁴ ≈ 8 billion, so about 4 levels. That is why indexed lookups stay fast as tables grow.'
+      },
+      {
+        q: 'You have an index on (user_id, created_at). Which query can NOT use it efficiently?',
+        options: ['WHERE user_id = 7', 'WHERE user_id = 7 ORDER BY created_at DESC', 'WHERE created_at > now() - interval \'1 day\'', 'WHERE user_id = 7 AND created_at > \'2026-01-01\''],
+        answer: 2,
+        explain: 'Leftmost-prefix rule: the index is sorted by user_id first, so filtering only on created_at cannot jump to the right place.'
+      },
+      {
+        q: 'Two requests run "balance = SELECT balance; UPDATE balance = balance_read − x" concurrently under read committed. What can happen?',
+        options: ['A deadlock is guaranteed', 'A lost update: one withdrawal disappears', 'Nothing; read committed prevents it', 'A dirty read'],
+        answer: 1,
+        explain: 'Both read the same old value; the second write overwrites the first. Use an atomic UPDATE, FOR UPDATE, a version check, or stricter isolation with retries.'
+      },
+      {
+        q: 'Which isolation level prevents write skew (two transactions each updating a different row based on the same read)?',
+        options: ['Read uncommitted', 'Read committed', 'Repeatable read / snapshot', 'Serializable'],
+        answer: 3,
+        explain: 'Snapshot isolation only catches write-write conflicts on the same row. Serializable also tracks read-write dependencies.'
+      },
+      {
+        q: 'Which data is the best fit for an eventually consistent (BASE) store?',
+        options: ['Bank account balances', 'Seat reservations for a concert', 'Like counts on posts', 'Unique usernames'],
+        answer: 2,
+        explain: 'A like count that is briefly off by a few is harmless. The others need strong guarantees to avoid double-spending, double-booking or duplicates.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

@@ -53,7 +53,7 @@ window.SD_COURSE = {
       number: 2,
       title: 'Small Scale',
       blurb: 'From one box to a handful: where a single server breaks and the first tools you reach for.',
-      ready: false,
+      ready: true,
       lessons: [
         {
           id: '05', slug: 'single-server', minutes: 25,

@@ -1,0 +1,766 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>09 · Load Balancers — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .srv-table td { font-variant-numeric: tabular-nums; }
+    .srv-table .btn { min-width: 72px; }
+    .conn-bar { fill: color-mix(in srgb, var(--c-server) 60%, var(--surface)); }
+    .conn-bar.queue { fill: var(--c-queue); }
+  </style>
+</head>
+<body data-root="../" data-lesson="09">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>A <strong>load balancer</strong> (LB) sits between clients and a pool of servers. Clients talk to one address; the LB picks a healthy server for each connection or request. It gives you <strong>scale</strong> (add servers behind it), <strong>availability</strong> (route around dead servers) and <strong>zero-downtime deploys</strong> (drain a server, update it, put it back).</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🛒</span>
+      <div><span class="title">Analogy: the supermarket checkout host</span>
+        <p>A host at the front sends each shopper to a lane. "Next lane in turn" is round robin. "Shortest queue" is least connections. "Same lane as last time, the cashier knows you" is hashing for affinity. If a cashier leaves, the host stops sending people there: that's a health check.</p>
+      </div>
+    </div>
+
+    <h3>Layer 4 vs layer 7</h3>
+    <ul>
+      <li><strong>L4 (transport)</strong>: balances TCP/UDP connections by IP and port without reading the content. Very fast, protocol-agnostic. Examples: AWS NLB, Google Cloud TCP/UDP LB, LVS, HAProxy in TCP mode.</li>
+      <li><strong>L7 (application)</strong>: terminates HTTP(S), reads the path, headers and cookies, and routes per <em>request</em>: <code>/api</code> to one pool, <code>/images</code> to another; retries, rate limits, auth, compression. Examples: nginx, Envoy, HAProxy, AWS ALB, Google Cloud HTTP(S) LB.</li>
+    </ul>
+    <p>For long-lived connections (gRPC over HTTP/2, WebSockets) the difference matters: an L4 balancer balances <em>connections</em>, so one busy connection can pin all its requests to a single server. An L7 balancer can spread individual requests.</p>
+
+    <h3>Algorithms</h3>
+    <ul>
+      <li><strong>Round robin</strong>: next server in turn. Good when servers and requests are uniform.</li>
+      <li><strong>Weighted round robin</strong>: bigger servers get proportionally more.</li>
+      <li><strong>Least connections</strong>: the server with the fewest active requests. Adapts to slow requests and slow servers.</li>
+      <li><strong>Power of two choices</strong>: pick two servers at random, use the less busy one. Nearly as good as least connections, needs no global view, which makes it great for many independent LB instances.</li>
+      <li><strong>Hash (IP or key) / consistent hashing</strong>: the same client or key always goes to the same server. This is useful for caches and sticky state. Plain <code>hash % N</code> remaps almost every key when N changes; <strong>consistent hashing</strong> remaps only ~1/N (lesson 12 goes deeper).</li>
+    </ul>
+
+    <h3>Health checks</h3>
+    <ul>
+      <li><strong>Active</strong>: the LB polls <code>GET /healthz</code> every few seconds and removes a server after N failures, re-adding it after M successes.</li>
+      <li><strong>Passive</strong> (outlier detection): the LB watches real traffic and ejects servers returning errors or timing out.</li>
+      <li>A good health endpoint checks that the process can serve (and maybe its critical dependencies) and is cheap. Be careful: if <code>/healthz</code> checks the shared database and the database blips, <em>every</em> server fails its check at once and the LB has nowhere to send traffic.</li>
+    </ul>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">The load balancer itself must not be a single point of failure</span>
+        <p>Run at least two LB instances: active-passive with a floating IP (keepalived/VRRP), or active-active behind DNS or anycast. Managed cloud load balancers handle this across zones for you, which is a big reason to use them.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 270" role="img" aria-label="Clients reach a virtual IP served by two load balancers (active and standby). The active L7 balancer routes /api to an API pool and /static to a static pool, with health checks; one API server is failing its check.">
+        <g class="node client" transform="translate(10,110)"><rect width="80" height="44" rx="9"/><text x="40" y="22">Clients</text></g>
+        <g class="node lb" transform="translate(140,70)"><rect width="120" height="48" rx="9"/><text x="60" y="16">LB (active)</text><text class="sub" x="60" y="33">L7 · TLS ends here</text></g>
+        <g class="node lb ghost" transform="translate(140,150)"><rect width="120" height="44" rx="9"/><text x="60" y="15">LB (standby)</text><text class="sub" x="60" y="31">takes the VIP on failure</text></g>
+        <path class="edge" d="M90 126 L138 98" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="104" y="100">VIP</text>
+        <path class="edge dashed" d="M200 118 V148"/>
+        <text class="edge-label" x="232" y="138">heartbeat</text>
+
+        <rect class="zone" x="320" y="20" width="200" height="160" rx="12"/>
+        <text class="zone-label" x="332" y="38">/api pool</text>
+        <g class="node server" transform="translate(340,48)"><rect width="160" height="34" rx="8"/><text x="80" y="17">api-1 ✓</text></g>
+        <g class="node server" transform="translate(340,90)"><rect width="160" height="34" rx="8"/><text x="80" y="17">api-2 ✓</text></g>
+        <g class="node server is-down" transform="translate(340,132)"><rect width="160" height="34" rx="8"/><text x="80" y="17">api-3 ✗ /healthz 503</text></g>
+
+        <rect class="zone" x="560" y="20" width="150" height="110" rx="12"/>
+        <text class="zone-label" x="572" y="38">/static pool</text>
+        <g class="node server" transform="translate(575,48)"><rect width="120" height="30" rx="8"/><text x="60" y="15">static-1</text></g>
+        <g class="node server" transform="translate(575,86)"><rect width="120" height="30" rx="8"/><text x="60" y="15">static-2</text></g>
+
+        <path class="edge" d="M260 88 L338 65" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M260 94 L338 107" marker-end="url(#sd-arrow)"/>
+        <path class="edge bad dashed" d="M260 102 L338 149" marker-end="url(#sd-arrow-bad)"/>
+        <path class="edge" d="M240 70 C 300 0, 520 0, 573 60" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="420" y="12">path-based routing</text>
+
+        <g class="node db" transform="translate(360,214)"><rect width="120" height="40" rx="8"/><text x="60" y="20">Database</text></g>
+        <path class="edge" d="M420 180 V212" marker-end="url(#sd-arrow)"/>
+        <text class="label muted" x="600" y="200" text-anchor="middle">health checks every 2–5 s</text>
+        <text class="label muted" x="600" y="218" text-anchor="middle">remove after 3 fails, re-add after 2 OKs</text>
+      </svg>
+      <div class="legend" data-items="client lb server db"></div>
+      <figcaption>Figure 1 — A redundant L7 load balancer pair routing by path and skipping an unhealthy server.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Four servers. <strong>D is an old machine at 40% speed</strong>, and some requests are heavy (10× slower). Compare algorithms on p99 latency, kill servers with and without health checks, and watch how many clients a hash algorithm remaps when the pool changes.</p>
+
+    <div class="sim" id="lb-sim">
+      <div class="sim-head">
+        <h3>Load balancer lab</h3>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm btn-primary" id="lb-play">▶ Play</button>
+        <button type="button" class="btn btn-sm" id="lb-reset">Reset</button>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Algorithm</span>
+            <select id="lb-algo">
+              <option value="rr">Round robin</option>
+              <option value="wrr">Weighted round robin</option>
+              <option value="lc">Least connections</option>
+              <option value="p2c">Power of two choices</option>
+              <option value="random">Random</option>
+              <option value="iphash">IP hash (hash % N)</option>
+              <option value="chash">Consistent hash (ring)</option>
+            </select>
+          </label>
+          <label class="ctl">
+            <span class="ctl-label">Traffic <output for="lb-rate"></output></span>
+            <input type="range" id="lb-rate" min="5" max="120" step="5" value="40" data-unit=" req/s">
+          </label>
+          <label class="ctl">
+            <span class="ctl-label">Heavy requests <output for="lb-heavy"></output></span>
+            <input type="range" id="lb-heavy" min="0" max="0.3" step="0.02" value="0.1" data-format="pct">
+          </label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="lb-health" checked> Health checks (2 s to detect)</label>
+            <label class="ctl"><span class="ctl-label">Sim speed <output for="lb-speed"></output></span>
+              <input type="range" id="lb-speed" min="0.5" max="3" step="0.5" value="1" data-format="x"></label>
+          </div>
+        </div>
+        <div class="sim-stage" style="margin-top: var(--s-4); min-height: 0">
+          <svg id="lb-svg" viewBox="0 0 600 270" role="img" aria-label="Animated requests flowing from clients through the load balancer to four servers"></svg>
+        </div>
+        <div class="table-wrap">
+          <table class="srv-table">
+            <thead><tr><th>Server</th><th>Speed</th><th>Active (in service + queued)</th><th>Handled</th><th>Avg latency</th><th></th></tr></thead>
+            <tbody id="lb-rows"></tbody>
+          </table>
+        </div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">p50 latency</span><span class="stat-value" id="lb-p50">—</span></div>
+          <div class="stat"><span class="stat-label">p99 latency</span><span class="stat-value" id="lb-p99">—</span></div>
+          <div class="stat"><span class="stat-label">Failed requests</span><span class="stat-value" id="lb-fail">0</span></div>
+          <div class="stat"><span class="stat-label">Clients remapped (last change)</span><span class="stat-value" id="lb-remap">—</span></div>
+        </div>
+        <canvas class="chart" id="lb-chart" aria-label="p99 latency and failures over time"></canvas>
+        <ul id="lb-log"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>A working L7 load balancer in about 100 lines: round robin over healthy backends, with active health checks. The Go program even starts its own three backends, so you can run it and <code>curl</code> it. The Java version implements least connections with a health-check loop; the JavaScript version compares algorithms on a simulated pool with one slow server.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="lb.go" data-note="Run: go run lb.go   then: for i in 1 2 3 4 5 6; do curl -s localhost:8080; done">
+        package main
+
+        import (
+            "fmt"
+            "log"
+            "net/http"
+            "net/http/httputil"
+            "net/url"
+            "sync"
+            "sync/atomic"
+            "time"
+        )
+
+        type backend struct {
+            url     *url.URL
+            proxy   *httputil.ReverseProxy
+            healthy atomic.Bool
+        }
+
+        type balancer struct {
+            backends []*backend
+            next     atomic.Uint64
+        }
+
+        // pick returns the next healthy backend in round-robin order.
+        func (b *balancer) pick() *backend {
+            n := len(b.backends)
+            for i := 0; i < n; i++ {
+                be := b.backends[(b.next.Add(1)-1)%uint64(n)]
+                if be.healthy.Load() {
+                    return be
+                }
+            }
+            return nil
+        }
+
+        func (b *balancer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+            be := b.pick()
+            if be == nil {
+                http.Error(w, "no healthy backends", http.StatusServiceUnavailable)
+                return
+            }
+            be.proxy.ServeHTTP(w, r)
+        }
+
+        // healthLoop polls /healthz on every backend.
+        func (b *balancer) healthLoop(every time.Duration) {
+            client := &http.Client{Timeout: 1 * time.Second}
+            for {
+                for _, be := range b.backends {
+                    resp, err := client.Get(be.url.String() + "/healthz")
+                    ok := err == nil && resp.StatusCode == http.StatusOK
+                    if resp != nil {
+                        resp.Body.Close()
+                    }
+                    if was := be.healthy.Swap(ok); was != ok {
+                        log.Printf("%s healthy=%v", be.url.Host, ok)
+                    }
+                }
+                time.Sleep(every)
+            }
+        }
+
+        // startBackend runs a tiny demo server; port 9003 "dies" after 10 s.
+        func startBackend(port int, wg *sync.WaitGroup) {
+            mux := http.NewServeMux()
+            start := time.Now()
+            mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+                if port == 9003 && time.Since(start) > 10*time.Second {
+                    w.WriteHeader(http.StatusServiceUnavailable)
+                    return
+                }
+                w.WriteHeader(http.StatusOK)
+            })
+            mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+                fmt.Fprintf(w, "hello from backend :%d\n", port)
+            })
+            wg.Done()
+            log.Fatal(http.ListenAndServe(fmt.Sprintf(":%d", port), mux))
+        }
+
+        func main() {
+            var wg sync.WaitGroup
+            lb := &balancer{}
+            for _, port := range []int{9001, 9002, 9003} {
+                wg.Add(1)
+                go startBackend(port, &wg)
+                u, _ := url.Parse(fmt.Sprintf("http://localhost:%d", port))
+                be := &backend{url: u, proxy: httputil.NewSingleHostReverseProxy(u)}
+                be.healthy.Store(true)
+                lb.backends = append(lb.backends, be)
+            }
+            wg.Wait()
+            go lb.healthLoop(2 * time.Second)
+            log.Println("load balancer on :8080")
+            log.Fatal(http.ListenAndServe(":8080", lb))
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="LeastConnections.java" data-note="Run: java LeastConnections.java   (Java 21+)">
+        import java.net.URI;
+        import java.net.http.HttpClient;
+        import java.net.http.HttpRequest;
+        import java.net.http.HttpResponse;
+        import java.time.Duration;
+        import java.util.*;
+        import java.util.concurrent.*;
+        import java.util.concurrent.atomic.AtomicInteger;
+
+        public class LeastConnections {
+
+            static final class Backend {
+                final String name;
+                final URI healthUrl;
+                final AtomicInteger active = new AtomicInteger();   // in-flight requests
+                volatile boolean healthy = true;
+                Backend(String name, String healthUrl) { this.name = name; this.healthUrl = URI.create(healthUrl); }
+            }
+
+            private final List<Backend> backends;
+            LeastConnections(List<Backend> backends) { this.backends = backends; }
+
+            // Choose the healthy backend with the fewest in-flight requests.
+            Optional<Backend> pick() {
+                return backends.stream()
+                        .filter(b -> b.healthy)
+                        .min(Comparator.comparingInt(b -> b.active.get()));
+            }
+
+            // Wrap a call so the active counter is always decremented.
+            <T> T call(Callable<T> work) throws Exception {
+                Backend b = pick().orElseThrow(() -> new IllegalStateException("no healthy backends"));
+                b.active.incrementAndGet();
+                try { return work.call(); }
+                finally { b.active.decrementAndGet(); }
+            }
+
+            // Active health checks every 2 s on a scheduler thread.
+            void startHealthChecks(ScheduledExecutorService ses) {
+                HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1)).build();
+                ses.scheduleAtFixedRate(() -> {
+                    for (Backend b : backends) {
+                        boolean ok;
+                        try {
+                            var req = HttpRequest.newBuilder(b.healthUrl).timeout(Duration.ofSeconds(1)).build();
+                            ok = client.send(req, HttpResponse.BodyHandlers.discarding()).statusCode() == 200;
+                        } catch (Exception e) {
+                            ok = false;
+                        }
+                        if (ok != b.healthy) System.out.println(b.name + " healthy=" + ok);
+                        b.healthy = ok;
+                    }
+                }, 0, 2, TimeUnit.SECONDS);
+            }
+
+            public static void main(String[] args) throws Exception {
+                // Demo without real servers: simulate in-flight load and pick.
+                var a = new Backend("a", "http://localhost:9001/healthz");
+                var b = new Backend("b", "http://localhost:9002/healthz");
+                var c = new Backend("c", "http://localhost:9003/healthz");
+                var lb = new LeastConnections(List.of(a, b, c));
+                a.active.set(5); b.active.set(1); c.active.set(3);
+                System.out.println("picked: " + lb.pick().get().name);   // b
+                b.healthy = false;                                        // b fails its health check
+                System.out.println("picked: " + lb.pick().get().name);   // c
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="algorithms.js" data-run>
+        // Discrete simulation: 4 servers (one at 40% speed), 2,000 requests,
+        // 10% of them heavy. Compare p99 latency per algorithm.
+        function simulate(pickFn) {
+          const speeds = [1, 1, 1, 0.4];
+          const servers = speeds.map((s) => ({ s, busyUntil: [0, 0, 0, 0] })); // 4 worker slots each
+          const lat = [];
+          let t = 0, rr = 0, seed = 7;
+          const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+          for (let i = 0; i < 2000; i++) {
+            t += -Math.log(1 - rand()) / 40;                        // 40 req/s
+            const active = servers.map((sv) => sv.busyUntil.filter((x) => x > t).length);
+            const idx = pickFn({ active, rr: rr++, rand, n: servers.length });
+            const sv = servers[idx];
+            const slot = sv.busyUntil.indexOf(Math.min(...sv.busyUntil));
+            const start = Math.max(t, sv.busyUntil[slot]);
+            const work = (rand() < 0.1 ? 1.0 : 0.1) / sv.s;          // heavy = 10×
+            sv.busyUntil[slot] = start + work;
+            lat.push((start + work - t) * 1000);
+          }
+          lat.sort((a, b) => a - b);
+          return lat[Math.floor(lat.length * 0.99)].toFixed(0);
+        }
+
+        const algos = {
+          'round robin': ({ rr, n }) => rr % n,
+          random: ({ rand, n }) => Math.floor(rand() * n),
+          'least connections': ({ active }) => active.indexOf(Math.min(...active)),
+          'power of two': ({ active, rand, n }) => {
+            const a = Math.floor(rand() * n), b = Math.floor(rand() * n);
+            return active[a] <= active[b] ? a : b;
+          },
+        };
+        for (const [name, fn] of Object.entries(algos)) console.log(name.padEnd(18), 'p99 =', simulate(fn), 'ms');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Round robin</td><td>Identical servers, similar request costs</td><td>Mixed request costs or mixed hardware</td><td>Trivial, stateless, predictable</td><td>Ignores load; slow servers build queues</td></tr>
+          <tr><td>Weighted round robin</td><td>Known capacity differences (instance sizes)</td><td>Capacity changes dynamically (noisy neighbours, GC)</td><td>Simple capacity matching</td><td>Static weights go stale</td></tr>
+          <tr><td>Least connections</td><td>Variable request duration, long-lived connections</td><td>Many independent LB nodes with no shared view</td><td>Adapts to slow requests and servers</td><td>Needs per-server counts; new servers get flooded at first</td></tr>
+          <tr><td>Power of two choices</td><td>Large fleets, distributed/sidecar LBs</td><td>Very small pools (2 servers: same as least conn)</td><td>Near-optimal with no global state</td><td>Slight randomness</td></tr>
+          <tr><td>Hash / consistent hash</td><td>Cache affinity, sticky sessions, sharded backends</td><td>Skewed keys (hot clients)</td><td>Same key → same server; consistent hashing remaps ~1/N on change</td><td>Uneven load with hot keys; plain modulo remaps almost everything</td></tr>
+          <tr><td>L4 balancer</td><td>Raw TCP/UDP, extreme throughput, TLS passthrough</td><td>You need path routing or per-request balancing</td><td>Fast, cheap, protocol-agnostic</td><td>Balances connections, not requests; no HTTP features</td></tr>
+          <tr><td>L7 balancer</td><td>HTTP APIs, gRPC, path/host routing, retries</td><td>Non-HTTP protocols</td><td>Per-request balancing, rich routing, observability</td><td>More CPU (TLS, parsing); adds a little latency</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What is the difference between an L4 and an L7 load balancer?</summary>
+      <div class="answer"><p>L4 works on TCP/UDP connections using IPs and ports, without inspecting content: fast and generic. L7 terminates HTTP and can route on path, host, headers and cookies, balance per request, retry, and add features like rate limiting and auth. Use L7 for web APIs and gRPC; L4 for raw TCP, very high throughput, or TLS passthrough.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How does a load balancer detect a dead server?</summary>
+      <div class="answer"><p>Active health checks poll an endpoint on an interval and mark a server down after several consecutive failures; passive checks watch live traffic for errors and timeouts. Detection takes seconds, so some requests fail in the gap. Clients should retry idempotent requests, and the LB can retry on a different server.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Why might round robin give bad p99 latency even when average load is fine?</summary>
+      <div class="answer"><p>Round robin ignores how busy each server is. If one server is slower (older hardware, noisy neighbour, GC pause) or gets several heavy requests in a row, its queue grows while others idle, and requests that land there wait. Least connections or power of two choices route away from busy servers.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> You use gRPC between services and one backend gets all the traffic. Why?</summary>
+      <div class="answer"><p>gRPC multiplexes many requests over one long-lived HTTP/2 connection. An L4 balancer balances connections, so each client's connection, and all its requests, sticks to one backend. Fix: an L7 proxy (Envoy, a service mesh) that balances per request, or client-side load balancing across several connections.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> How do you deploy a new version behind a load balancer with zero downtime?</summary>
+      <div class="answer"><p>Rolling deploy: take one server out of rotation (fail its readiness check or deregister it), let in-flight requests drain (connection draining timeout), stop and upgrade it, wait until it passes health checks, put it back, repeat. Keep capacity headroom so the pool handles peak minus one or two servers. Blue-green and canary variants shift traffic gradually with the LB's weights and roll back on error-rate alarms.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-09"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Load balancers give scale, availability and zero-downtime deploys behind one address.</li>
+      <li>L4 balances connections fast; L7 understands HTTP and balances per request.</li>
+      <li>Round robin is fine for uniform work; least connections or power of two choices handle slow servers and heavy requests.</li>
+      <li>Hashing gives affinity; consistent hashing keeps remapping to ~1/N when servers change.</li>
+      <li>Health checks take time to detect failures, and the LB itself needs redundancy.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Load balancer lab
+     ------------------------------------------------------------------------
+     Each server has 4 worker slots and an unbounded queue. Service time is
+     exponential with mean 100 ms (light) or 1 s (heavy), divided by the
+     server's speed. The LB only knows what it *believes* about health:
+     with checks on, its belief catches up 2 s after a change; with checks
+     off, it keeps sending to dead servers (those requests fail).
+     ======================================================================== */
+  var SERVERS = [
+    { name: 'A', speed: 1.0, weight: 5 },
+    { name: 'B', speed: 1.0, weight: 5 },
+    { name: 'C', speed: 1.0, weight: 5 },
+    { name: 'D', speed: 0.4, weight: 2 }
+  ];
+  var SLOTS = 4, LIGHT = 0.1, HEAVY = 1.0, DETECT = 2, CLIENTS = 1000, VNODES = 60;
+  var svg = document.getElementById('lb-svg');
+  var st, rng;
+
+  function val(id) { return +document.getElementById(id).value; }
+  function algo() { return document.getElementById('lb-algo').value; }
+
+  function reset() {
+    rng = SD.rng(3);
+    st = {
+      servers: SERVERS.map(function (s) {
+        return { name: s.name, speed: s.speed, weight: s.weight, cw: 0, alive: true, believed: true, changedAt: 0, slots: [], queue: [], handled: 0, latSum: 0 };
+      }),
+      rr: 0, nextArrival: 0, lat: [], failed: 0, sampleAt: 1, animBudget: 0
+    };
+    st.mapping = mappingNow();
+  }
+
+  /* ---- Picking a server ---------------------------------------------------- */
+  function candidates() { return st.servers.filter(function (s) { return s.believed; }); }
+  function active(s) { return s.slots.length + s.queue.length; }
+
+  // Consistent hash ring: VNODES points per server, sorted by hash.
+  var ring = (function () {
+    var pts = [];
+    SERVERS.forEach(function (s, i) { for (var v = 0; v < VNODES; v++) pts.push({ h: SD.hash32(s.name + '#' + v), i: i }); });
+    return pts.sort(function (a, b) { return a.h - b.h; });
+  })();
+  function ringLookup(key, usable) {
+    var h = SD.hash32('client-' + key);
+    var lo = 0, hi = ring.length;
+    while (lo < hi) { var mid = (lo + hi) >> 1; if (ring[mid].h < h) lo = mid + 1; else hi = mid; }
+    for (var k = 0; k < ring.length; k++) {
+      var p = ring[(lo + k) % ring.length];
+      if (usable[p.i]) return p.i;
+    }
+    return -1;
+  }
+
+  // Returns a server index (into st.servers) or -1.
+  function pick(clientId) {
+    var c = candidates();
+    if (!c.length) return -1;
+    var idx = function (s) { return st.servers.indexOf(s); };
+    switch (algo()) {
+      case 'rr': return idx(c[st.rr++ % c.length]);
+      case 'wrr': {
+        // Smooth weighted round robin (the nginx algorithm).
+        var total = 0, best = null;
+        c.forEach(function (s) { s.cw += s.weight; total += s.weight; if (!best || s.cw > best.cw) best = s; });
+        best.cw -= total;
+        return idx(best);
+      }
+      case 'lc': {
+        var m = c[0];
+        c.forEach(function (s) { if (active(s) < active(m)) m = s; });
+        return idx(m);
+      }
+      case 'p2c': {
+        var a = rng.pick(c), b = rng.pick(c);
+        return idx(active(a) <= active(b) ? a : b);
+      }
+      case 'random': return idx(rng.pick(c));
+      case 'iphash': return idx(c[SD.hash32('client-' + clientId) % c.length]);
+      case 'chash': return ringLookup(clientId, st.servers.map(function (s) { return s.believed; }));
+    }
+    return -1;
+  }
+
+  // Where would each of CLIENTS clients go right now? (for the remap metric)
+  function mappingNow() {
+    var usable = st.servers.map(function (s) { return s.believed; });
+    var c = candidates();
+    var out = [];
+    for (var k = 0; k < CLIENTS; k++) {
+      if (algo() === 'chash') out.push(ringLookup(k, usable));
+      else out.push(c.length ? st.servers.indexOf(c[SD.hash32('client-' + k) % c.length]) : -1);
+    }
+    return out;
+  }
+  function recordRemap(t) {
+    var before = st.mapping, after = mappingNow();
+    var moved = 0;
+    for (var k = 0; k < CLIENTS; k++) if (before[k] !== after[k]) moved++;
+    st.mapping = after;
+    if (algo() === 'iphash' || algo() === 'chash') {
+      var pct = moved / CLIENTS;
+      SD.setStat('lb-remap', SD.fmt.pct(pct, 0), pct > 0.5 ? 'bad' : pct > 0.3 ? 'warn' : 'ok');
+      log.add((algo() === 'iphash' ? 'hash % N: ' : 'Consistent hash: ') + SD.fmt.pct(pct, 0) + ' of clients now map to a different server', pct > 0.5 ? 'bad' : 'ok', t);
+    }
+  }
+
+  /* ---- Simulation step ----------------------------------------------------- */
+  function step(dt, t) {
+    var rate = val('lb-rate'), heavyP = val('lb-heavy'), health = document.getElementById('lb-health').checked;
+
+    // Health-check belief catches up after DETECT seconds (or never, if checks are off).
+    var changed = false;
+    st.servers.forEach(function (s) {
+      var shouldBelieve = health ? s.alive : true;
+      if (s.believed !== shouldBelieve && (!health || t - s.changedAt >= DETECT)) {
+        s.believed = shouldBelieve;
+        changed = true;
+        log.add('Health check: ' + s.name + (s.believed ? ' back in pool' : ' removed from pool'), s.believed ? 'ok' : 'warn', t);
+      }
+    });
+    if (changed) recordRemap(t);
+
+    // Arrivals
+    st.animBudget = Math.min(st.animBudget + dt * 25, 6); // at most ~25 animated dots/s
+    while (st.nextArrival <= t) {
+      var client = rng.int(0, CLIENTS - 1);
+      var i = pick(client);
+      var heavy = rng.chance(heavyP);
+      var ok = i >= 0 && st.servers[i].alive;
+      if (ok) st.servers[i].queue.push({ at: st.nextArrival, heavy: heavy });
+      else st.failed++;
+      if (st.animBudget >= 1) { st.animBudget -= 1; animate(i, ok); }
+      st.nextArrival += rng.exp(rate);
+    }
+
+    // Servers: finish work, start queued work.
+    st.servers.forEach(function (s) {
+      if (!s.alive) { st.failed += s.queue.length + s.slots.length; s.queue = []; s.slots = []; return; }
+      s.slots = s.slots.filter(function (job) {
+        if (job.done <= t) { s.handled++; s.latSum += job.lat; st.lat.push({ t: job.done, v: job.lat }); return false; }
+        return true;
+      });
+      while (s.slots.length < SLOTS && s.queue.length) {
+        var job = s.queue.shift();
+        var work = rng.exp(1 / (job.heavy ? HEAVY : LIGHT)) / s.speed;
+        var start = Math.max(job.at, t - dt);
+        s.slots.push({ done: start + work, lat: (start + work - job.at) * 1000 });
+      }
+    });
+
+    if (t >= st.sampleAt) {
+      st.sampleAt = t + 1;
+      st.lat = st.lat.filter(function (x) { return x.t > t - 5; });
+      var v = st.lat.map(function (x) { return x.v; }).sort(function (a, b) { return a - b; });
+      var pct = function (p) { return v.length ? v[Math.min(v.length - 1, Math.floor(p * v.length))] : 0; };
+      st.p50 = pct(0.5); st.p99 = pct(0.99);
+      chart.push([st.p99]);
+    }
+    render();
+  }
+
+  /* ---- Drawing ------------------------------------------------------------- */
+  var nodes = {};
+  function buildScene() {
+    svg.innerHTML = '';
+    var edges = SD.s('g'); svg.appendChild(edges);
+    nodes.client = SD.svgNode({ type: 'client', x: 10, y: 113, w: 80, h: 44, label: 'Clients' });
+    nodes.lb = SD.svgNode({ type: 'lb', x: 150, y: 110, w: 100, h: 50, label: 'LB', sub: 'round robin' }); // sub must be non-empty so the label exists
+    svg.appendChild(nodes.client); svg.appendChild(nodes.lb);
+    edges.appendChild(SD.s('path', { class: 'edge', d: 'M90 135 H148', 'marker-end': 'url(#sd-arrow)' }));
+    nodes.servers = []; nodes.bars = []; nodes.qbars = [];
+    st.servers.forEach(function (s, i) {
+      var y = 14 + i * 64;
+      var g = SD.svgNode({ type: 'server', x: 330, y: y, w: 120, h: 48, label: 'Server ' + s.name, sub: '×' + s.speed + ' speed' });
+      svg.appendChild(g);
+      nodes.servers.push(g);
+      edges.appendChild(SD.s('path', { class: 'edge', d: 'M250 135 L328 ' + (y + 24), 'marker-end': 'url(#sd-arrow)' }));
+      // Active-connection bar: green = in service (max 4), orange = queued.
+      svg.appendChild(SD.s('rect', { x: 462, y: y + 14, width: 128, height: 20, rx: 4, fill: 'var(--surface-3)' }));
+      var bar = SD.s('rect', { class: 'conn-bar', x: 462, y: y + 14, width: 0, height: 20, rx: 4 });
+      var qbar = SD.s('rect', { class: 'conn-bar queue', x: 462, y: y + 14, width: 0, height: 20, rx: 4 });
+      var lbl = SD.s('text', { x: 468, y: y + 28, 'font-size': 11, fill: 'var(--text)', 'font-weight': 600, text: '' });
+      svg.appendChild(bar); svg.appendChild(qbar); svg.appendChild(lbl);
+      nodes.bars.push({ bar: bar, qbar: qbar, lbl: lbl });
+    });
+    nodes.packets = SD.s('g'); svg.appendChild(nodes.packets);
+  }
+
+  function animate(i, ok) {
+    if (nodes.packets.childNodes.length > 40) return;
+    var to = i >= 0 ? nodes.servers[i] : null;
+    var pts = [nodes.client.right, nodes.lb.left, nodes.lb.right];
+    pts.push(to ? { x: 328, y: 14 + i * 64 + 24 } : { x: 290, y: 135 });
+    SD.packet(svg, pts, { className: 'packet ' + (ok ? 'client' : 'bad'), r: 4, duration: 600 / loop.speed, layer: nodes.packets });
+  }
+
+  var NAMES = { rr: 'round robin', wrr: 'weighted RR', lc: 'least conn', p2c: 'P2C', random: 'random', iphash: 'hash % N', chash: 'ring hash' };
+  function render() {
+    nodes.lb.querySelector('.sub').textContent = NAMES[algo()];
+    st.servers.forEach(function (s, i) {
+      var g = nodes.servers[i];
+      g.classList.toggle('is-down', !s.alive);
+      g.classList.toggle('is-warn', s.alive && !s.believed);
+      var inSvc = s.slots.length, q = s.queue.length;
+      var unit = 128 / 20; // 20 active fills the bar
+      nodes.bars[i].bar.setAttribute('width', Math.min(128, inSvc * unit));
+      nodes.bars[i].qbar.setAttribute('x', 462 + Math.min(128, inSvc * unit));
+      nodes.bars[i].qbar.setAttribute('width', Math.max(0, Math.min(128 - inSvc * unit, q * unit)));
+      nodes.bars[i].lbl.textContent = s.alive ? inSvc + ' busy' + (q ? ' · ' + q + ' queued' : '') : 'DOWN';
+    });
+    // Table
+    var rows = document.getElementById('lb-rows');
+    st.servers.forEach(function (s, i) {
+      var tr = rows.children[i];
+      tr.children[2].textContent = s.alive ? String(active(s)) : '—';
+      tr.children[3].textContent = SD.fmt.int(s.handled);
+      tr.children[4].textContent = s.handled ? SD.fmt.ms(s.latSum / s.handled) : '—';
+      var btn = tr.children[5].firstChild;
+      btn.textContent = s.alive ? 'Kill' : 'Revive';
+      btn.classList.toggle('btn-danger', s.alive);
+    });
+    SD.setStat('lb-p50', st.p50 ? SD.fmt.ms(st.p50) : '—');
+    SD.setStat('lb-p99', st.p99 ? SD.fmt.ms(st.p99) : '—', st.p99 > 3000 ? 'bad' : st.p99 > 1500 ? 'warn' : 'ok');
+    SD.setStat('lb-fail', SD.fmt.int(st.failed), st.failed ? 'bad' : null);
+  }
+
+  function buildTable() {
+    var rows = document.getElementById('lb-rows');
+    rows.innerHTML = '';
+    st.servers.forEach(function (s, i) {
+      rows.appendChild(SD.h('tr', {}, [
+        SD.h('td', { style: { 'font-weight': 600 }, text: 'Server ' + s.name }),
+        SD.h('td', { text: '×' + s.speed + (s.speed < 1 ? ' (old)' : '') }),
+        SD.h('td', { text: '0' }), SD.h('td', { text: '0' }), SD.h('td', { text: '—' }),
+        SD.h('td', {}, [SD.h('button', { type: 'button', class: 'btn btn-sm btn-danger', text: 'Kill', on: { click: function () { toggleServer(i); } } })])
+      ]));
+    });
+  }
+
+  function toggleServer(i) {
+    var s = st.servers[i];
+    s.alive = !s.alive;
+    s.changedAt = loop.time;
+    log.add('Server ' + s.name + (s.alive ? ' revived' : ' killed'), s.alive ? 'ok' : 'bad', loop.time);
+    if (!document.getElementById('lb-health').checked && !s.alive) log.add('No health checks: the LB keeps sending requests to ' + s.name + ' and they fail', 'bad', loop.time);
+    render();
+  }
+
+  var log = new SD.Log(document.getElementById('lb-log'), { max: 30 });
+  var chart = new SD.LineChart(document.getElementById('lb-chart'), {
+    series: [{ name: 'p99 latency (ms)', color: '--bad' }], window: 90, format: function (v) { return SD.fmt.num(v); }
+  });
+  var playBtn = document.getElementById('lb-play');
+  var loop = new SD.Loop(step, { el: document.getElementById('lb-sim'), onState: function (r) { playBtn.textContent = r ? '❚❚ Pause' : '▶ Play'; } });
+
+  playBtn.addEventListener('click', function () { loop.toggle(); });
+  document.getElementById('lb-speed').addEventListener('input', function (e) { loop.speed = +e.target.value; });
+  document.getElementById('lb-algo').addEventListener('input', function () {
+    st.mapping = mappingNow();
+    SD.setStat('lb-remap', '—');
+    log.add('Algorithm: ' + document.getElementById('lb-algo').selectedOptions[0].text, '', loop.time);
+    chart.clear();
+    render();
+  });
+  document.getElementById('lb-reset').addEventListener('click', function () {
+    loop.stop(); loop.reset(); reset(); buildScene(); buildTable(); chart.clear(); log.clear(); SD.setStat('lb-remap', '—'); render();
+  });
+
+  reset();
+  buildScene();
+  buildTable();
+  render();
+  log.add('Press Play. Compare p99 for round robin vs least connections, then kill a server.', '', 0);
+
+  /* ========================================================================
+     Quiz
+     ======================================================================== */
+  SD.quiz('#quiz-09', {
+    questions: [
+      {
+        q: 'One of four servers is much slower than the others. Which algorithm keeps p99 latency lowest?',
+        options: ['Round robin', 'Random', 'Least connections', 'IP hash'],
+        answer: 2,
+        explain: 'Least connections notices the slow server\'s growing backlog and sends it fewer requests. Round robin, random and hashing all give it an equal share.'
+      },
+      {
+        q: 'With plain hash(client) % N, what happens when you go from 4 to 3 servers?',
+        options: ['About 25% of clients move', 'About 75% of clients move', 'No clients move', 'Only clients of the removed server move, all to one server'],
+        answer: 1,
+        explain: 'Changing N changes almost every modulo result. Consistent hashing moves only the removed server\'s ~25%.'
+      },
+      {
+        q: 'Why does an L4 load balancer often balance gRPC traffic badly?',
+        options: ['L4 cannot handle TLS', 'It balances connections, and gRPC sends many requests over one long-lived connection', 'gRPC uses UDP', 'L4 balancers do not support health checks'],
+        answer: 1,
+        explain: 'All requests on a pinned HTTP/2 connection go to the same backend. L7 or client-side balancing spreads individual requests.'
+      },
+      {
+        q: 'Health checks are on with a 2 s detection time. A server dies. What do clients see?',
+        options: ['Nothing; the LB knows instantly', 'Some failed requests for ~2 s, then traffic flows to the remaining servers', 'All requests fail until the server is revived', 'The LB restarts the server'],
+        answer: 1,
+        explain: 'Until the check fails enough times, the LB still routes to the dead server. Retries of idempotent requests hide this gap.'
+      },
+      {
+        q: 'Why is "power of two choices" popular for large, distributed load balancers?',
+        options: ['It guarantees perfect balance', 'It gets close to least-connections quality using only two random samples and no global state', 'It needs no health checks', 'It always picks the fastest server'],
+        answer: 1,
+        explain: 'Comparing two random servers avoids the worst choices dramatically, and each LB instance can do it independently.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

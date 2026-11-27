@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>05 · Single-Server Architecture — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .curve { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); margin-top: var(--s-4); }
+    .worker-busy > rect { fill: color-mix(in srgb, var(--c-server) 55%, var(--surface)) !important; }
+    .q-cell { fill: color-mix(in srgb, var(--c-queue) 70%, var(--surface)); }
+    .q-cell.old { fill: var(--bad); }
+  </style>
+</head>
+<body data-root="../" data-lesson="05">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Most products start on <strong>one server</strong>: the web app, the database, maybe a cache and a cron job, all on one machine (or one app container plus one managed database). This is a good design. It is cheap, simple to deploy, simple to debug, and a single modern machine handles far more than most products ever need. The skill is knowing <em>how</em> it will break, so you see it coming.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🍳</span>
+      <div><span class="title">Analogy: a one-cook restaurant</span>
+        <p>One cook can run a small restaurant well. When orders come in faster than the cook can finish them, a queue of tickets builds up. At first nobody notices. Then suddenly every table waits 40 minutes, even though the cook is working just as fast as before. And if the cook calls in sick, the restaurant is closed.</p>
+      </div>
+    </div>
+
+    <h3>Why latency explodes before 100% CPU</h3>
+    <p>Requests do not arrive evenly. Even at an <em>average</em> load below capacity, bursts arrive while workers are busy, and those requests wait in a queue. Queueing theory gives the shape: for a single worker with random arrivals (the M/M/1 model), the average time in the system is</p>
+    <p style="text-align:center"><code>latency = service time ÷ (1 − utilisation)</code></p>
+    <ul>
+      <li>50% busy → 2× the service time.</li>
+      <li>80% busy → 5×.</li>
+      <li>90% busy → 10×.</li>
+      <li>99% busy → 100×.</li>
+    </ul>
+    <p>The curve is flat, then vertical. That is why production systems target <strong>60–70% utilisation</strong> at peak, not 95%. More workers (CPU cores, threads) soften the curve but do not remove the cliff. The simulation shows both the live queue and the theoretical curve.</p>
+
+    <h3>Where a single server breaks</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Limit</th><th>Symptom</th><th>Typical first fix</th></tr></thead>
+        <tbody>
+          <tr><td>CPU</td><td>Latency climbs with traffic; load average &gt; cores</td><td>Profile hot paths, cache, then add servers</td></tr>
+          <tr><td>Memory</td><td>Swapping, OOM kills, GC pauses (Java, Go)</td><td>Fix leaks, tune heap, move sessions/cache out of process</td></tr>
+          <tr><td>Database connections</td><td>"too many connections", requests waiting for a pool slot</td><td>Connection pooling (PgBouncer), fewer long transactions</td></tr>
+          <tr><td>Disk I/O</td><td>High iowait; slow queries when data exceeds RAM</td><td>Indexes, faster disks, separate the DB server</td></tr>
+          <tr><td>Network / file descriptors</td><td>Connection errors at many concurrent clients</td><td>Raise ulimits, keep-alive, offload static files to a CDN</td></tr>
+          <tr><td>Single point of failure</td><td>Any crash, reboot or deploy = full outage</td><td>A second server behind a load balancer</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">The usual evolution</span>
+        <p>1) Everything on one box → 2) move the database to its own server (it has different resource needs) → 3) add a cache for hot reads → 4) a load balancer and a second app server, which forces the app to be stateless (lesson 10). Each step solves one measured limit.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 250" role="img" aria-label="Left: a single server running the app, database and cache together. Right: the first split, with the database on its own server.">
+        <text class="zone-label" x="10" y="20">Stage 1 · everything on one machine</text>
+        <g class="node client" transform="translate(10,100)"><rect width="80" height="44" rx="9"/><text x="40" y="22">Users</text></g>
+        <rect class="zone" x="120" y="40" width="210" height="190" rx="12"/>
+        <text class="zone-label" x="132" y="58">one VM / container</text>
+        <g class="node server" transform="translate(150,72)"><rect width="150" height="40" rx="8"/><text x="75" y="20">App (Go / Java)</text></g>
+        <g class="node cache" transform="translate(150,124)"><rect width="150" height="36" rx="8"/><text x="75" y="18">In-process cache</text></g>
+        <g class="node db" transform="translate(150,172)"><rect width="150" height="40" rx="8"/><text x="75" y="20">PostgreSQL</text></g>
+        <path class="edge" d="M90 122 H148" marker-end="url(#sd-arrow)"/>
+        <text class="label muted" x="225" y="245" text-anchor="middle">shares CPU, RAM, disk · one SPOF</text>
+
+        <line x1="370" y1="10" x2="370" y2="240" stroke="var(--border)" stroke-dasharray="4 4"/>
+
+        <text class="zone-label" x="390" y="20">Stage 2 · database on its own server</text>
+        <g class="node client" transform="translate(390,100)"><rect width="80" height="44" rx="9"/><text x="40" y="22">Users</text></g>
+        <g class="node server" transform="translate(500,96)"><rect width="100" height="52" rx="9"/><text x="50" y="18">App</text><text class="sub" x="50" y="36">CPU-bound</text></g>
+        <g class="node db" transform="translate(630,96)"><rect width="84" height="52" rx="9"/><text x="42" y="18">DB</text><text class="sub" x="42" y="36">RAM + disk</text></g>
+        <path class="edge" d="M470 122 H498" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M600 122 H628" marker-end="url(#sd-arrow)"/>
+        <text class="label muted" x="552" y="185" text-anchor="middle">scale and tune each independently</text>
+        <text class="label muted" x="552" y="205" text-anchor="middle">still one app server = still a SPOF</text>
+      </svg>
+      <div class="legend" data-items="client server cache db"></div>
+      <figcaption>Figure 1 — The single-server starting point and its first split. Both still go down when the app server does.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>One server with a few worker threads and a queue in front of them. Raise the traffic slowly toward capacity and watch the queue and p99. Then crash the server. Requests that wait longer than 5 s time out.</p>
+
+    <div class="sim" id="q-sim">
+      <div class="sim-head">
+        <h3>One server under load</h3>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm btn-primary" id="q-play">▶ Play</button>
+        <button type="button" class="btn btn-sm btn-danger" id="q-crash">Crash server</button>
+        <button type="button" class="btn btn-sm" id="q-reset">Reset</button>
+      </div>
+      <div class="sim-body">
+        <div class="sim-grid">
+          <div class="controls">
+            <label class="ctl">
+              <span class="ctl-label">Traffic <output for="q-rate"></output></span>
+              <input type="range" id="q-rate" min="5" max="200" step="1" value="40" data-unit=" req/s">
+            </label>
+            <label class="ctl">
+              <span class="ctl-label">Worker threads (cores) <output for="q-workers"></output></span>
+              <input type="range" id="q-workers" min="1" max="8" step="1" value="4">
+            </label>
+            <label class="ctl">
+              <span class="ctl-label">Service time per request <output for="q-service"></output></span>
+              <input type="range" id="q-service" min="10" max="200" step="5" value="50" data-unit=" ms">
+            </label>
+            <label class="ctl">
+              <span class="ctl-label">Sim speed <output for="q-speed"></output></span>
+              <input type="range" id="q-speed" min="0.5" max="4" step="0.5" value="1" data-format="x">
+            </label>
+            <p class="muted" style="font-size: var(--fs-sm); margin: 0">Capacity = workers ÷ service time = <strong id="q-cap">—</strong></p>
+          </div>
+          <div class="sim-stage" style="min-height: 250px">
+            <svg id="q-svg" viewBox="0 0 520 250" role="img" aria-label="Queue of requests in front of worker threads"></svg>
+          </div>
+        </div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Utilisation</span><span class="stat-value" id="q-util">—</span></div>
+          <div class="stat"><span class="stat-label">Queue length</span><span class="stat-value" id="q-len">—</span></div>
+          <div class="stat"><span class="stat-label">p50 latency</span><span class="stat-value" id="q-p50">—</span></div>
+          <div class="stat"><span class="stat-label">p99 latency</span><span class="stat-value" id="q-p99">—</span></div>
+          <div class="stat"><span class="stat-label">Failed / timed out</span><span class="stat-value" id="q-fail">—</span></div>
+        </div>
+        <canvas class="chart" id="q-chart" aria-label="Latency and queue length over time"></canvas>
+        <svg class="curve" id="q-curve" viewBox="0 0 720 200" role="img" aria-label="Theoretical latency against utilisation, with the current operating point"></svg>
+        <ul id="q-log"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>A server's worker pool is exactly the model above: a fixed number of workers and a queue. This program drives a pool at increasing load and prints p99 latency. Watch it jump as utilisation passes ~80%. The bounded queue rejects work instead of letting latency grow forever (more on that in lesson 21).</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="pool.go" data-note="Run: go run pool.go   (takes ~10 seconds)">
+        package main
+
+        import (
+            "fmt"
+            "math/rand"
+            "sort"
+            "sync"
+            "time"
+        )
+
+        type job struct{ enqueued time.Time }
+
+        // run sends `rate` jobs/s for `d` to a pool of `workers` goroutines
+        // with a bounded queue. Each job "works" for an exponential time
+        // averaging `service`. Returns p99 latency and the rejected count.
+        func run(rate float64, workers int, service time.Duration, d time.Duration) (time.Duration, int) {
+            queue := make(chan job, 1000) // bounded: full queue = reject
+            var mu sync.Mutex
+            var lat []time.Duration
+            var wg sync.WaitGroup
+
+            for i := 0; i < workers; i++ {
+                wg.Add(1)
+                go func() {
+                    defer wg.Done()
+                    for j := range queue {
+                        time.Sleep(time.Duration(rand.ExpFloat64() * float64(service)))
+                        mu.Lock()
+                        lat = append(lat, time.Since(j.enqueued))
+                        mu.Unlock()
+                    }
+                }()
+            }
+
+            rejected := 0
+            deadline := time.Now().Add(d)
+            for time.Now().Before(deadline) {
+                // Poisson arrivals: exponential gaps between requests.
+                time.Sleep(time.Duration(rand.ExpFloat64() / rate * float64(time.Second)))
+                select {
+                case queue <- job{time.Now()}:
+                default:
+                    rejected++ // queue full: shed load instead of waiting forever
+                }
+            }
+            close(queue)
+            wg.Wait()
+
+            sort.Slice(lat, func(i, j int) bool { return lat[i] < lat[j] })
+            return lat[len(lat)*99/100], rejected
+        }
+
+        func main() {
+            const workers = 4
+            service := 20 * time.Millisecond
+            capacity := float64(workers) / service.Seconds() // 200 req/s
+            for _, util := range []float64{0.5, 0.7, 0.8, 0.9, 0.95} {
+                p99, rej := run(util*capacity, workers, service, 2*time.Second)
+                fmt.Printf("utilisation %3.0f%%  p99 %-8v rejected %d\n", util*100, p99.Round(time.Millisecond), rej)
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="Pool.java" data-note="Run: java Pool.java   (Java 21+, takes ~10 seconds)">
+        import java.util.*;
+        import java.util.concurrent.*;
+
+        public class Pool {
+
+            // Drive a fixed pool with a bounded queue at `rate` req/s for `seconds`.
+            static long[] run(double rate, int workers, double serviceMs, double seconds) throws Exception {
+                var queue = new ArrayBlockingQueue<Runnable>(1000);       // bounded queue
+                var pool = new ThreadPoolExecutor(workers, workers, 0, TimeUnit.SECONDS,
+                        queue, new ThreadPoolExecutor.AbortPolicy());      // full → RejectedExecutionException
+                var latencies = Collections.synchronizedList(new ArrayList<Long>());
+                var rnd = new Random();
+                int rejected = 0;
+
+                long end = System.nanoTime() + (long) (seconds * 1e9);
+                while (System.nanoTime() < end) {
+                    // Poisson arrivals: exponential gaps between requests.
+                    long gapNanos = (long) (-Math.log(1 - rnd.nextDouble()) / rate * 1e9);
+                    java.util.concurrent.locks.LockSupport.parkNanos(gapNanos);
+
+                    long enqueued = System.nanoTime();
+                    try {
+                        pool.execute(() -> {
+                            long work = (long) (-Math.log(1 - ThreadLocalRandom.current().nextDouble()) * serviceMs * 1e6);
+                            try { TimeUnit.NANOSECONDS.sleep(work); } catch (InterruptedException ignored) {}
+                            latencies.add((System.nanoTime() - enqueued) / 1_000_000);
+                        });
+                    } catch (RejectedExecutionException e) {
+                        rejected++; // shed load instead of queueing forever
+                    }
+                }
+                pool.shutdown();
+                pool.awaitTermination(30, TimeUnit.SECONDS);
+
+                var sorted = new ArrayList<>(latencies);
+                Collections.sort(sorted);
+                return new long[]{sorted.get(sorted.size() * 99 / 100), rejected};
+            }
+
+            public static void main(String[] args) throws Exception {
+                int workers = 4;
+                double serviceMs = 20;
+                double capacity = workers / (serviceMs / 1000);           // 200 req/s
+                for (double util : new double[]{0.5, 0.7, 0.8, 0.9, 0.95}) {
+                    long[] r = run(util * capacity, workers, serviceMs, 2);
+                    System.out.printf("utilisation %3.0f%%  p99 %4d ms  rejected %d%n", util * 100, r[0], r[1]);
+                }
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="queueing.js" data-run>
+        // Erlang C: exact average latency for c workers with random (Poisson)
+        // arrivals and exponential service times — the M/M/c queue.
+        function mmcLatency(c, serviceMs, rate) {
+          const mu = 1000 / serviceMs;           // completions per second per worker
+          const a = rate / mu;                   // offered load in "workers"
+          const rho = a / c;                     // utilisation
+          if (rho >= 1) return Infinity;         // queue grows forever
+          let sum = 0, term = 1;
+          for (let k = 0; k < c; k++) { if (k > 0) term *= a / k; sum += term; }
+          const top = term * (a / c) / (1 - rho); // a^c / c! / (1 - rho)
+          const pWait = top / (sum + top);        // chance a request must queue
+          const waitMs = pWait * serviceMs / (c * (1 - rho));
+          return waitMs + serviceMs;
+        }
+
+        const service = 50; // ms
+        for (const c of [1, 4]) {
+          console.log(`--- ${c} worker(s), capacity ${(c * 1000 / service).toFixed(0)} req/s`);
+          for (const util of [0.5, 0.7, 0.8, 0.9, 0.95, 0.99]) {
+            const rate = util * c * 1000 / service;
+            console.log(`  ${(util * 100).toFixed(0).padStart(3)}% busy → avg latency ${mmcLatency(c, service, rate).toFixed(0).padStart(5)} ms`);
+          }
+        }
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Single server (all-in-one)</td><td>Prototypes, internal tools, early products, &lt; ~100 req/s</td><td>Downtime is costly; strict uptime promises</td><td>Cheapest, simplest ops, easy debugging, no network hops</td><td>SPOF; resources contend; every deploy is an outage unless handled carefully</td></tr>
+          <tr><td>Separate DB server / managed DB</td><td>DB and app compete for RAM/CPU; you want backups and failover handled</td><td>Tiny workloads where one box is idle anyway</td><td>Independent scaling and tuning; managed backups</td><td>Network latency per query; one more thing to pay for</td></tr>
+          <tr><td>Run hot (85–95% CPU)</td><td>Batch jobs where latency doesn't matter</td><td>User-facing request paths</td><td>Fewer machines</td><td>Latency spikes on any burst; no headroom for failures</td></tr>
+          <tr><td>Run cool (≤ 60–70% CPU)</td><td>Interactive traffic with latency SLOs</td><td>Cost-critical batch work</td><td>Stable latency; absorbs bursts and a lost server</td><td>Paying for idle capacity</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Your single-server app gets slow at peak. How do you find the bottleneck?</summary>
+      <div class="answer"><p>Measure before changing anything: CPU and load average, memory and swap/GC, disk iowait, network, and application metrics (request latency per endpoint, DB query time, connection pool wait). Check the slow-query log. Whichever resource is saturated first is the bottleneck; fixing anything else changes nothing.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why separate the database from the app server first?</summary>
+      <div class="answer"><p>They have different needs: the app is mostly CPU and stateless; the database needs RAM for its cache and fast disks, and holds the state. Separating them stops them fighting over resources, lets you size each properly, and lets you add app servers later while keeping one database.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> CPU is at 75% and p99 latency is already 10× the service time. Why?</summary>
+      <div class="answer"><p>Queueing. With random arrivals, waiting time grows like <code>1 / (1 − utilisation)</code>, and the tail grows faster than the average. Bursts above the average rate pile up in the queue. Also, average CPU hides short spikes at 100%. Keep headroom (target 60–70% at peak), add capacity, or make each request cheaper.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you deploy a single-server app without downtime?</summary>
+      <div class="answer"><p>Start the new version alongside the old one (another port or container), wait until its health check passes, switch traffic (reverse proxy reload), then let the old process finish in-flight requests (graceful shutdown) before stopping it. That is blue-green on one box. It handles deploys, not crashes; for those you need a second machine.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> When is a single big server the right production answer?</summary>
+      <div class="answer"><p>When the workload fits with headroom, downtime of minutes is acceptable, and simplicity matters more than redundancy: internal tools, many B2B apps, early products. Stack Overflow famously ran on a handful of large servers for years. Make it recoverable (automated backups you've tested, infrastructure as code, fast restore) and measure the limits so you move before you hit them.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-05"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>One server is a valid starting design. Know its limits instead of avoiding it.</li>
+      <li>Latency grows like <code>1 / (1 − utilisation)</code>: flat, then a cliff. Plan for 60–70% at peak.</li>
+      <li>Find the saturated resource (CPU, memory, connections, disk, network) before you change anything.</li>
+      <li>The first split is usually the database onto its own server; the second is a load balancer plus a second app server.</li>
+      <li>A single server is a single point of failure: crashes and deploys take everything down.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Queue simulation (M/M/c with a 5 s timeout)
+     ------------------------------------------------------------------------
+     State
+       queue[]     arrival times of waiting requests (FIFO)
+       workers[]   time each worker becomes free
+       done[]      recent {t, latency} for percentiles
+     Each step(dt):
+       1. spawn Poisson arrivals up to the current sim time
+       2. let every free worker take the next request (dropping timed-out ones)
+       3. sample stats once per simulated second
+     ======================================================================== */
+  var TIMEOUT = 5;      // seconds a request waits before the client gives up
+  var CRASH_FOR = 8;    // seconds the server is down after a crash
+  var svg = document.getElementById('q-svg');
+  var rng, state;
+
+  function val(id) { return +document.getElementById(id).value; }
+
+  function reset() {
+    rng = SD.rng(11);
+    state = {
+      queue: [], workers: [], busyTime: 0, nextArrival: 0,
+      done: [], failed: 0, total: 0, downUntil: -1, sampleAt: 1,
+      lastSample: 0, lastUtil: 0
+    };
+    syncWorkers();
+  }
+
+  function syncWorkers() {
+    var n = val('q-workers');
+    while (state.workers.length < n) state.workers.push(0);
+    state.workers.length = n;
+  }
+
+  function step(dt, now) {
+    var rate = val('q-rate');
+    var service = val('q-service') / 1000;
+    syncWorkers();
+
+    // 1. Arrivals
+    while (state.nextArrival <= now) {
+      state.total++;
+      if (now < state.downUntil) state.failed++;   // server down: connection refused
+      else state.queue.push(state.nextArrival);
+      state.nextArrival += rng.exp(rate);
+    }
+    if (now < state.downUntil) { state.queue.length = 0; }
+
+    // 2. Workers pull from the queue. A worker that frees up mid-frame starts
+    //    the next request at its free time, so the model is exact enough.
+    state.workers.forEach(function (freeAt, i) {
+      if (now < state.downUntil) { state.workers[i] = now; return; }
+      var t = Math.max(freeAt, now - dt);
+      while (t < now && state.queue.length) {
+        var arrived = state.queue[0];
+        if (arrived > t) { t = Math.min(arrived, now); if (arrived > now) break; }
+        state.queue.shift();
+        if (t - arrived > TIMEOUT) { state.failed++; continue; } // client already gave up
+        var s = rng.exp(1 / service);
+        state.busyTime += s; // worker-seconds of work started (for utilisation)
+        state.done.push({ t: t + s, lat: (t + s - arrived) * 1000 });
+        t += s;
+      }
+      state.workers[i] = Math.max(t, freeAt);
+    });
+
+    // Requests stuck past the timeout fail even before a worker reaches them.
+    while (state.queue.length && now - state.queue[0] > TIMEOUT) { state.queue.shift(); state.failed++; }
+
+    // 3. Sample once per simulated second.
+    if (now >= state.sampleAt) {
+      // Utilisation = work started ÷ (workers × time elapsed), capped at 100%.
+      state.lastUtil = Math.min(1, state.busyTime / (state.workers.length * (now - state.lastSample)));
+      state.busyTime = 0;
+      state.lastSample = now;
+      state.sampleAt = now + 1;
+      var recent = state.done.filter(function (d) { return d.t > now - 3 && d.t <= now; }).map(function (d) { return d.lat; }).sort(function (a, b) { return a - b; });
+      state.done = state.done.filter(function (d) { return d.t > now - 3; });
+      var pct = function (p) { return recent.length ? recent[Math.min(recent.length - 1, Math.floor(p * recent.length))] : 0; };
+      state.p50 = pct(0.5); state.p99 = pct(0.99);
+      chart.push([state.p99, state.queue.length]);
+      if (state.p99 > 1000 && !state.warned) { log.add('p99 above 1 s — the queue is growing faster than workers drain it', 'warn', now); state.warned = true; }
+      if (state.p99 < 500) state.warned = false;
+    }
+    render(now);
+  }
+
+  // ---- Drawing --------------------------------------------------------------
+  var MAX_CELLS = 48;
+  function render(now) {
+    var n = state.workers.length;
+    var down = now < state.downUntil;
+    svg.innerHTML = '';
+    svg.appendChild(SD.svgNode({ type: 'client', x: 10, y: 100, w: 70, h: 44, label: 'Clients' }));
+    // Server outline
+    svg.appendChild(SD.s('rect', { class: 'zone', x: 110, y: 16, width: 400, height: 220, rx: 12, stroke: down ? 'var(--bad)' : null }));
+    svg.appendChild(SD.s('text', { class: 'zone-label', x: 122, y: 34, text: down ? 'server down — restarting' : 'one server' }));
+    svg.appendChild(SD.s('path', { class: 'edge' + (down ? ' bad dashed' : ''), d: 'M80 122 H120', 'marker-end': down ? 'url(#sd-arrow-bad)' : 'url(#sd-arrow)' }));
+
+    // Queue: grid of cells, red when a request has waited > 1 s.
+    svg.appendChild(SD.s('text', { class: 'label', x: 130, y: 58, text: 'Queue (' + state.queue.length + ')' }));
+    for (var i = 0; i < Math.min(state.queue.length, MAX_CELLS); i++) {
+      var col = i % 8, row = Math.floor(i / 8);
+      var waited = now - state.queue[i];
+      svg.appendChild(SD.s('rect', { class: 'q-cell' + (waited > 1 ? ' old' : ''), x: 130 + col * 20, y: 68 + row * 20, width: 16, height: 16, rx: 3 }));
+    }
+    if (state.queue.length > MAX_CELLS) svg.appendChild(SD.s('text', { class: 'label', x: 130, y: 200, text: '+ ' + (state.queue.length - MAX_CELLS) + ' more waiting' }));
+
+    // Workers
+    var wy = 50, wh = Math.min(36, (170 - (n - 1) * 6) / n);
+    for (var w = 0; w < n; w++) {
+      var busy = state.workers[w] > now && !down;
+      var g = SD.svgNode({ type: 'server', x: 340, y: wy + w * (wh + 6), w: 150, h: wh, label: 'Worker ' + (w + 1) + (busy ? ' · busy' : ' · idle') });
+      if (busy) g.classList.add('worker-busy');
+      if (down) g.classList.add('is-down');
+      svg.appendChild(g);
+    }
+    svg.appendChild(SD.s('path', { class: 'edge', d: 'M296 122 H336', 'marker-end': 'url(#sd-arrow)' }));
+
+    // Stats
+    var util = state.lastUtil;
+    SD.setStat('q-util', SD.fmt.pct(util, 0), util > 0.85 ? 'bad' : util > 0.7 ? 'warn' : 'ok');
+    SD.setStat('q-len', String(state.queue.length), state.queue.length > 50 ? 'bad' : state.queue.length > 5 ? 'warn' : null);
+    SD.setStat('q-p50', state.p50 ? SD.fmt.ms(state.p50) : '—');
+    SD.setStat('q-p99', state.p99 ? SD.fmt.ms(state.p99) : '—', state.p99 > 1000 ? 'bad' : state.p99 > 300 ? 'warn' : 'ok');
+    SD.setStat('q-fail', state.total ? SD.fmt.int(state.failed) + ' (' + SD.fmt.pct(state.failed / state.total, 1) + ')' : '0', state.failed ? 'bad' : null);
+  }
+
+  /* ---- Theoretical curve (Erlang C) ---------------------------------------
+     Average latency of an M/M/c queue as utilisation goes 0 → 99%.
+     The dot marks where the current sliders put you.
+     ------------------------------------------------------------------------ */
+  function mmcLatency(c, serviceMs, rho) {
+    if (rho >= 1) return Infinity;
+    var a = rho * c, sum = 0, term = 1;
+    for (var k = 0; k < c; k++) { if (k > 0) term *= a / k; sum += term; }
+    var top = term * (a / c) / (1 - rho);
+    var pWait = top / (sum + top);
+    return pWait * serviceMs / (c * (1 - rho)) + serviceMs;
+  }
+
+  var curve = document.getElementById('q-curve');
+  function drawCurve() {
+    var c = val('q-workers'), s = val('q-service'), rate = val('q-rate');
+    var cap = c * 1000 / s, rho = rate / cap;
+    document.getElementById('q-cap').textContent = Math.round(cap) + ' req/s (now ' + SD.fmt.pct(rho, 0) + ')';
+    var W = 720, H = 200, padL = 56, padR = 16, padT = 24, padB = 30;
+    var yMax = s * 12; // show up to 12× service time
+    var x = function (r) { return padL + r * (W - padL - padR); };
+    var y = function (ms) { return padT + (1 - Math.min(ms, yMax) / yMax) * (H - padT - padB); };
+    curve.innerHTML = '';
+    // Grid + labels
+    [0, 0.25, 0.5, 0.75, 1].forEach(function (r) {
+      curve.appendChild(SD.s('line', { x1: x(r), x2: x(r), y1: padT, y2: H - padB, stroke: 'var(--border)', 'stroke-dasharray': '2 3' }));
+      curve.appendChild(SD.s('text', { x: x(r), y: H - 10, 'text-anchor': 'middle', 'font-size': 11, fill: 'var(--text-3)', text: (r * 100) + '%' }));
+    });
+    [1, 4, 8, 12].forEach(function (m) {
+      curve.appendChild(SD.s('text', { x: padL - 6, y: y(s * m) + 4, 'text-anchor': 'end', 'font-size': 11, fill: 'var(--text-3)', text: SD.fmt.ms(s * m) }));
+    });
+    curve.appendChild(SD.s('text', { x: padL, y: 14, 'font-size': 11, 'font-weight': 600, fill: 'var(--text-2)', text: 'Theory: average latency vs utilisation (' + c + ' worker' + (c > 1 ? 's' : '') + ', ' + s + ' ms service)' }));
+    // Safe zone shading
+    curve.appendChild(SD.s('rect', { x: x(0), y: padT, width: x(0.7) - x(0), height: H - padT - padB, fill: 'var(--ok)', opacity: 0.06 }));
+    // Curve
+    var d = '';
+    for (var r = 0; r <= 0.995; r += 0.005) d += (d ? 'L' : 'M') + x(r).toFixed(1) + ' ' + y(mmcLatency(c, s, r)).toFixed(1);
+    curve.appendChild(SD.s('path', { d: d, fill: 'none', stroke: 'var(--accent)', 'stroke-width': 2 }));
+    // Current point
+    var cur = Math.min(rho, 0.995);
+    curve.appendChild(SD.s('circle', { cx: x(cur), cy: y(mmcLatency(c, s, cur)), r: 6, fill: rho >= 1 ? 'var(--bad)' : rho > 0.85 ? 'var(--warn)' : 'var(--ok)', stroke: 'var(--surface)', 'stroke-width': 2 }));
+    curve.appendChild(SD.s('text', { x: x(0.35), y: padT + 14, 'text-anchor': 'middle', 'font-size': 10.5, fill: 'var(--ok)', text: 'comfortable (≤ 70%)' }));
+    if (rho >= 1) curve.appendChild(SD.s('text', { x: x(0.98), y: padT + 14, 'text-anchor': 'end', 'font-size': 11, 'font-weight': 600, fill: 'var(--bad)', text: 'over capacity: queue grows without limit' }));
+  }
+
+  // ---- Widgets & wiring -----------------------------------------------------
+  var log = new SD.Log(document.getElementById('q-log'), { max: 30 });
+  var chart = new SD.LineChart(document.getElementById('q-chart'), {
+    series: [{ name: 'p99 latency', color: '--bad' }, { name: 'queue length', color: '--c-queue' }],
+    window: 90,
+    format: function (v) { return SD.fmt.num(v); }
+  });
+  var playBtn = document.getElementById('q-play');
+  var loop = new SD.Loop(step, { el: document.getElementById('q-sim'), onState: function (r) { playBtn.textContent = r ? '❚❚ Pause' : '▶ Play'; } });
+
+  playBtn.addEventListener('click', function () { loop.toggle(); });
+  document.getElementById('q-speed').addEventListener('input', function (e) { loop.speed = +e.target.value; });
+  document.getElementById('q-crash').addEventListener('click', function () {
+    state.downUntil = loop.time + CRASH_FOR;
+    state.failed += state.queue.length;
+    log.add('Server crashed: ' + state.queue.length + ' queued requests lost; everything fails for ' + CRASH_FOR + ' s', 'bad', loop.time);
+    state.queue.length = 0;
+    if (!loop.running) loop.start();
+  });
+  document.getElementById('q-reset').addEventListener('click', function () {
+    loop.stop(); loop.reset(); reset(); chart.clear(); log.clear(); render(0);
+  });
+  SD.$$('#q-sim input').forEach(function (i) { i.addEventListener('input', drawCurve); });
+  ['q-rate', 'q-workers', 'q-service'].forEach(function (id) {
+    document.getElementById(id).addEventListener('change', function () { log.add('Settings: ' + val('q-rate') + ' req/s, ' + val('q-workers') + ' workers, ' + val('q-service') + ' ms', '', loop.time); });
+  });
+
+  reset();
+  render(0);
+  drawCurve();
+  log.add('Press Play. Then raise traffic step by step toward capacity.', '', 0);
+
+  /* ========================================================================
+     Quiz
+     ======================================================================== */
+  SD.quiz('#quiz-05', {
+    questions: [
+      {
+        q: 'A single-worker server has a 20 ms service time and runs at 90% utilisation. Roughly what is the average latency (M/M/1)?',
+        options: ['22 ms', '40 ms', '200 ms', '2 s'],
+        answer: 2,
+        explain: 'latency = service ÷ (1 − ρ) = 20 ÷ 0.1 = 200 ms. At 50% it would be 40 ms.'
+      },
+      {
+        q: 'Why do teams target ~60–70% CPU at peak instead of 95%?',
+        options: ['CPUs overheat above 70%', 'Queueing makes latency rise steeply near full utilisation, and there is no headroom for bursts or a failed server', 'Cloud providers charge more above 70%', 'Garbage collection only runs below 70%'],
+        answer: 1,
+        explain: 'The latency curve is nearly flat until ~70% and then climbs fast. Headroom also absorbs a lost server or a traffic spike.'
+      },
+      {
+        q: 'What is usually the first component split off a single all-in-one server?',
+        options: ['The CDN', 'The database', 'The message queue', 'The DNS server'],
+        answer: 1,
+        explain: 'The DB needs RAM and disk, the app needs CPU. Separating them removes contention and prepares for more app servers.'
+      },
+      {
+        q: 'Which problem does adding a second server behind a load balancer solve that a bigger single server cannot?',
+        options: ['Slow SQL queries', 'Single point of failure during crashes and deploys', 'High memory usage per request', 'DNS lookup time'],
+        answer: 1,
+        explain: 'A bigger box is still one box. Two servers let one fail or be redeployed while the other serves traffic.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

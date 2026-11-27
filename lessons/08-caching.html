@@ -1,0 +1,845 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>08 · Caching — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .slots { display: grid; grid-template-columns: repeat(auto-fill, minmax(38px, 1fr)); gap: 4px; margin-top: var(--s-3); }
+    .slot { height: 28px; border-radius: 5px; display: grid; place-items: center; font-family: var(--font-mono); font-size: 11px;
+            border: 1px solid color-mix(in srgb, var(--c-cache) 50%, var(--border)); background: color-mix(in srgb, var(--c-cache) 10%, var(--surface)); color: var(--text-2);
+            transition: background var(--dur-slow); }
+    .slot.hot { background: color-mix(in srgb, var(--c-cache) 22%, var(--surface)); }
+    .slot.hit { background: var(--ok); color: var(--surface); border-color: var(--ok); transition: none; }
+    .slot.ins { background: var(--c-queue); color: var(--surface); border-color: var(--c-queue); transition: none; }
+    .slot.empty { opacity: 0.35; }
+    .pol-table td { font-variant-numeric: tabular-nums; }
+    .bar-cell { width: 35%; }
+    .hbar { height: 8px; border-radius: 99px; background: var(--surface-3); overflow: hidden; }
+    .hbar > span { display: block; height: 100%; transition: width var(--dur); }
+  </style>
+</head>
+<body data-root="../" data-lesson="08">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>A <strong>cache</strong> keeps a copy of data somewhere faster than its source: in process memory, in Redis, in a CDN, in the browser. It works because real traffic is skewed: a small set of keys gets most requests (the 80/20 rule, or a Zipf distribution). Serve those from memory and the database only sees the long tail.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🗂️</span>
+      <div><span class="title">Analogy: your desk and the archive</span>
+        <p>The files you use every day sit on your desk; everything else is in the basement archive. Fetching from the desk takes a second, from the archive ten minutes. The desk is small, so when it is full you must decide which file goes back down (eviction). And if a colleague updates the archive copy, the one on your desk is now out of date (staleness).</p>
+      </div>
+    </div>
+
+    <h3>Read and write strategies</h3>
+    <ul>
+      <li><strong>Cache-aside (lazy loading)</strong>: the app checks the cache; on a miss it reads the DB and puts the result in the cache. On writes it updates the DB and <em>deletes</em> the cache key. The most common pattern: simple, and the cache only holds data someone asked for.</li>
+      <li><strong>Read-through</strong>: like cache-aside, but the cache library loads from the DB itself.</li>
+      <li><strong>Write-through</strong>: writes go to the cache and the DB synchronously. Reads after writes are always warm; writes are slower; you cache data that may never be read.</li>
+      <li><strong>Write-back (write-behind)</strong>: writes go to the cache and are flushed to the DB later in batches. Very fast writes, but data is lost if the cache dies before flushing. For counters, metrics and similar loss-tolerant data.</li>
+      <li><strong>Write-around</strong>: writes go straight to the DB; the cache fills only on reads. Good when written data is rarely read soon after.</li>
+    </ul>
+
+    <h3>Expiry and eviction</h3>
+    <ul>
+      <li><strong>TTL</strong> (time to live) bounds staleness: after it, the entry is gone and the next read reloads it. Short TTL = fresher data, more misses.</li>
+      <li><strong>Eviction</strong> decides what leaves a full cache:
+        <ul>
+          <li><strong>LRU</strong> (least recently used): evict what nobody touched for the longest. A great default.</li>
+          <li><strong>LFU</strong> (least frequently used): keep keys with the most hits. Resists one-off scans that would flush an LRU cache.</li>
+          <li><strong>FIFO</strong>: evict the oldest insert, regardless of use. Simple, usually worse.</li>
+          <li><strong>Random</strong>: surprisingly decent and cheap.</li>
+        </ul>
+      </li>
+    </ul>
+
+    <h3>How caches fail</h3>
+    <ul>
+      <li><strong>Stale data</strong>: the DB changed and the cache didn't. Delete keys on write, keep TTLs, and accept that cache-aside has small race windows.</li>
+      <li><strong>Cache stampede</strong> (thundering herd): a hot key expires and thousands of requests miss at once, all hitting the DB with the same query. Fixes: a lock so only one request recomputes (<em>single flight</em>), refreshing early before expiry, or adding random jitter to TTLs.</li>
+      <li><strong>Cold start</strong>: after a restart or deploy the cache is empty and the DB takes the full load. Warm it up gradually.</li>
+      <li><strong>Hot keys</strong>: one key so popular that a single cache node saturates. Replicate it or cache it in-process too.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Hit ratio is multiplicative</span>
+        <p>Going from 90% to 99% hit ratio sounds like a 10% improvement. It cuts DB load <strong>10×</strong> (from 10% of requests to 1%). Small hit-ratio gains at the top matter enormously.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 330" role="img" aria-label="Three caching strategies: cache-aside, write-through and write-back, each showing the app, cache and database and the order of operations.">
+        <!-- Cache-aside -->
+        <text class="zone-label" x="10" y="18">Cache-aside</text>
+        <g class="node server" transform="translate(10,40)"><rect width="70" height="40" rx="8"/><text x="35" y="20">App</text></g>
+        <g class="node cache" transform="translate(150,10)"><rect width="76" height="36" rx="8"/><text x="38" y="18">Cache</text></g>
+        <g class="node db" transform="translate(150,74)"><rect width="76" height="36" rx="8"/><text x="38" y="18">DB</text></g>
+        <path class="edge" d="M80 52 L148 30" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="104" y="30">1 get</text>
+        <path class="edge dashed" d="M80 70 L148 92" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="100" y="104">2 miss → read</text>
+        <path class="edge accent" d="M190 72 L190 48" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="208" y="64">3 set</text>
+        <text class="label muted" x="10" y="140">write: update DB, delete key</text>
+
+        <!-- Write-through -->
+        <text class="zone-label" x="250" y="18">Write-through</text>
+        <g class="node server" transform="translate(250,40)"><rect width="70" height="40" rx="8"/><text x="35" y="20">App</text></g>
+        <g class="node cache" transform="translate(370,40)"><rect width="76" height="40" rx="8"/><text x="38" y="20">Cache</text></g>
+        <g class="node db" transform="translate(370,100)"><rect width="76" height="36" rx="8"/><text x="38" y="18">DB</text></g>
+        <path class="edge" d="M320 60 H368" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="344" y="52">1 write</text>
+        <path class="edge" d="M408 80 V98" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="460" y="94">2 sync write</text>
+        <text class="label muted" x="250" y="160">ack after both · reads always warm</text>
+
+        <!-- Write-back -->
+        <text class="zone-label" x="490" y="18">Write-back</text>
+        <g class="node server" transform="translate(490,40)"><rect width="70" height="40" rx="8"/><text x="35" y="20">App</text></g>
+        <g class="node cache" transform="translate(610,40)"><rect width="76" height="40" rx="8"/><text x="38" y="20">Cache</text></g>
+        <g class="node db" transform="translate(610,110)"><rect width="76" height="36" rx="8"/><text x="38" y="18">DB</text></g>
+        <path class="edge" d="M560 60 H608" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="584" y="52">1 write</text>
+        <path class="edge dashed" d="M648 80 V108" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="648" y="166">2 flush later (batch)</text>
+        <text class="label muted" x="490" y="186">fast writes · lose data if cache dies</text>
+
+        <!-- Latency ladder -->
+        <text class="zone-label" x="10" y="226">Where a cache can live (typical read latency)</text>
+        <g class="node client" transform="translate(10,240)"><rect width="120" height="44" rx="8"/><text x="60" y="15">Browser / app</text><text class="sub" x="60" y="31">0 ms (no request)</text></g>
+        <g class="node cdn" transform="translate(150,240)"><rect width="120" height="44" rx="8"/><text x="60" y="15">CDN edge</text><text class="sub" x="60" y="31">~10–30 ms</text></g>
+        <g class="node server" transform="translate(290,240)"><rect width="130" height="44" rx="8"/><text x="65" y="15">In-process map</text><text class="sub" x="65" y="31">~100 ns</text></g>
+        <g class="node cache" transform="translate(440,240)"><rect width="120" height="44" rx="8"/><text x="60" y="15">Redis</text><text class="sub" x="60" y="31">~0.5–1 ms</text></g>
+        <g class="node db" transform="translate(580,240)"><rect width="130" height="44" rx="8"/><text x="65" y="15">Database</text><text class="sub" x="65" y="31">~2–20 ms+</text></g>
+        <text class="label muted" x="360" y="315" text-anchor="middle">closer to the user = faster but harder to invalidate</text>
+      </svg>
+      <div class="legend" data-items="client cdn server cache db"></div>
+      <figcaption>Figure 1 — Strategies decide when the cache and the DB are updated; location decides speed and how hard invalidation is.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+
+    <!-- 3a. Eviction policies -->
+    <div class="sim" id="c-sim">
+      <div class="sim-head">
+        <h3>Eviction policies on a skewed request stream</h3>
+        <span class="hint">All four policies see the same requests</span>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm btn-primary" id="c-play">▶ Play</button>
+        <button type="button" class="btn btn-sm" id="c-scan">Inject a scan</button>
+        <button type="button" class="btn btn-sm" id="c-reset">Reset</button>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl">
+            <span class="ctl-label">Cache size <output for="c-size"></output></span>
+            <input type="range" id="c-size" min="5" max="200" step="5" value="40" data-unit=" keys">
+          </label>
+          <label class="ctl">
+            <span class="ctl-label">Distinct keys <output for="c-keys"></output></span>
+            <input type="range" id="c-keys" min="100" max="5000" step="100" value="1000">
+          </label>
+          <label class="ctl">
+            <span class="ctl-label">Skew (Zipf s) <output for="c-skew"></output></span>
+            <input type="range" id="c-skew" min="0" max="1.6" step="0.1" value="1">
+            <span class="help">0 = uniform, 1 = typical web traffic</span>
+          </label>
+          <label class="ctl">
+            <span class="ctl-label">Requests / s <output for="c-rate"></output></span>
+            <input type="range" id="c-rate" min="20" max="1000" step="20" value="200">
+          </label>
+          <label class="ctl"><span class="ctl-label">Show slots of</span>
+            <select id="c-show"><option value="LRU">LRU</option><option value="LFU">LFU</option><option value="FIFO">FIFO</option><option value="Random">Random</option></select>
+          </label>
+        </div>
+        <div class="table-wrap">
+          <table class="pol-table">
+            <thead><tr><th>Policy</th><th>Hit ratio (last 1,000 normal requests)</th><th class="bar-cell"></th><th>DB reads / s</th></tr></thead>
+            <tbody id="c-rows"></tbody>
+          </table>
+        </div>
+        <div class="slots" id="c-slots" aria-label="Cache slots"></div>
+        <canvas class="chart" id="c-chart" aria-label="Hit ratio over time per policy"></canvas>
+        <p class="muted" style="font-size: var(--fs-sm); margin: var(--s-3) 0 0">Try: shrink the cache to 10 and compare policies. Then press <strong>Inject a scan</strong> (1,500 one-off keys mixed into normal traffic, like a batch export) and watch LRU's hit ratio dip while LFU shrugs it off. Set skew to 0: no policy helps much when every key is equally likely.</p>
+      </div>
+    </div>
+
+    <!-- 3b. Stampede -->
+    <div class="sim" id="st-sim">
+      <div class="sim-head">
+        <h3>Cache stampede on a hot key</h3>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm btn-primary" id="st-play">▶ Play</button>
+        <button type="button" class="btn btn-sm" id="st-reset">Reset</button>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl">
+            <span class="ctl-label">Requests / s for the key <output for="st-rate"></output></span>
+            <input type="range" id="st-rate" min="50" max="3000" step="50" value="1000">
+          </label>
+          <label class="ctl">
+            <span class="ctl-label">DB query time <output for="st-q"></output></span>
+            <input type="range" id="st-q" min="50" max="1000" step="50" value="300" data-unit=" ms">
+            <span class="help">Gets slower when many queries run at once</span>
+          </label>
+          <label class="ctl">
+            <span class="ctl-label">TTL <output for="st-ttl"></output></span>
+            <input type="range" id="st-ttl" min="2" max="20" step="1" value="6" data-unit=" s">
+          </label>
+          <div class="ctl"><span class="ctl-label">Protection</span>
+            <div class="seg" id="st-mode" role="group" aria-label="Stampede protection">
+              <button type="button" data-v="none" aria-pressed="true">None</button>
+              <button type="button" data-v="lock" aria-pressed="false">Single flight</button>
+              <button type="button" data-v="early" aria-pressed="false">Early refresh</button>
+            </div>
+          </div>
+        </div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">DB queries for this key</span><span class="stat-value" id="st-total">0</span></div>
+          <div class="stat"><span class="stat-label">Peak concurrent DB queries</span><span class="stat-value" id="st-peak">0</span></div>
+          <div class="stat"><span class="stat-label">Worst request latency</span><span class="stat-value" id="st-worst">—</span></div>
+          <div class="stat"><span class="stat-label">Hit ratio</span><span class="stat-value" id="st-hit">—</span></div>
+        </div>
+        <canvas class="chart" id="st-chart" aria-label="Concurrent database queries over time"></canvas>
+        <ul id="st-log"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>An LRU cache with TTL plus <em>single flight</em>: concurrent misses for the same key share one load instead of stampeding the database. The Go version builds LRU from <code>container/list</code> + a map (the classic interview answer). Java gets LRU almost for free from <code>LinkedHashMap</code> in access order.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="cache.go" data-note="Run: go run cache.go">
+        package main
+
+        import (
+            "container/list"
+            "fmt"
+            "sync"
+            "sync/atomic"
+            "time"
+        )
+
+        type entry struct {
+            key     string
+            value   string
+            expires time.Time
+        }
+
+        // Cache is an LRU cache with TTL. The list keeps recency order
+        // (front = most recent); the map finds list elements in O(1).
+        type Cache struct {
+            mu       sync.Mutex
+            capacity int
+            ttl      time.Duration
+            order    *list.List
+            items    map[string]*list.Element
+            inflight map[string]*call // single flight: one load per key at a time
+        }
+
+        type call struct {
+            wg    sync.WaitGroup
+            value string
+            err   error
+        }
+
+        func New(capacity int, ttl time.Duration) *Cache {
+            return &Cache{capacity: capacity, ttl: ttl, order: list.New(),
+                items: map[string]*list.Element{}, inflight: map[string]*call{}}
+        }
+
+        // Get returns the cached value or calls load once, even if many
+        // goroutines miss the same key at the same moment.
+        func (c *Cache) Get(key string, load func() (string, error)) (string, error) {
+            c.mu.Lock()
+            if el, ok := c.items[key]; ok {
+                e := el.Value.(*entry)
+                if time.Now().Before(e.expires) {
+                    c.order.MoveToFront(el) // mark as recently used
+                    c.mu.Unlock()
+                    return e.value, nil
+                }
+                c.order.Remove(el) // expired
+                delete(c.items, key)
+            }
+            if cl, ok := c.inflight[key]; ok { // someone is already loading it
+                c.mu.Unlock()
+                cl.wg.Wait()
+                return cl.value, cl.err
+            }
+            cl := &call{}
+            cl.wg.Add(1)
+            c.inflight[key] = cl
+            c.mu.Unlock()
+
+            cl.value, cl.err = load() // the only DB call for this key right now
+
+            c.mu.Lock()
+            delete(c.inflight, key)
+            if cl.err == nil {
+                c.put(key, cl.value)
+            }
+            c.mu.Unlock()
+            cl.wg.Done()
+            return cl.value, cl.err
+        }
+
+        func (c *Cache) put(key, value string) {
+            c.items[key] = c.order.PushFront(&entry{key, value, time.Now().Add(c.ttl)})
+            if c.order.Len() > c.capacity {
+                oldest := c.order.Back() // least recently used
+                c.order.Remove(oldest)
+                delete(c.items, oldest.Value.(*entry).key)
+            }
+        }
+
+        func main() {
+            cache := New(2, time.Minute)
+            var dbCalls atomic.Int32
+            slowDB := func() (string, error) {
+                dbCalls.Add(1)
+                time.Sleep(100 * time.Millisecond)
+                return "profile-data", nil
+            }
+
+            // 100 concurrent misses on the same key → 1 DB call.
+            var wg sync.WaitGroup
+            for i := 0; i < 100; i++ {
+                wg.Add(1)
+                go func() { defer wg.Done(); cache.Get("user:1", slowDB) }()
+            }
+            wg.Wait()
+            fmt.Println("DB calls for 100 concurrent misses:", dbCalls.Load())
+
+            cache.Get("user:2", slowDB)
+            cache.Get("user:1", slowDB) // touch user:1 → user:2 is now LRU
+            cache.Get("user:3", slowDB) // evicts user:2
+            _, hit := cache.items["user:2"]
+            fmt.Println("user:2 still cached after eviction?", hit)
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="Cache.java" data-note="Run: java Cache.java   (Java 21+)">
+        import java.time.Duration;
+        import java.time.Instant;
+        import java.util.LinkedHashMap;
+        import java.util.Map;
+        import java.util.concurrent.*;
+        import java.util.concurrent.atomic.AtomicInteger;
+        import java.util.function.Supplier;
+
+        public class Cache<K, V> {
+
+            private record Entry<V>(V value, Instant expires) {}
+
+            private final int capacity;
+            private final Duration ttl;
+            // accessOrder=true: iteration order = least → most recently accessed.
+            private final LinkedHashMap<K, Entry<V>> map;
+            // Single flight: concurrent misses share one in-progress load.
+            private final ConcurrentHashMap<K, CompletableFuture<V>> inflight = new ConcurrentHashMap<>();
+
+            public Cache(int capacity, Duration ttl) {
+                this.capacity = capacity;
+                this.ttl = ttl;
+                this.map = new LinkedHashMap<>(16, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<K, Entry<V>> eldest) {
+                        return size() > Cache.this.capacity; // evict LRU on overflow
+                    }
+                };
+            }
+
+            public V get(K key, Supplier<V> loader) {
+                synchronized (map) {
+                    Entry<V> e = map.get(key);
+                    if (e != null && Instant.now().isBefore(e.expires())) return e.value();
+                    if (e != null) map.remove(key); // expired
+                }
+                CompletableFuture<V> mine = new CompletableFuture<>();
+                CompletableFuture<V> existing = inflight.putIfAbsent(key, mine);
+                if (existing != null) return existing.join(); // wait for the other loader
+
+                try {
+                    V v = loader.get(); // the only DB call for this key right now
+                    synchronized (map) { map.put(key, new Entry<>(v, Instant.now().plus(ttl))); }
+                    mine.complete(v);
+                    return v;
+                } catch (RuntimeException ex) {
+                    mine.completeExceptionally(ex);
+                    throw ex;
+                } finally {
+                    inflight.remove(key);
+                }
+            }
+
+            public static void main(String[] args) throws Exception {
+                var cache = new Cache<String, String>(2, Duration.ofMinutes(1));
+                var dbCalls = new AtomicInteger();
+                Supplier<String> slowDb = () -> {
+                    dbCalls.incrementAndGet();
+                    try { Thread.sleep(100); } catch (InterruptedException ignored) {}
+                    return "profile-data";
+                };
+
+                try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+                    for (int i = 0; i < 100; i++) pool.submit(() -> cache.get("user:1", slowDb));
+                } // waits for all tasks
+                System.out.println("DB calls for 100 concurrent misses: " + dbCalls.get());
+
+                cache.get("user:2", slowDb);
+                cache.get("user:1", slowDb); // touch user:1 → user:2 becomes LRU
+                cache.get("user:3", slowDb); // evicts user:2
+                System.out.println("user:2 still cached? " + cache.map.containsKey("user:2"));
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="lru.js" data-run>
+        // LRU in JS: a Map remembers insertion order, so re-inserting on access
+        // moves a key to the "most recent" end; the first key is the LRU one.
+        class LRU {
+          constructor(capacity) { this.capacity = capacity; this.map = new Map(); }
+          get(key) {
+            if (!this.map.has(key)) return undefined;
+            const v = this.map.get(key);
+            this.map.delete(key); this.map.set(key, v); // move to most-recent
+            return v;
+          }
+          set(key, value) {
+            this.map.delete(key);
+            this.map.set(key, value);
+            if (this.map.size > this.capacity) this.map.delete(this.map.keys().next().value);
+          }
+        }
+
+        // Zipf-ish key picker: key k is chosen with probability ∝ 1/k.
+        const N = 1000, weights = Array.from({ length: N }, (_, i) => 1 / (i + 1));
+        const total = weights.reduce((a, b) => a + b, 0);
+        const pick = () => { let r = Math.random() * total; for (let i = 0; i < N; i++) { r -= weights[i]; if (r <= 0) return i; } return N - 1; };
+
+        for (const size of [10, 50, 100, 200]) {
+          const cache = new LRU(size);
+          let hits = 0;
+          for (let i = 0; i < 50000; i++) {
+            const k = pick();
+            if (cache.get(k) !== undefined) hits++; else cache.set(k, true);
+          }
+          console.log(`cache ${String(size).padStart(3)} of ${N} keys → hit ratio ${(hits / 500).toFixed(1)}%`);
+        }
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Cache-aside</td><td>Default for read-heavy data</td><td>Every read must see the latest write</td><td>Simple; caches only what is read; survives cache outage (falls back to DB)</td><td>First read is slow; small staleness windows on concurrent writes</td></tr>
+          <tr><td>Write-through</td><td>Data read right after it is written</td><td>Write-heavy data that's rarely read</td><td>Cache always warm and fresh for written keys</td><td>Slower writes; caches unread data</td></tr>
+          <tr><td>Write-back</td><td>Counters, metrics, view counts</td><td>Money or anything you can't lose</td><td>Very fast writes, batches DB load</td><td>Data loss if the cache dies; complex</td></tr>
+          <tr><td>In-process cache</td><td>Tiny, hot, rarely-changing data (config, feature flags)</td><td>Data that changes often and must be consistent across servers</td><td>Nanosecond reads, no network</td><td>Each server has its own copy; invalidation across servers is hard</td></tr>
+          <tr><td>Distributed cache (Redis)</td><td>Shared cache for many app servers, sessions, rate limits</td><td>Data easily cached in-process or at the CDN</td><td>One copy, large capacity, rich data types</td><td>Network hop; another system to run and scale</td></tr>
+          <tr><td>Long TTL</td><td>Data that rarely changes (product catalogue, avatars)</td><td>Prices, stock, permissions</td><td>High hit ratio, low DB load</td><td>Stale for longer; relies on explicit invalidation</td></tr>
+          <tr><td>LRU / LFU</td><td>LRU as default; LFU when scans or bursts would flush hot keys</td><td>—</td><td>LRU: adapts quickly. LFU: keeps the long-term favourites</td><td>LRU: polluted by scans. LFU: slow to forget formerly hot keys</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Explain cache-aside and how you keep it consistent on writes.</summary>
+      <div class="answer"><p>Read: check cache, on miss read DB and set the cache with a TTL. Write: update the DB first, then <em>delete</em> the cache key (not update it, which races with concurrent reads writing older values). The TTL bounds any remaining staleness. For stricter needs, use change-data-capture from the DB's log to invalidate keys reliably.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Design an LRU cache with O(1) get and put.</summary>
+      <div class="answer"><p>A hash map from key to a node in a doubly linked list. The list is ordered by recency: on get, move the node to the front; on put, insert at the front and, if over capacity, remove the tail node and its map entry. Both operations are O(1). In Go use <code>container/list</code>; in Java, <code>LinkedHashMap</code> with access order and <code>removeEldestEntry</code>.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What is a cache stampede and how do you prevent it?</summary>
+      <div class="answer"><p>A popular key expires and many concurrent requests miss at once, all querying the DB for the same data, which can overload it. Prevent it with single flight (a lock or in-flight map so one request reloads while others wait), early/background refresh before expiry (probabilistic early expiration), TTL jitter so many keys don't expire together, and serving stale data while refreshing.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Your Redis cache goes down. What happens and how do you design for it?</summary>
+      <div class="answer"><p>With cache-aside, every request falls through to the DB, which was sized for maybe 5% of reads, so it may collapse. Design for it: replicate Redis (primary + replica with failover), cap DB concurrency and shed load when the cache is down, keep a small in-process cache for the hottest keys, and warm up gradually after recovery.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> One key (a celebrity profile) gets 500K reads/s and saturates one Redis node. What do you do?</summary>
+      <div class="answer"><p>Spread the hot key: keep it in an in-process cache on every app server with a short TTL (seconds), replicate it under several keys (<code>profile:42#1..#8</code>) and pick one randomly, or read from Redis replicas. Detect hot keys automatically (client-side sampling, Redis <code>--hotkeys</code>) so you react before the node saturates.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-08"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Caching works because traffic is skewed. A small cache can serve most reads.</li>
+      <li>Cache-aside with "update DB, then delete key" plus a TTL is the default pattern.</li>
+      <li>LRU is a great default eviction policy; LFU resists one-off scans.</li>
+      <li>Hit ratio gains at the top matter: 90% → 99% cuts DB load 10×.</li>
+      <li>Plan for failure: stampedes (single flight, early refresh, jitter), cold starts, hot keys and cache outages.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     3a. Eviction policies
+     ------------------------------------------------------------------------
+     Every policy implements the same tiny interface:
+       has(k)   → true on hit (and records the access)
+       add(k)   → insert after a miss, evicting if full
+       keys()   → current contents (for drawing)
+     A shared Zipf request stream drives all four, so the comparison is fair.
+     ======================================================================== */
+  function makeLRU(cap) {
+    var m = new Map(); // insertion order = recency order
+    return {
+      name: 'LRU', cap: cap,
+      has: function (k) { if (!m.has(k)) return false; m.delete(k); m.set(k, 1); return true; },
+      add: function (k) { m.set(k, 1); if (m.size > this.cap) m.delete(m.keys().next().value); },
+      keys: function () { return Array.from(m.keys()); }
+    };
+  }
+  function makeFIFO(cap) {
+    var m = new Map(); // insertion order only; hits don't reorder
+    return {
+      name: 'FIFO', cap: cap,
+      has: function (k) { return m.has(k); },
+      add: function (k) { m.set(k, 1); if (m.size > this.cap) m.delete(m.keys().next().value); },
+      keys: function () { return Array.from(m.keys()); }
+    };
+  }
+  function makeLFU(cap) {
+    var count = new Map(), seq = new Map(), n = 0; // seq breaks ties: oldest goes first
+    return {
+      name: 'LFU', cap: cap,
+      has: function (k) { if (!count.has(k)) return false; count.set(k, count.get(k) + 1); return true; },
+      add: function (k) {
+        if (count.size >= this.cap) {
+          var victim = null, vc = Infinity, vs = Infinity;
+          count.forEach(function (c, key) { var s = seq.get(key); if (c < vc || (c === vc && s < vs)) { victim = key; vc = c; vs = s; } });
+          count.delete(victim); seq.delete(victim);
+        }
+        count.set(k, 1); seq.set(k, n++);
+      },
+      keys: function () { return Array.from(count.keys()); }
+    };
+  }
+  function makeRandom(cap, rng) {
+    var arr = [], idx = new Map();
+    return {
+      name: 'Random', cap: cap,
+      has: function (k) { return idx.has(k); },
+      add: function (k) {
+        if (arr.length >= this.cap) {
+          var i = rng.int(0, arr.length - 1), victim = arr[i], last = arr.pop();
+          idx.delete(victim);
+          if (i < arr.length) { arr[i] = last; idx.set(last, i); }
+        }
+        idx.set(k, arr.length); arr.push(k);
+      },
+      keys: function () { return arr.slice(); }
+    };
+  }
+
+  var WINDOW = 1000;
+  var cs, rng;
+  function val(id) { return +document.getElementById(id).value; }
+  function cReset() {
+    rng = SD.rng(21);
+    var size = val('c-size');
+    cs = {
+      policies: [makeLRU(size), makeLFU(size), makeFIFO(size), makeRandom(size, SD.rng(99))],
+      history: [[], [], [], []],   // rolling 1/0 hit flags per policy
+      hits: [0, 0, 0, 0],
+      acc: 0,                      // fractional requests carried between frames
+      scanLeft: 0, scanNext: 1e6,
+      lastKey: null, lastHit: {},
+      sampleAt: 0.5
+    };
+    renderSlots(true);
+  }
+
+  function nextKey() {
+    // During a scan, 2 of every 3 requests are one-off keys (never repeated),
+    // mixed in with normal traffic — like a batch job running next to users.
+    if (cs.scanLeft > 0 && rng.chance(0.67)) { cs.scanLeft--; return cs.scanNext++; }
+    return rng.zipf(val('c-keys'), val('c-skew') || 0.0001);
+  }
+
+  function cStep(dt, t) {
+    cs.acc += val('c-rate') * dt;
+    var touched = {};
+    while (cs.acc >= 1) {
+      cs.acc -= 1;
+      var k = nextKey();
+      var isScan = k >= 1e6;
+      cs.policies.forEach(function (p, i) {
+        var hit = p.has(k);
+        if (!hit) p.add(k);
+        if (p.name === document.getElementById('c-show').value) touched[k] = hit ? 'hit' : 'ins';
+        // Scan keys are one-offs no policy can hit; leave them out of the hit
+        // ratio so it shows the damage they do to the *normal* traffic.
+        if (isScan) return;
+        var h = cs.history[i];
+        h.push(hit ? 1 : 0); cs.hits[i] += hit ? 1 : 0;
+        if (h.length > WINDOW) cs.hits[i] -= h.shift();
+      });
+    }
+    cs.touched = touched;
+    if (t >= cs.sampleAt) {
+      cs.sampleAt = t + 0.5;
+      chart.push(cs.policies.map(function (p, i) { return cs.history[i].length ? cs.hits[i] / cs.history[i].length : null; }));
+    }
+    renderTable();
+    renderSlots(false);
+  }
+
+  var COLORS = ['--c-cache', '--c-db', '--c-lb', '--text-3'];
+  function renderTable() {
+    var rows = document.getElementById('c-rows');
+    if (!rows.children.length) {
+      cs.policies.forEach(function (p, i) {
+        rows.appendChild(SD.h('tr', {}, [
+          SD.h('td', { style: { 'font-weight': 600 } }, [SD.h('span', { class: 'legend-item' }, [SD.h('span', { class: 'legend-swatch', style: { '--c': 'var(' + COLORS[i] + ')' } }), p.name])]),
+          SD.h('td', { id: 'c-hr-' + i, class: 'mono', text: '—' }),
+          SD.h('td', { class: 'bar-cell' }, [SD.h('div', { class: 'hbar' }, [SD.h('span', { id: 'c-bar-' + i, style: { background: 'var(' + COLORS[i] + ')', width: '0%' } })])]),
+          SD.h('td', { id: 'c-db-' + i, class: 'mono', text: '—' })
+        ]));
+      });
+    }
+    var best = -1, bestI = -1;
+    cs.policies.forEach(function (p, i) {
+      var n = cs.history[i].length, r = n ? cs.hits[i] / n : 0;
+      if (r > best) { best = r; bestI = i; }
+      document.getElementById('c-hr-' + i).textContent = n ? SD.fmt.pct(r, 1) : '—';
+      document.getElementById('c-bar-' + i).style.width = (r * 100) + '%';
+      document.getElementById('c-db-' + i).textContent = n ? SD.fmt.num((1 - r) * val('c-rate')) : '—';
+    });
+    cs.policies.forEach(function (p, i) { document.getElementById('c-hr-' + i).style.fontWeight = i === bestI ? '700' : '400'; });
+  }
+
+  var slotsEl = document.getElementById('c-slots');
+  function renderSlots(full) {
+    var show = document.getElementById('c-show').value;
+    var p = cs.policies.filter(function (x) { return x.name === show; })[0];
+    var keys = p.keys();
+    var size = p.cap;
+    if (full || slotsEl.children.length !== size) {
+      slotsEl.innerHTML = '';
+      for (var i = 0; i < size; i++) slotsEl.appendChild(SD.h('div', { class: 'slot empty', text: '' }));
+    }
+    var cells = slotsEl.children, touched = cs.touched || {};
+    for (var j = 0; j < size; j++) {
+      var k = keys[j], cell = cells[j];
+      var label = k === undefined ? '' : (k >= 1e6 ? 's' : String(k));
+      if (cell.textContent !== label) cell.textContent = label;
+      var cls = 'slot' + (k === undefined ? ' empty' : '') + (k !== undefined && k < 10 ? ' hot' : '') + (touched[k] ? ' ' + touched[k] : '');
+      if (cell.className !== cls) cell.className = cls;
+    }
+  }
+
+  var chart = new SD.LineChart(document.getElementById('c-chart'), {
+    series: [{ name: 'LRU', color: '--c-cache' }, { name: 'LFU', color: '--c-db' }, { name: 'FIFO', color: '--c-lb' }, { name: 'Random', color: '--text-3', dashed: true }],
+    min: 0, max: 1, window: 120, format: function (v) { return SD.fmt.pct(v, 0); }
+  });
+  var cPlay = document.getElementById('c-play');
+  var cLoop = new SD.Loop(cStep, { el: document.getElementById('c-sim'), onState: function (r) { cPlay.textContent = r ? '❚❚ Pause' : '▶ Play'; } });
+  cPlay.addEventListener('click', function () { cLoop.toggle(); });
+  document.getElementById('c-reset').addEventListener('click', function () { cLoop.stop(); cLoop.reset(); cReset(); chart.clear(); document.getElementById('c-rows').innerHTML = ''; renderTable(); });
+  document.getElementById('c-scan').addEventListener('click', function () { cs.scanLeft += 1500; if (!cLoop.running) cLoop.start(); });
+  document.getElementById('c-size').addEventListener('input', function () {
+    // Resize live: shrinking evicts on the next inserts.
+    cs.policies.forEach(function (p) { p.cap = val('c-size'); });
+    renderSlots(true);
+  });
+  document.getElementById('c-show').addEventListener('input', function () { renderSlots(true); });
+  cReset();
+  renderTable();
+
+  /* ========================================================================
+     3b. Cache stampede
+     ------------------------------------------------------------------------
+     One hot key, requested `rate` times per second.
+       none   every miss starts its own DB query until the first one fills
+              the cache → hundreds of identical queries at once
+       lock   the first miss loads; later misses wait for that result
+       early  a background refresh starts shortly before expiry, so readers
+              never see a miss
+     The DB slows down as concurrent queries grow: q × (1 + concurrent/50).
+     ======================================================================== */
+  var st;
+  function stReset() {
+    st = { expiresAt: 0, queries: [], total: 0, peak: 0, worst: 0, hits: 0, reqs: 0, acc: 0, waiting: [], refreshing: false, sampleAt: 0.1, lastExpiryLogged: -1, burstMax: 0 };
+  }
+  function stMode() { return SD.$('#st-mode button[aria-pressed="true"]').getAttribute('data-v'); }
+
+  function startQuery(t, background) {
+    var q = val('st-q') / 1000 * (1 + st.queries.length / 50);
+    st.queries.push({ done: t + q, background: background });
+    st.total++;
+    st.peak = Math.max(st.peak, st.queries.length);
+    st.burstMax = Math.max(st.burstMax, st.queries.length);
+    return t + q;
+  }
+
+  function stStep(dt, t) {
+    var ttl = val('st-ttl'), mode = stMode();
+    // Finish queries; the first completion fills the cache.
+    st.queries = st.queries.filter(function (qq) {
+      if (qq.done <= t) {
+        if (st.expiresAt <= qq.done || qq.background) st.expiresAt = qq.done + ttl;
+        if (qq.background) st.refreshing = false;
+        return false;
+      }
+      return true;
+    });
+    // Waiters (single flight) are released once the cache is filled.
+    if (st.expiresAt > t && st.waiting.length) {
+      st.waiting.forEach(function (w0) { st.worst = Math.max(st.worst, (t - w0) * 1000); });
+      st.waiting = [];
+    }
+    // Early refresh: kick off a background reload 1 s before expiry.
+    if (mode === 'early' && st.expiresAt > 0 && !st.refreshing && st.expiresAt - t < 1) {
+      st.refreshing = true;
+      startQuery(t, true);
+    }
+
+    st.acc += val('st-rate') * dt;
+    while (st.acc >= 1) {
+      st.acc -= 1;
+      st.reqs++;
+      if (st.expiresAt > t) { st.hits++; continue; }
+      // Miss
+      if (mode === 'none') {
+        var end = startQuery(t, false);
+        st.worst = Math.max(st.worst, (end - t) * 1000);
+      } else {
+        // lock / early: one loader, everyone else waits for it.
+        if (!st.queries.some(function (qq) { return !qq.background; }) && !st.refreshing) {
+          var end2 = startQuery(t, false);
+          st.worst = Math.max(st.worst, (end2 - t) * 1000);
+        } else if (mode === 'early' && st.refreshing && !st.queries.some(function (qq) { return !qq.background; })) {
+          st.waiting.push(t);
+        } else {
+          st.waiting.push(t);
+        }
+      }
+    }
+
+    // Log each expiry burst once.
+    if (st.queries.length === 0 && st.burstMax > 0) {
+      log.add('Refill done: peaked at ' + st.burstMax + ' concurrent DB queries' + (st.burstMax > 50 ? ' — that is a stampede' : ''), st.burstMax > 50 ? 'bad' : 'ok', t);
+      st.burstMax = 0;
+    }
+
+    if (t >= st.sampleAt) {
+      st.sampleAt = t + 0.1;
+      stChart.push([st.queries.length]);
+    }
+    SD.setStat('st-total', SD.fmt.int(st.total), st.total > 50 ? 'bad' : null);
+    SD.setStat('st-peak', String(st.peak), st.peak > 50 ? 'bad' : st.peak > 1 ? 'warn' : 'ok');
+    SD.setStat('st-worst', st.worst ? SD.fmt.ms(st.worst) : '—', st.worst > 1500 ? 'bad' : st.worst > 500 ? 'warn' : null);
+    SD.setStat('st-hit', st.reqs ? SD.fmt.pct(st.hits / st.reqs, 2) : '—');
+  }
+
+  var log = new SD.Log(document.getElementById('st-log'), { max: 20 });
+  var stChart = new SD.LineChart(document.getElementById('st-chart'), {
+    series: [{ name: 'concurrent DB queries for the key', color: '--bad', fill: true }],
+    window: 200, format: function (v) { return Math.round(v); }
+  });
+  var stPlay = document.getElementById('st-play');
+  var stLoop = new SD.Loop(stStep, { el: document.getElementById('st-sim'), onState: function (r) { stPlay.textContent = r ? '❚❚ Pause' : '▶ Play'; } });
+  stPlay.addEventListener('click', function () { stLoop.toggle(); });
+  document.getElementById('st-reset').addEventListener('click', function () { stLoop.stop(); stLoop.reset(); stReset(); stChart.clear(); log.clear(); });
+  document.getElementById('st-mode').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    SD.$$('#st-mode button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+    stLoop.stop(); stLoop.reset(); stReset(); stChart.clear(); log.clear();
+    log.add('Protection: ' + b.textContent + '. Press Play.', '', 0);
+  });
+  stReset();
+  log.add('Press Play. The cache starts empty, so the first second is a cold start.', '', 0);
+
+  /* ========================================================================
+     Quiz
+     ======================================================================== */
+  SD.quiz('#quiz-08', {
+    questions: [
+      {
+        q: 'With cache-aside, what should a write do to keep the cache consistent?',
+        options: ['Update the cache, then the DB', 'Update the DB, then delete the cache key', 'Only update the cache', 'Flush the entire cache'],
+        answer: 1,
+        explain: 'Write the source of truth first, then invalidate. Deleting (not updating) avoids races where an older value overwrites a newer one; the next read reloads fresh data.'
+      },
+      {
+        q: 'Hit ratio improves from 90% to 99%. What happens to database read load?',
+        options: ['Drops by about 10%', 'Drops by about 50%', 'Drops by about 10×', 'Stays the same'],
+        answer: 2,
+        explain: 'Misses go from 10% of requests to 1%: ten times fewer DB reads.'
+      },
+      {
+        q: 'A nightly export reads every product once. Which eviction policy is most likely to keep the hot keys cached through it?',
+        options: ['LRU', 'LFU', 'FIFO', 'They all behave the same'],
+        answer: 1,
+        explain: 'A scan touches each key once. LRU treats those as most recent and evicts the hot keys; LFU keeps keys with high hit counts.'
+      },
+      {
+        q: 'Which technique prevents a cache stampede on one hot key?',
+        options: ['Increasing the cache size', 'Single flight: one request reloads while others wait', 'Switching from LRU to FIFO', 'Using write-back'],
+        answer: 1,
+        explain: 'The stampede is many concurrent misses for the same key. Coalescing them into one load (or refreshing before expiry) solves it.'
+      },
+      {
+        q: 'When is write-back caching appropriate?',
+        options: ['Payment records', 'User passwords', 'View counters where losing a few seconds of updates is acceptable', 'Order history'],
+        answer: 2,
+        explain: 'Write-back acknowledges before the DB has the data. Use it only where losing recent writes in a crash is tolerable.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

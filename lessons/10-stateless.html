@@ -1,0 +1,775 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>10 · Stateless Services and Session Management — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .ss-layout { display: grid; grid-template-columns: 1fr; gap: var(--s-4); margin-top: var(--s-4); }
+    .ss-row { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: stretch; }
+    .ss-card { flex: 1 1 140px; padding: var(--s-3); border: 1.6px solid var(--c); border-radius: var(--radius); background: color-mix(in srgb, var(--c) var(--node-tint), var(--surface)); font-size: var(--fs-sm); transition: box-shadow var(--dur), opacity var(--dur); }
+    .ss-card .t { font-weight: 650; display: flex; justify-content: space-between; align-items: center; gap: var(--s-2); }
+    .ss-card .m { color: var(--text-3); font-size: var(--fs-xs); margin-top: 2px; min-height: 1.4em; }
+    .ss-card.down { border-style: dashed; background: var(--bad-soft); border-color: var(--bad); opacity: 0.85; }
+    .ss-card.flash { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 50%, transparent); }
+    .ss-card.hidden { display: none; }
+    .users { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: var(--s-2); }
+    .user { padding: 6px 10px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--surface); font-size: var(--fs-xs); transition: background var(--dur-slow), border-color var(--dur-slow); }
+    .user b { font-size: var(--fs-sm); display: block; }
+    .user.active { border-color: var(--accent); background: var(--accent-soft); transition: none; }
+    .user.out { border-color: var(--bad); background: var(--bad-soft); transition: none; }
+    .user.banned { opacity: 0.6; text-decoration: line-through; }
+    .user.leak { border-color: var(--warn); background: var(--warn-soft); transition: none; }
+    .lane-label { font-size: var(--fs-xs); font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); margin-bottom: var(--s-1); }
+  </style>
+</head>
+<body data-root="../" data-lesson="10">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>A service is <strong>stateless</strong> when any instance can handle any request, because nothing a later request needs is kept in that instance's memory or on its local disk. State still exists (sessions, carts, uploads), but it lives in a shared store or travels with the request. Statelessness is what makes horizontal scaling, autoscaling and painless deploys possible.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🏨</span>
+      <div><span class="title">Analogy: hotel reception</span>
+        <p>If only the receptionist who checked you in remembers your room (in-memory sessions), you must always find that person, and when their shift ends, you're a stranger. If the booking is in the hotel's system (shared store), any receptionist can help you. If you carry a signed key card (token), staff just check the card, but a lost card keeps working until it expires unless they keep a list of cancelled cards.</p>
+      </div>
+    </div>
+
+    <h3>Where state hides in a "normal" app</h3>
+    <ul>
+      <li><strong>Sessions</strong> in server memory (Express memory store, PHP files, Java HttpSession, Laravel's file driver).</li>
+      <li><strong>Uploaded files</strong> written to local disk.</li>
+      <li><strong>In-process caches</strong> that other instances don't see (fine for read-only data, bad for anything per-user).</li>
+      <li><strong>Scheduled jobs</strong> (cron inside the app) that run once per instance instead of once overall.</li>
+      <li><strong>WebSocket connections</strong>: inherently tied to one server (handled with a pub/sub backbone, lesson 26).</li>
+    </ul>
+
+    <h3>Three ways to handle sessions</h3>
+    <ol>
+      <li><strong>Sticky sessions</strong>: keep sessions in memory, but the load balancer pins each user to one server (cookie or IP hash). Quick fix, no code change. But: a server crash or deploy logs out its users, load can become uneven, and autoscaling down kills sessions.</li>
+      <li><strong>Shared session store</strong>: sessions in Redis (or a database); any server reads them by session ID. Servers become truly stateless. Revocation is instant (delete the key). Costs a network hop per request, and the store must be highly available or it becomes the new single point of failure.</li>
+      <li><strong>Signed tokens (JWT, PASETO)</strong>: the session data itself is in a token signed with a server secret; servers verify the signature, with no lookup at all. Scales trivially and works across services. But you <em>cannot easily revoke</em> a token before it expires. Use short-lived access tokens (5–15 min) plus refresh tokens checked against a store, or a denylist for emergencies.</li>
+    </ol>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">The common production setup</span>
+        <p>Web apps: an opaque session ID in an <code>HttpOnly; Secure; SameSite</code> cookie, session data in Redis. Mobile apps and service-to-service: short-lived JWT access tokens plus a refresh token you can revoke. For your Flutter app, that means storing the refresh token in secure storage and refreshing the access token on 401s.</p>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">Tokens are readable</span>
+        <p>A JWT is signed, not encrypted: anyone can base64-decode it and read the claims. Never put secrets in it, keep it small (it is sent on every request), and always verify the signature and the <code>exp</code>, <code>aud</code> and <code>iss</code> claims, with an allow-list of algorithms.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 290" role="img" aria-label="Three session strategies side by side: sticky sessions with state in each server, a shared Redis session store, and signed tokens verified without a lookup.">
+        <!-- Sticky -->
+        <text class="zone-label" x="10" y="18">1 · Sticky sessions</text>
+        <g class="node client" transform="translate(10,40)"><rect width="70" height="34" rx="8"/><text x="35" y="17">Ana</text></g>
+        <g class="node client" transform="translate(10,90)"><rect width="70" height="34" rx="8"/><text x="35" y="17">Ben</text></g>
+        <g class="node lb" transform="translate(100,64)"><rect width="50" height="40" rx="8"/><text x="25" y="20">LB</text></g>
+        <g class="node server" transform="translate(170,30)"><rect width="66" height="50" rx="8"/><text x="33" y="17">S1</text><text class="sub" x="33" y="34">Ana's session</text></g>
+        <g class="node server is-down" transform="translate(170,96)"><rect width="66" height="50" rx="8"/><text x="33" y="17">S2 ✗</text><text class="sub" x="33" y="34">Ben's session</text></g>
+        <path class="edge" d="M80 57 L98 76" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M80 107 L98 92" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M150 78 L168 58" marker-end="url(#sd-arrow)"/>
+        <path class="edge bad dashed" d="M150 90 L168 116" marker-end="url(#sd-arrow-bad)"/>
+        <text class="label muted" x="10" y="170">S2 dies → Ben is logged out</text>
+        <text class="label muted" x="10" y="186">uneven load, risky deploys</text>
+
+        <!-- Shared store -->
+        <text class="zone-label" x="260" y="18">2 · Shared session store</text>
+        <g class="node client" transform="translate(260,64)"><rect width="60" height="40" rx="8"/><text x="30" y="20">User</text></g>
+        <g class="node lb" transform="translate(338,64)"><rect width="46" height="40" rx="8"/><text x="23" y="20">LB</text></g>
+        <g class="node server" transform="translate(402,30)"><rect width="56" height="40" rx="8"/><text x="28" y="20">S1</text></g>
+        <g class="node server" transform="translate(402,98)"><rect width="56" height="40" rx="8"/><text x="28" y="20">S2</text></g>
+        <g class="node cache" transform="translate(372,170)"><rect width="116" height="44" rx="8"/><text x="58" y="15">Redis</text><text class="sub" x="58" y="31">sid → {user, cart}</text></g>
+        <path class="edge" d="M320 84 H336" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M384 78 L400 56" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M384 92 L400 112" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M440 70 C 480 100, 470 150, 452 168" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M420 138 V168" marker-end="url(#sd-arrow)"/>
+        <text class="label muted" x="260" y="240">any server, instant revoke</text>
+        <text class="label muted" x="260" y="256">+1 network hop · store must be HA</text>
+
+        <!-- Tokens -->
+        <text class="zone-label" x="520" y="18">3 · Signed tokens (JWT)</text>
+        <g class="node client" transform="translate(520,40)"><rect width="190" height="44" rx="8"/><text x="95" y="15">App holds token</text><text class="sub" x="95" y="31">header.payload.signature</text></g>
+        <g class="node server" transform="translate(520,120)"><rect width="88" height="44" rx="8"/><text x="44" y="15">S1</text><text class="sub" x="44" y="31">verify sig</text></g>
+        <g class="node server" transform="translate(622,120)"><rect width="88" height="44" rx="8"/><text x="44" y="15">S2</text><text class="sub" x="44" y="31">verify sig</text></g>
+        <path class="edge" d="M580 84 V118" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M660 84 V118" marker-end="url(#sd-arrow)"/>
+        <text class="label muted" x="520" y="196">no lookup, scales trivially</text>
+        <text class="label muted" x="520" y="212">revoking before expiry is hard</text>
+        <text class="label muted" x="520" y="228">→ short TTL + refresh token</text>
+      </svg>
+      <div class="legend" data-items="client lb server cache"></div>
+      <figcaption>Figure 1 — Where the session lives decides what survives a server failure and how revocation works.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Twelve logged-in users send requests through a load balancer to three servers. Pick a session strategy, then kill a server, kill Redis, or ban a user, and count who is affected. Red flashes are unexpected logouts; amber flashes are a banned user still getting in.</p>
+
+    <div class="sim" id="ss-sim">
+      <div class="sim-head">
+        <h3>Who gets logged out?</h3>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm btn-primary" id="ss-play">▶ Play</button>
+        <button type="button" class="btn btn-sm" id="ss-reset">Reset</button>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Session strategy</span>
+            <select id="ss-mode">
+              <option value="memory">In-memory, no affinity (broken)</option>
+              <option value="sticky">Sticky sessions (in-memory + affinity)</option>
+              <option value="redis">Shared session store (Redis)</option>
+              <option value="jwt">Signed tokens (JWT, 15 min)</option>
+            </select>
+          </label>
+          <label class="ctl">
+            <span class="ctl-label">Requests / s <output for="ss-rate"></output></span>
+            <input type="range" id="ss-rate" min="1" max="15" step="1" value="5">
+          </label>
+          <div class="ctl"><span class="ctl-label">Events</span>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm" id="ss-ban">Ban user U3</button>
+              <button type="button" class="btn btn-sm" id="ss-deploy">Rolling deploy</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="ss-layout">
+          <div>
+            <div class="lane-label">Servers</div>
+            <div class="ss-row" id="ss-servers"></div>
+          </div>
+          <div>
+            <div class="lane-label">Users (last request)</div>
+            <div class="users" id="ss-users"></div>
+          </div>
+        </div>
+
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Requests</span><span class="stat-value" id="ss-req">0</span></div>
+          <div class="stat"><span class="stat-label">Unexpected logouts</span><span class="stat-value" id="ss-out">0</span></div>
+          <div class="stat"><span class="stat-label">Failed requests</span><span class="stat-value" id="ss-fail">0</span></div>
+          <div class="stat"><span class="stat-label">Banned user got in</span><span class="stat-value" id="ss-leak">0</span></div>
+          <div class="stat"><span class="stat-label">Extra lookups / request</span><span class="stat-value" id="ss-hop">—</span></div>
+        </div>
+        <ul id="ss-log"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Two building blocks. A session store behind an interface, so moving from memory to Redis is a one-line change. And a minimal signed token (HMAC-SHA256) to show what a JWT does: two "servers" sharing only the secret can both verify it, and tampering breaks the signature. In production use a vetted library (Go: <code>golang-jwt/jwt</code>; Java: <code>jjwt</code> or Nimbus) rather than hand-rolling tokens.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="sessions.go" data-note="Run: go run sessions.go">
+        package main
+
+        import (
+            "crypto/hmac"
+            "crypto/rand"
+            "crypto/sha256"
+            "encoding/base64"
+            "encoding/hex"
+            "encoding/json"
+            "errors"
+            "fmt"
+            "strings"
+            "sync"
+            "time"
+        )
+
+        // ---- Option A: opaque session ID + store ----------------------------
+
+        type Session struct {
+            UserID  string
+            Expires time.Time
+        }
+
+        // SessionStore hides where sessions live. MemoryStore breaks with more
+        // than one server; a RedisStore with the same methods fixes that.
+        type SessionStore interface {
+            Create(userID string, ttl time.Duration) (string, error)
+            Get(id string) (Session, bool)
+            Delete(id string) // instant logout / revoke
+        }
+
+        type MemoryStore struct {
+            mu sync.RWMutex
+            m  map[string]Session
+        }
+
+        func NewMemoryStore() *MemoryStore { return &MemoryStore{m: map[string]Session{}} }
+
+        func (s *MemoryStore) Create(userID string, ttl time.Duration) (string, error) {
+            b := make([]byte, 32)
+            if _, err := rand.Read(b); err != nil { // unguessable session ID
+                return "", err
+            }
+            id := hex.EncodeToString(b)
+            s.mu.Lock()
+            s.m[id] = Session{userID, time.Now().Add(ttl)}
+            s.mu.Unlock()
+            return id, nil
+        }
+
+        func (s *MemoryStore) Get(id string) (Session, bool) {
+            s.mu.RLock()
+            defer s.mu.RUnlock()
+            sess, ok := s.m[id]
+            return sess, ok && time.Now().Before(sess.Expires)
+        }
+
+        func (s *MemoryStore) Delete(id string) {
+            s.mu.Lock()
+            delete(s.m, id)
+            s.mu.Unlock()
+        }
+
+        // ---- Option B: signed token (what a JWT does, minus the header) ------
+
+        type Claims struct {
+            Sub string `json:"sub"`
+            Exp int64  `json:"exp"`
+        }
+
+        var b64 = base64.RawURLEncoding
+
+        func Sign(c Claims, secret []byte) string {
+            payload, _ := json.Marshal(c)
+            body := b64.EncodeToString(payload)
+            mac := hmac.New(sha256.New, secret)
+            mac.Write([]byte(body))
+            return body + "." + b64.EncodeToString(mac.Sum(nil))
+        }
+
+        func Verify(token string, secret []byte) (Claims, error) {
+            body, sig, ok := strings.Cut(token, ".")
+            if !ok {
+                return Claims{}, errors.New("malformed")
+            }
+            mac := hmac.New(sha256.New, secret)
+            mac.Write([]byte(body))
+            want := b64.EncodeToString(mac.Sum(nil))
+            if !hmac.Equal([]byte(sig), []byte(want)) { // constant-time compare
+                return Claims{}, errors.New("bad signature")
+            }
+            raw, _ := b64.DecodeString(body)
+            var c Claims
+            if err := json.Unmarshal(raw, &c); err != nil {
+                return Claims{}, err
+            }
+            if time.Now().Unix() > c.Exp {
+                return Claims{}, errors.New("expired")
+            }
+            return c, nil
+        }
+
+        func main() {
+            store := NewMemoryStore()
+            sid, _ := store.Create("user-42", time.Hour)
+            s, ok := store.Get(sid)
+            fmt.Println("session lookup:", s.UserID, ok)
+            store.Delete(sid)
+            _, ok = store.Get(sid)
+            fmt.Println("after logout:", ok)
+
+            secret := []byte("shared-secret-from-a-secret-manager")
+            tok := Sign(Claims{Sub: "user-42", Exp: time.Now().Add(15 * time.Minute).Unix()}, secret)
+            fmt.Println("token:", tok[:40]+"...")
+
+            // "Server 2" only needs the secret — no shared session state.
+            c, err := Verify(tok, secret)
+            fmt.Println("server 2 verifies:", c.Sub, err)
+
+            tampered := strings.Replace(tok, tok[5:6], "X", 1)
+            _, err = Verify(tampered, secret)
+            fmt.Println("tampered token:", err)
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="Tokens.java" data-note="Run: java Tokens.java   (Java 21+)">
+        import javax.crypto.Mac;
+        import javax.crypto.spec.SecretKeySpec;
+        import java.nio.charset.StandardCharsets;
+        import java.security.MessageDigest;
+        import java.security.SecureRandom;
+        import java.time.Instant;
+        import java.util.Base64;
+        import java.util.HexFormat;
+        import java.util.Map;
+        import java.util.concurrent.ConcurrentHashMap;
+
+        public class Tokens {
+
+            // ---- Option A: opaque session ID + store ----------------------------
+            interface SessionStore {
+                String create(String userId, long ttlSeconds);
+                String userFor(String sessionId);   // null if missing/expired
+                void delete(String sessionId);      // instant revoke
+            }
+
+            record Session(String userId, Instant expires) {}
+
+            static class MemoryStore implements SessionStore {
+                private final Map<String, Session> map = new ConcurrentHashMap<>();
+                private final SecureRandom rnd = new SecureRandom();
+                public String create(String userId, long ttl) {
+                    byte[] b = new byte[32];
+                    rnd.nextBytes(b);                             // unguessable ID
+                    String id = HexFormat.of().formatHex(b);
+                    map.put(id, new Session(userId, Instant.now().plusSeconds(ttl)));
+                    return id;
+                }
+                public String userFor(String id) {
+                    Session s = map.get(id);
+                    return s != null && Instant.now().isBefore(s.expires()) ? s.userId() : null;
+                }
+                public void delete(String id) { map.remove(id); }
+            }
+
+            // ---- Option B: HMAC-signed token -------------------------------------
+            static final Base64.Encoder ENC = Base64.getUrlEncoder().withoutPadding();
+            static final Base64.Decoder DEC = Base64.getUrlDecoder();
+
+            static byte[] hmac(String data, byte[] secret) throws Exception {
+                Mac mac = Mac.getInstance("HmacSHA256");
+                mac.init(new SecretKeySpec(secret, "HmacSHA256"));
+                return mac.doFinal(data.getBytes(StandardCharsets.UTF_8));
+            }
+
+            static String sign(String sub, long exp, byte[] secret) throws Exception {
+                String body = ENC.encodeToString(("{\"sub\":\"" + sub + "\",\"exp\":" + exp + "}").getBytes(StandardCharsets.UTF_8));
+                return body + "." + ENC.encodeToString(hmac(body, secret));
+            }
+
+            static String verify(String token, byte[] secret) throws Exception {
+                String[] parts = token.split("\\.");
+                if (parts.length != 2) throw new IllegalArgumentException("malformed");
+                byte[] want = hmac(parts[0], secret);
+                if (!MessageDigest.isEqual(want, DEC.decode(parts[1])))   // constant-time
+                    throw new SecurityException("bad signature");
+                String json = new String(DEC.decode(parts[0]), StandardCharsets.UTF_8);
+                long exp = Long.parseLong(json.replaceAll(".*\"exp\":(\\d+).*", "$1"));
+                if (Instant.now().getEpochSecond() > exp) throw new SecurityException("expired");
+                return json;
+            }
+
+            public static void main(String[] args) throws Exception {
+                SessionStore store = new MemoryStore();
+                String sid = store.create("user-42", 3600);
+                System.out.println("session lookup: " + store.userFor(sid));
+                store.delete(sid);
+                System.out.println("after logout: " + store.userFor(sid));
+
+                byte[] secret = "shared-secret-from-a-secret-manager".getBytes(StandardCharsets.UTF_8);
+                String tok = sign("user-42", Instant.now().plusSeconds(900).getEpochSecond(), secret);
+                System.out.println("server 2 verifies: " + verify(tok, secret));
+                try {
+                    verify(tok.substring(0, 5) + "X" + tok.substring(6), secret);
+                } catch (Exception e) {
+                    System.out.println("tampered token: " + e.getMessage());
+                }
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="token.js" data-run>
+        // HMAC-signed token with the Web Crypto API (what a JWT's signature does).
+        if (!globalThis.crypto?.subtle) throw new Error('Web Crypto needs https or localhost');
+        const enc = new TextEncoder();
+        const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+        const key = await crypto.subtle.importKey('raw', enc.encode('shared-secret'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+
+        async function sign(claims) {
+          const body = b64url(enc.encode(JSON.stringify(claims)));
+          return body + '.' + b64url(await crypto.subtle.sign('HMAC', key, enc.encode(body)));
+        }
+
+        async function verify(token) {
+          const [body, sig] = token.split('.');
+          const expected = b64url(await crypto.subtle.sign('HMAC', key, enc.encode(body)));
+          if (sig !== expected) return 'REJECTED: bad signature';
+          const claims = JSON.parse(atob(body.replace(/-/g, '+').replace(/_/g, '/')));
+          if (Date.now() / 1000 > claims.exp) return 'REJECTED: expired';
+          return 'OK, user = ' + claims.sub;
+        }
+
+        const token = await sign({ sub: 'user-42', role: 'member', exp: Math.floor(Date.now() / 1000) + 900 });
+        console.log('token:', token);
+        console.log('payload is readable by anyone:', atob(token.split('.')[0].replace(/-/g, '+').replace(/_/g, '/')));
+        console.log('verify:', await verify(token));
+
+        // An attacker edits the payload to become admin, keeping the old signature.
+        const forged = b64url(enc.encode(JSON.stringify({ sub: 'user-42', role: 'admin', exp: 9999999999 }))) + '.' + token.split('.')[1];
+        console.log('forged:', await verify(forged));
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Strategy</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Sticky sessions</td><td>Legacy app you can't change yet; short-term fix</td><td>Autoscaling, frequent deploys, high availability needs</td><td>No code change</td><td>Server loss = logouts; uneven load; harder deploys and scale-in</td></tr>
+          <tr><td>Shared store (Redis)</td><td>Web apps with cookies; you need instant logout/revoke</td><td>Extreme scale where a lookup per request is too costly</td><td>Truly stateless servers; instant revoke; small cookie</td><td>Network hop per request; store must be replicated and monitored</td></tr>
+          <tr><td>Signed tokens (JWT)</td><td>Mobile apps, APIs, service-to-service, multiple domains</td><td>You need instant revocation without extra machinery</td><td>No lookup; any service can verify; scales trivially</td><td>Hard to revoke; larger requests; key rotation and validation to get right</td></tr>
+          <tr><td>Short access + refresh token</td><td>Most token-based systems</td><td>Very simple internal tools</td><td>Revoke within minutes by blocking the refresh token</td><td>More client logic (refresh flow), a store for refresh tokens</td></tr>
+          <tr><td>Object storage for uploads</td><td>Any app with file uploads and more than one server</td><td>—</td><td>Servers stay stateless; CDN-friendly; durable</td><td>Presigned URLs and lifecycle rules to manage</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What does "stateless service" mean, and why does it matter?</summary>
+      <div class="answer"><p>No request depends on data held in a specific instance's memory or disk; all state lives in shared stores or in the request itself. It matters because then any instance can serve any request, so you can add, remove, restart and redeploy instances freely: horizontal scaling, autoscaling and failover all depend on it.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Sessions in memory, two servers behind a load balancer: what goes wrong and how do you fix it?</summary>
+      <div class="answer"><p>Users appear logged out when a request hits the server that doesn't have their session. Quick fix: sticky sessions. Proper fix: move sessions to a shared store such as Redis, or use signed tokens. Then also check other local state: uploads, in-process caches of user data, and cron jobs.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> JWT or server-side sessions?</summary>
+      <div class="answer"><p>Server-side sessions (opaque ID in a cookie, data in Redis) are simpler to secure and revoke, and are the default for browser apps on one domain. JWTs shine when many services or third parties must verify identity without a shared store, and for mobile/API clients. With JWTs, keep access tokens short-lived, use refresh tokens you can revoke, and validate signature, expiry, audience and issuer.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> A user changes their password. How do you log out their other devices when using JWTs?</summary>
+      <div class="answer"><p>Revoke their refresh tokens (delete them from the store) so no new access tokens are issued; existing access tokens die within their short TTL. For immediate effect, add a per-user "tokens valid after" timestamp checked on each request (cached), or a denylist of token IDs (<code>jti</code>) until they expire.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> You moved sessions to Redis. What new risks did you introduce?</summary>
+      <div class="answer"><p>Redis is now on the critical path for every authenticated request: if it fails, nobody is logged in. Mitigate with replication and automatic failover (Sentinel, Cluster, or a managed service), persistence if sessions must survive restarts, timeouts and circuit breakers on Redis calls, monitoring of memory and evictions (an evicted session is a logout), and capacity planning for one lookup per request.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-10"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Stateless means any instance can serve any request. It is the foundation for scaling out, autoscaling and safe deploys.</li>
+      <li>Find hidden state: sessions, local uploads, per-user in-process caches, cron jobs.</li>
+      <li>Sticky sessions are a stopgap: server loss still logs users out.</li>
+      <li>A shared session store gives instant revocation at the cost of a lookup and a component that must stay highly available.</li>
+      <li>Signed tokens need no lookup but are hard to revoke: use short-lived access tokens plus revocable refresh tokens.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     "Who gets logged out?"
+     ------------------------------------------------------------------------
+     Users U1..U12 start logged in. Where their session lives depends on the
+     strategy:
+       memory  session lives on the server where they logged in; the LB uses
+               round robin, so the next request often lands elsewhere
+       sticky  same as memory, but the LB always sends a user to "their" server
+       redis   session lives in Redis; any server can look it up
+       jwt     session lives in a signed token the user carries; nothing to look up
+     Each request either succeeds, causes an unexpected logout (session not
+     found → user re-logs in where they landed), or fails (no server / Redis down).
+     ======================================================================== */
+  var USERS = 12, SERVERS = ['A', 'B', 'C'];
+  var st, rng;
+
+  function mode() { return document.getElementById('ss-mode').value; }
+
+  function reset() {
+    rng = SD.rng(8);
+    st = {
+      servers: SERVERS.map(function (n) { return { name: n, alive: true, sessions: {}, handled: 0 }; }),
+      redis: { alive: true, sessions: {} },
+      users: [], rr: 0, acc: 0,
+      req: 0, out: 0, fail: 0, leak: 0, banned: {}, deploy: null
+    };
+    // Everyone logs in at the start: round robin decides where.
+    for (var u = 1; u <= USERS; u++) {
+      var s = st.servers[(u - 1) % 3];
+      var user = { id: u, home: s.name, last: '' };
+      s.sessions[u] = true;
+      st.redis.sessions[u] = true;
+      st.users.push(user);
+    }
+    renderAll();
+  }
+
+  function alive() { return st.servers.filter(function (s) { return s.alive; }); }
+  function serverByName(n) { return st.servers.filter(function (s) { return s.name === n; })[0]; }
+
+  // The load balancer: round robin, except sticky mode which honours the
+  // user's affinity while their server is alive.
+  function route(user) {
+    var a = alive();
+    if (!a.length) return null;
+    if (mode() === 'sticky') {
+      var home = serverByName(user.home);
+      if (home.alive) return home;
+      // Affinity target is gone: LB picks a new one by hashing the user.
+      return a[SD.hash32('u' + user.id) % a.length];
+    }
+    return a[st.rr++ % a.length];
+  }
+
+  function request(user, t) {
+    st.req++;
+    var s = route(user);
+    var m = mode();
+    if (!s) { st.fail++; user.last = 'no server available'; flash(user, 'out'); return; }
+    s.handled++;
+    flashServer(s);
+    var banned = !!st.banned[user.id];
+
+    if (m === 'memory' || m === 'sticky') {
+      if (banned) { user.last = 'rejected (banned) on ' + s.name; flash(user, ''); return; }
+      if (s.sessions[user.id]) { user.last = 'OK on ' + s.name; flash(user, 'active'); return; }
+      // Session not on this server → user is bounced to the login page.
+      st.out++;
+      s.sessions[user.id] = true;
+      user.home = s.name;
+      user.last = 'logged out! re-login on ' + s.name;
+      flash(user, 'out');
+      log.add('U' + user.id + ' hit ' + s.name + ' which has no session for them → logged out', 'bad', t);
+      return;
+    }
+    if (m === 'redis') {
+      if (!st.redis.alive) { st.fail++; user.last = 'error: session store down'; flash(user, 'out'); return; }
+      if (banned) { user.last = 'rejected (session deleted)'; flash(user, ''); return; }
+      user.last = 'OK on ' + s.name + ' (Redis lookup)';
+      flash(user, 'active');
+      return;
+    }
+    // JWT: verify signature only. A banned user's token is still valid until it expires.
+    if (banned) {
+      st.leak++;
+      user.last = 'got in on ' + s.name + ' — token still valid';
+      flash(user, 'leak');
+      if (st.leak === 1 || st.leak % 5 === 0) log.add('Banned U' + user.id + ' still accepted: the token is valid until it expires (add a denylist or short TTL)', 'warn', t);
+      return;
+    }
+    user.last = 'OK on ' + s.name + ' (sig check)';
+    flash(user, 'active');
+  }
+
+  function step(dt, t) {
+    // Rolling deploy: restart servers one at a time, 3 s each.
+    if (st.deploy) {
+      var d = st.deploy;
+      if (t >= d.nextAt) {
+        if (d.current) { d.current.alive = true; log.add('Deploy: ' + d.current.name + ' back with the new version', 'ok', t); }
+        var next = d.queue.shift();
+        if (next) {
+          next.alive = false; next.sessions = {}; // in-memory sessions die with the process
+          d.current = next; d.nextAt = t + 3;
+          log.add('Deploy: restarting ' + next.name + (mode() === 'memory' || mode() === 'sticky' ? ' (its in-memory sessions are gone)' : ''), 'warn', t);
+        } else { st.deploy = null; log.add('Deploy finished', 'ok', t); }
+        renderServers();
+      }
+    }
+    st.acc += +document.getElementById('ss-rate').value * dt;
+    while (st.acc >= 1) { st.acc -= 1; request(rng.pick(st.users), t); }
+    renderStats();
+  }
+
+  /* ---- Rendering ----------------------------------------------------------- */
+  var serversEl = document.getElementById('ss-servers'), usersEl = document.getElementById('ss-users');
+
+  function renderServers() {
+    var m = mode();
+    serversEl.innerHTML = '';
+    st.servers.forEach(function (s, i) {
+      var count = Object.keys(s.sessions).length;
+      var meta = !s.alive ? 'DOWN' : (m === 'memory' || m === 'sticky') ? count + ' sessions in memory' : 'stateless';
+      var card = SD.h('div', { class: 'ss-card' + (s.alive ? '' : ' down'), style: { '--c': 'var(--c-server)' }, id: 'ss-srv-' + i }, [
+        SD.h('div', { class: 't' }, ['Server ' + s.name, SD.h('button', { type: 'button', class: 'btn btn-sm' + (s.alive ? ' btn-danger' : ''), text: s.alive ? 'Kill' : 'Revive', on: { click: function () { toggleServer(s); } } })]),
+        SD.h('div', { class: 'm', text: meta + ' · ' + s.handled + ' req' })
+      ]);
+      serversEl.appendChild(card);
+    });
+    // Redis card only matters in redis mode.
+    var r = st.redis;
+    serversEl.appendChild(SD.h('div', { class: 'ss-card' + (r.alive ? '' : ' down') + (m === 'redis' ? '' : ' hidden'), style: { '--c': 'var(--c-cache)' } }, [
+      SD.h('div', { class: 't' }, ['Redis', SD.h('button', { type: 'button', class: 'btn btn-sm' + (r.alive ? ' btn-danger' : ''), text: r.alive ? 'Kill' : 'Revive', on: { click: toggleRedis } })]),
+      SD.h('div', { class: 'm', text: r.alive ? Object.keys(r.sessions).length + ' sessions (replicated)' : 'DOWN — every authenticated request fails' })
+    ]));
+    // JWT card: a reminder that there is no store.
+    if (m === 'jwt') serversEl.appendChild(SD.h('div', { class: 'ss-card', style: { '--c': 'var(--c-external)' } }, [
+      SD.h('div', { class: 't', text: 'No session store' }),
+      SD.h('div', { class: 'm', text: 'servers share only the signing key' })
+    ]));
+  }
+
+  function renderUsers() {
+    usersEl.innerHTML = '';
+    st.users.forEach(function (u) {
+      var where = { memory: 'session on ' + u.home, sticky: 'pinned to ' + u.home, redis: 'session in Redis', jwt: 'carries a token' }[mode()];
+      usersEl.appendChild(SD.h('div', { class: 'user' + (st.banned[u.id] ? ' banned' : ''), id: 'ss-u-' + u.id }, [
+        SD.h('b', { text: 'U' + u.id }),
+        SD.h('span', { class: 'where', text: where }),
+        SD.h('div', { class: 'last muted', text: u.last || ' ' })
+      ]));
+    });
+  }
+
+  function flash(user, cls) {
+    var el = document.getElementById('ss-u-' + user.id);
+    if (!el) return;
+    var where = { memory: 'session on ' + user.home, sticky: 'pinned to ' + user.home, redis: 'session in Redis', jwt: 'carries a token' }[mode()];
+    el.querySelector('.where').textContent = where;
+    el.querySelector('.last').textContent = user.last;
+    el.className = 'user' + (st.banned[user.id] ? ' banned' : '') + (cls ? ' ' + cls : '');
+    clearTimeout(el._t);
+    el._t = setTimeout(function () { el.className = 'user' + (st.banned[user.id] ? ' banned' : ''); }, 350);
+  }
+  function flashServer(s) {
+    var el = document.getElementById('ss-srv-' + st.servers.indexOf(s));
+    if (!el) return;
+    el.classList.add('flash');
+    clearTimeout(el._t);
+    el._t = setTimeout(function () { el.classList.remove('flash'); }, 200);
+    var m = mode();
+    var count = Object.keys(s.sessions).length;
+    el.querySelector('.m').textContent = ((m === 'memory' || m === 'sticky') ? count + ' sessions in memory' : 'stateless') + ' · ' + s.handled + ' req';
+  }
+
+  function renderStats() {
+    SD.setStat('ss-req', SD.fmt.int(st.req));
+    SD.setStat('ss-out', SD.fmt.int(st.out), st.out ? 'bad' : 'ok');
+    SD.setStat('ss-fail', SD.fmt.int(st.fail), st.fail ? 'bad' : 'ok');
+    SD.setStat('ss-leak', SD.fmt.int(st.leak), st.leak ? 'warn' : 'ok');
+    SD.setStat('ss-hop', { memory: '0', sticky: '0', redis: '1 (Redis)', jwt: '0 (CPU: verify sig)' }[mode()]);
+  }
+  function renderAll() { renderServers(); renderUsers(); renderStats(); }
+
+  /* ---- Events -------------------------------------------------------------- */
+  function toggleServer(s) {
+    s.alive = !s.alive;
+    if (!s.alive) {
+      var lost = Object.keys(s.sessions).length;
+      s.sessions = {}; // process memory is gone
+      var m = mode();
+      log.add('Server ' + s.name + ' killed' + ((m === 'memory' || m === 'sticky') && lost ? ' — ' + lost + ' in-memory sessions lost' : ' — no session data lost'), (m === 'memory' || m === 'sticky') && lost ? 'bad' : 'ok', loop.time);
+    } else {
+      log.add('Server ' + s.name + ' revived (empty memory)', 'ok', loop.time);
+    }
+    renderServers();
+  }
+  function toggleRedis() {
+    st.redis.alive = !st.redis.alive;
+    log.add(st.redis.alive ? 'Redis back (replica promoted, sessions intact)' : 'Redis down — the shared store is now a single point of failure', st.redis.alive ? 'ok' : 'bad', loop.time);
+    renderServers();
+  }
+
+  var log = new SD.Log(document.getElementById('ss-log'), { max: 40 });
+  var playBtn = document.getElementById('ss-play');
+  var loop = new SD.Loop(step, { el: document.getElementById('ss-sim'), onState: function (r) { playBtn.textContent = r ? '❚❚ Pause' : '▶ Play'; } });
+  playBtn.addEventListener('click', function () { loop.toggle(); });
+  document.getElementById('ss-reset').addEventListener('click', function () { loop.stop(); loop.reset(); reset(); log.clear(); });
+  document.getElementById('ss-mode').addEventListener('input', function () {
+    loop.stop(); loop.reset(); reset(); log.clear();
+    log.add('Strategy: ' + document.getElementById('ss-mode').selectedOptions[0].text + '. Press Play.', '', 0);
+  });
+  document.getElementById('ss-ban').addEventListener('click', function () {
+    st.banned[3] = true;
+    delete st.redis.sessions[3];
+    st.servers.forEach(function (s) { delete s.sessions[3]; });
+    var m = mode();
+    log.add('Admin bans U3' + (m === 'jwt' ? ' — but their token stays valid for up to 15 min' : ' — session deleted, takes effect immediately'), m === 'jwt' ? 'warn' : 'ok', loop.time);
+    renderAll();
+  });
+  document.getElementById('ss-deploy').addEventListener('click', function () {
+    if (st.deploy) return;
+    st.deploy = { queue: st.servers.filter(function (s) { return s.alive; }).slice(), current: null, nextAt: loop.time };
+    if (!loop.running) loop.start();
+  });
+
+  reset();
+  log.add('Strategy: In-memory, no affinity. Press Play and watch the logouts.', '', 0);
+
+  /* ========================================================================
+     Quiz
+     ======================================================================== */
+  SD.quiz('#quiz-10', {
+    questions: [
+      {
+        q: 'With sticky sessions (sessions in memory, LB affinity), what happens when a server crashes?',
+        options: ['Nothing; sessions are replicated', 'Users pinned to that server lose their sessions and must log in again', 'All users everywhere are logged out', 'The LB restores the sessions from the cookie'],
+        answer: 1,
+        explain: 'Affinity only decides where requests go. The session data still lived in that one process\'s memory.'
+      },
+      {
+        q: 'Which approach lets you revoke a user\'s access instantly with the least extra machinery?',
+        options: ['Long-lived JWTs', 'Server-side sessions in a shared store (delete the key)', 'Sticky sessions', 'Putting the user\'s role in a cookie'],
+        answer: 1,
+        explain: 'Deleting the session record takes effect on the next request. JWTs remain valid until they expire unless you add a denylist.'
+      },
+      {
+        q: 'What is true about a JWT?',
+        options: ['Its payload is encrypted', 'Its payload is base64-encoded and readable by anyone; the signature only prevents tampering', 'It cannot expire', 'Servers must look it up in a database'],
+        answer: 1,
+        explain: 'JWTs are signed, not encrypted (unless you use JWE). Never put secrets in the claims.'
+      },
+      {
+        q: 'You moved sessions to Redis. What is the new risk?',
+        options: ['Servers become stateful', 'Redis is on the critical path: if it fails, authenticated requests fail', 'Users can forge sessions', 'Load balancing stops working'],
+        answer: 1,
+        explain: 'The shared store must be highly available (replication, failover) and monitored, or it becomes the new single point of failure.'
+      },
+      {
+        q: 'Besides sessions, which of these makes an app server stateful?',
+        options: ['Reading config from environment variables', 'Saving user uploads to the local disk', 'Calling a database', 'Logging to stdout'],
+        answer: 1,
+        explain: 'A file saved on server A is missing when the next request hits server B. Use object storage instead.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

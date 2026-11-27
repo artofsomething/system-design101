@@ -45,8 +45,8 @@ made from the local files does not carry over to the deployed URL.
 |---|---|---|
 | 1 | Outline, file structure, shared CSS/JS, home page, component showcase | ✅ done |
 | 2 | Part 1 – Foundations (lessons 01–04) + Java examples | ✅ done |
-| 3 | Part 2 – Small scale (05–10) | next |
-| 4 | Part 3 – Large scale (11–19) | |
+| 3 | Part 2 – Small scale (05–10) | ✅ done |
+| 4 | Part 3 – Large scale (11–19) | next |
 | 5 | Part 4 – Dynamic systems (20–24) | |
 | 6 | Part 5 – Case studies (25–29) | |
 
@@ -65,7 +65,9 @@ assets/
 lessons/
   00-showcase.html             Every component in use; also the lesson template
   01-what-is-system-design.html  02-core-metrics.html  03-estimation.html  04-networking.html
-  05-… 29-payments.html          (added part by part)
+  05-single-server.html  06-scaling.html  07-databases.html  08-caching.html
+  09-load-balancers.html  10-stateless.html
+  11-… 29-payments.html          (added part by part)
 ```
 
 One file per lesson, not per Part: every lesson has its own simulation and a single
