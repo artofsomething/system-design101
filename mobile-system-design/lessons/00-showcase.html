@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Component showcase — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .msg-list { list-style: none; padding: 0; margin: var(--s-4) 0 0; display: grid; gap: 4px; max-height: 180px; overflow-y: auto; }
+    .msg-list li { display: flex; justify-content: space-between; gap: var(--s-3); padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius); font-size: var(--fs-sm); background: var(--surface); }
+    .msg-list li .s { font-size: var(--fs-xs); color: var(--text-3); white-space: nowrap; }
+    .msg-list li.pending .s { color: var(--warn); }
+    .msg-list li.sent .s { color: var(--ok); }
+  </style>
+</head>
+<!--
+  LESSON TEMPLATE (mobile course)
+  A real lesson sets data-lesson="NN" (an id from course-data.js); core.js then
+  builds the header, section pills, "mark complete" button and pager.
+  Code goes in <div class="code-group"> with Kotlin, Swift, Dart (Flutter), TS (React Native) and (optionally) JS.
+  On-device components sit inside <rect class="device"> in diagrams.
+-->
+<body data-root="../" data-page="showcase">
+
+<article class="lesson">
+  <header class="lesson-head">
+    <p class="eyebrow">Phase 1 · Shared components</p>
+    <h1>Component showcase</h1>
+    <p class="lede">Every lesson is built from these parts: concept with an analogy, an SVG diagram, a simulation, Kotlin, Swift, Flutter and React Native code, trade-offs, interview questions, a quiz and key takeaways. The example topic is the <strong>outbox pattern</strong>, a preview of lesson 07.</p>
+    <nav class="section-pills" aria-label="Sections">
+      <a href="#concept">Concept</a><a href="#diagram">Diagram</a><a href="#simulation">Simulation</a><a href="#code">Code</a>
+      <a href="#tradeoffs">Trade-offs</a><a href="#interview">Interview</a><a href="#quiz">Quiz</a><a href="#takeaways">Takeaways</a>
+    </nav>
+  </header>
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>On mobile the network is unreliable by default: elevators, tunnels, bad Wi-Fi, airplane mode. If "send" waits for the server, the user stares at a spinner or loses their message. The <strong>outbox pattern</strong> fixes this: the app writes the action to a local table first, shows it immediately, and a background worker delivers it when the network allows, retrying with backoff.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">📮</span>
+      <div><span class="title">Analogy</span>
+        <p>You drop letters in the outbox tray on your desk and get on with your day. The mail carrier collects them when they come by. If the post office is closed, the letters wait in the tray: nothing is lost, and you never had to stand in line.</p>
+      </div>
+    </div>
+
+    <div class="callout tip"><span class="ico" aria-hidden="true">✅</span><div><span class="title">Tip</span><p>Give every outbox item a client-generated ID so the server can ignore duplicates when a retry repeats a request that actually succeeded.</p></div></div>
+    <div class="callout warn"><span class="ico" aria-hidden="true">⚠️</span><div><span class="title">Watch out</span><p>Retrying immediately in a tight loop drains the battery and hammers your backend when it comes back. Use exponential backoff with jitter.</p></div></div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 260" role="img" aria-label="Inside the phone, the screen sends an action to the view model, which asks the repository to save the message to the local database and the outbox. A sync worker drains the outbox to the backend API, and the server confirms.">
+        <rect class="device" x="8" y="8" width="430" height="244"/>
+        <text class="device-label" x="26" y="30">On the device</text>
+        <g class="node ui" transform="translate(26,46)"><rect width="110" height="44" rx="9"/><text x="55" y="22">Chat screen</text></g>
+        <g class="node state" transform="translate(166,46)"><rect width="110" height="44" rx="9"/><text x="55" y="22">ViewModel</text></g>
+        <g class="node repo" transform="translate(306,46)"><rect width="116" height="44" rx="9"/><text x="58" y="22">Repository</text></g>
+        <g class="node localdb" transform="translate(306,126)"><rect width="116" height="44" rx="9"/><text x="58" y="15">Local DB</text><text class="sub" x="58" y="31">source of truth</text></g>
+        <g class="node queue" transform="translate(166,126)"><rect width="110" height="44" rx="9"/><text x="58" y="15">Outbox</text><text class="sub" x="55" y="31">pending writes</text></g>
+        <g class="node queue" transform="translate(166,196)"><rect width="110" height="40" rx="9"/><text x="55" y="20">Sync worker</text></g>
+        <path class="edge" d="M136 68 H164" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="150" y="60">send</text>
+        <path class="edge" d="M276 68 H304" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M364 90 V124" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M330 90 L276 128" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M364 126 C 364 100, 120 110, 82 92" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="210" y="112">observe (Flow / AsyncStream)</text>
+        <path class="edge" d="M221 170 V194" marker-end="url(#sd-arrow)"/>
+
+        <g class="node api" transform="translate(560,100)"><rect width="140" height="52" rx="9"/><text x="70" y="18">Backend API</text><text class="sub" x="70" y="36">dedupes by client ID</text></g>
+        <g class="node push" transform="translate(560,190)"><rect width="140" height="44" rx="9"/><text x="70" y="22">FCM / APNs</text></g>
+        <path class="edge accent" d="M276 214 C 400 214, 470 150, 558 130" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="470" y="160">when online, with backoff</text>
+        <path class="edge dashed" d="M560 212 C 480 250, 300 250, 276 226" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="470" y="246">push: "new data, sync now"</text>
+      </svg>
+      <div class="legend" data-items="ui state repo localdb queue api push"></div>
+      <figcaption>Figure 1 — The UI only ever reads from the local database; the network happens in the background.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Send messages while switching the network between online, offline and flaky. Messages appear instantly (they are saved locally first) and the sync worker delivers them in order, backing off exponentially (with jitter) after failures.</p>
+
+    <div class="sim" id="ob-sim">
+      <div class="sim-head">
+        <h3>Outbox sync</h3>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm btn-primary" id="ob-play">▶ Play</button>
+        <button type="button" class="btn btn-sm" id="ob-reset">Reset</button>
+      </div>
+      <div class="sim-body">
+        <div class="sim-grid">
+          <div class="controls">
+            <div class="ctl"><span class="ctl-label">Network</span>
+              <div class="seg" id="ob-net" role="group" aria-label="Network state">
+                <button type="button" data-v="online" aria-pressed="true">Online</button>
+                <button type="button" data-v="flaky" aria-pressed="false">Flaky</button>
+                <button type="button" data-v="offline" aria-pressed="false">Offline</button>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm" id="ob-send">Send message</button>
+              <button type="button" class="btn btn-sm" id="ob-burst">Send 5</button>
+            </div>
+            <label class="check"><input type="checkbox" id="ob-jitter" checked> Jitter on backoff</label>
+            <label class="ctl"><span class="ctl-label">Sim speed <output for="ob-speed"></output></span>
+              <input type="range" id="ob-speed" min="0.5" max="4" step="0.5" value="1" data-format="x"></label>
+          </div>
+          <div class="sim-stage" style="min-height: 0">
+            <svg id="ob-svg" class="diagram" viewBox="0 0 600 250" role="img" aria-label="Phone with an outbox sending messages to a server"></svg>
+          </div>
+        </div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Shown to user</span><span class="stat-value" id="ob-shown">0</span></div>
+          <div class="stat"><span class="stat-label">Waiting in outbox</span><span class="stat-value" id="ob-queued">0</span></div>
+          <div class="stat"><span class="stat-label">Delivered</span><span class="stat-value ok" id="ob-sent">0</span></div>
+          <div class="stat"><span class="stat-label">Failed attempts</span><span class="stat-value" id="ob-fails">0</span></div>
+          <div class="stat"><span class="stat-label">Next retry in</span><span class="stat-value" id="ob-next">—</span></div>
+        </div>
+        <ul class="msg-list" id="ob-msgs" aria-live="polite"></ul>
+        <ul id="ob-log"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The same outbox in Kotlin (Android), Swift (iOS), Dart (Flutter) and TypeScript (React Native), plus a runnable JavaScript backoff schedule. Your language choice is remembered across lessons.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="Outbox.kt" data-note="Needs kotlinx-coroutines-core. In an app, back OutboxDao with Room and run drain() from a WorkManager CoroutineWorker.">
+        import kotlinx.coroutines.*
+        import kotlin.random.Random
+
+        data class OutboxItem(val clientId: String, val text: String, val attempts: Int = 0)
+
+        interface OutboxDao {                       // Room @Dao in a real app
+            suspend fun insert(item: OutboxItem)
+            suspend fun oldest(): OutboxItem?
+            suspend fun delete(clientId: String)
+            suspend fun update(item: OutboxItem)
+        }
+
+        interface ChatApi {                         // Retrofit / Ktor in a real app
+            suspend fun send(clientId: String, text: String) // server dedupes by clientId
+        }
+
+        class MessageRepository(private val dao: OutboxDao, private val api: ChatApi) {
+
+            // 1) Write locally first: the UI shows it immediately.
+            suspend fun send(text: String) {
+                dao.insert(OutboxItem(clientId = java.util.UUID.randomUUID().toString(), text = text))
+            }
+
+            // 2) Drain in order; stop and back off on failure.
+            suspend fun drain() {
+                while (true) {
+                    val item = dao.oldest() ?: return
+                    try {
+                        api.send(item.clientId, item.text)
+                        dao.delete(item.clientId)
+                    } catch (e: Exception) {
+                        val next = item.copy(attempts = item.attempts + 1)
+                        dao.update(next)
+                        delay(backoffMillis(next.attempts))
+                    }
+                }
+            }
+        }
+
+        // Exponential backoff with "full jitter": random between 0 and the cap.
+        fun backoffMillis(attempt: Int, baseMs: Long = 1_000, maxMs: Long = 60_000): Long {
+            val cap = minOf(maxMs, baseMs * (1L shl minOf(attempt, 16)))
+            return Random.nextLong(cap + 1)
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="Outbox.swift" data-note="Swift 5.9+. In an app, persist items with SwiftData/GRDB and drain from a BGProcessingTask or when connectivity returns (NWPathMonitor).">
+        import Foundation
+
+        struct OutboxItem: Codable, Sendable {
+            let clientID: UUID
+            let text: String
+            var attempts = 0
+        }
+
+        protocol ChatAPI: Sendable {
+            func send(clientID: UUID, text: String) async throws   // server dedupes by clientID
+        }
+
+        // An actor serialises access, so two drains can't send the same item twice.
+        actor Outbox {
+            private var items: [OutboxItem] = []    // SwiftData / GRDB table in a real app
+            private let api: ChatAPI
+            private var draining = false
+
+            init(api: ChatAPI) { self.api = api }
+
+            // 1) Write locally first: the UI shows it immediately.
+            func enqueue(_ text: String) {
+                items.append(OutboxItem(clientID: UUID(), text: text))
+            }
+
+            // 2) Drain in order; back off with jitter after a failure.
+            func drain() async {
+                guard !draining else { return }
+                draining = true
+                defer { draining = false }
+                while var item = items.first {
+                    do {
+                        try await api.send(clientID: item.clientID, text: item.text)
+                        items.removeFirst()
+                    } catch {
+                        item.attempts += 1
+                        items[0] = item
+                        try? await Task.sleep(for: .milliseconds(backoffMillis(attempt: item.attempts)))
+                    }
+                }
+            }
+        }
+
+        // Exponential backoff with "full jitter".
+        func backoffMillis(attempt: Int, baseMs: Int = 1_000, maxMs: Int = 60_000) -> Int {
+            let cap = min(maxMs, baseMs << min(attempt, 16))
+            return Int.random(in: 0...cap)
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="outbox.dart" data-note="Dart 3 / Flutter. In an app, persist items with drift or sqflite and drain from workmanager or when connectivity_plus reports a connection.">
+        import 'dart:async';
+        import 'dart:math';
+
+        class OutboxItem {
+          OutboxItem({required this.clientId, required this.text, this.attempts = 0});
+          final String clientId;
+          final String text;
+          int attempts;
+        }
+
+        abstract interface class ChatApi {
+          Future<void> send(String clientId, String text); // server dedupes by clientId
+        }
+
+        class Outbox {
+          Outbox(this._api);
+          final ChatApi _api;
+          final List<OutboxItem> _items = []; // drift / sqflite table in a real app
+          final _random = Random();
+          bool _draining = false;
+
+          // 1) Write locally first: the UI shows it immediately.
+          void enqueue(String text) {
+            final id = '${DateTime.now().microsecondsSinceEpoch}-${_random.nextInt(1 << 32)}';
+            _items.add(OutboxItem(clientId: id, text: text));
+          }
+
+          // 2) Drain in order; back off with jitter after a failure.
+          Future<void> drain() async {
+            if (_draining) return; // only one drain at a time keeps order
+            _draining = true;
+            try {
+              while (_items.isNotEmpty) {
+                final item = _items.first;
+                try {
+                  await _api.send(item.clientId, item.text);
+                  _items.removeAt(0);
+                } catch (_) {
+                  item.attempts++;
+                  await Future.delayed(Duration(milliseconds: backoffMillis(item.attempts)));
+                }
+              }
+            } finally {
+              _draining = false;
+            }
+          }
+
+          // Exponential backoff with "full jitter".
+          int backoffMillis(int attempt, {int baseMs = 1000, int maxMs = 60000}) {
+            final cap = min(maxMs, baseMs << min(attempt, 16));
+            return _random.nextInt(cap + 1);
+          }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="outbox.ts" data-note="React Native + TypeScript. In an app, persist items with op-sqlite / WatermelonDB / MMKV and drain on NetInfo reconnect or from a background fetch task.">
+        type OutboxItem = { clientId: string; text: string; attempts: number };
+
+        interface ChatApi {
+          send(clientId: string, text: string): Promise<void>; // server dedupes by clientId
+        }
+
+        const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+        // Exponential backoff with "full jitter".
+        export function backoffMs(attempt: number, baseMs = 1000, maxMs = 60000): number {
+          const cap = Math.min(maxMs, baseMs * 2 ** Math.min(attempt, 16));
+          return Math.floor(Math.random() * (cap + 1));
+        }
+
+        export class Outbox {
+          private items: OutboxItem[] = []; // SQLite table in a real app
+          private draining = false;
+
+          constructor(private readonly api: ChatApi) {}
+
+          // 1) Write locally first: the UI shows it immediately.
+          enqueue(text: string): void {
+            const clientId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+            this.items.push({ clientId, text, attempts: 0 });
+          }
+
+          // 2) Drain in order; back off with jitter after a failure.
+          async drain(): Promise<void> {
+            if (this.draining) return; // one drain at a time keeps order
+            this.draining = true;
+            try {
+              while (this.items.length > 0) {
+                const item = this.items[0];
+                try {
+                  await this.api.send(item.clientId, item.text);
+                  this.items.shift();
+                } catch {
+                  item.attempts += 1;
+                  await sleep(backoffMs(item.attempts));
+                }
+              }
+            } finally {
+              this.draining = false;
+            }
+          }
+        }
+
+        // Usage: NetInfo.addEventListener((s) => { if (s.isConnected) outbox.drain(); });
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="backoff.js" data-run>
+        // Why jitter? 1,000 phones reconnect at the same moment after an outage.
+        const base = 1000, max = 60000;
+        const noJitter = (n) => Math.min(max, base * 2 ** n);
+        const fullJitter = (n) => Math.random() * noJitter(n);
+
+        for (const [name, fn] of [['no jitter', noJitter], ['full jitter', fullJitter]]) {
+          // When do 1,000 clients send their 3rd retry? Count per 1-second bucket.
+          const buckets = new Map();
+          for (let i = 0; i < 1000; i++) {
+            const t = Math.floor((fn(0) + fn(1) + fn(2)) / 1000);
+            buckets.set(t, (buckets.get(t) || 0) + 1);
+          }
+          const peak = Math.max(...buckets.values());
+          console.log(`${name.padEnd(12)} busiest second gets ${peak} retries (spread over ${buckets.size} seconds)`);
+        }
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Approach</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Outbox (local first)</td><td>User-created content: messages, likes, notes, orders in progress</td><td>Actions that must be confirmed live (payments, one-time codes)</td><td>Instant UI, works offline, nothing lost</td><td>Needs dedupe on the server and a "pending" state in the UI</td></tr>
+          <tr><td>Direct request + spinner</td><td>Rare, critical actions needing server confirmation</td><td>Frequent actions on unreliable networks</td><td>Simple, always consistent with the server</td><td>Fails offline; slow on bad networks</td></tr>
+          <tr><td>Optimistic UI without persistence</td><td>Low-value actions (a like) where losing one is fine</td><td>Anything the user would be upset to lose</td><td>Feels instant, little code</td><td>Lost if the app is killed before sending</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How do you make "send message" work offline?</summary>
+      <div class="answer"><p>Save the message to the local database with a client-generated ID and a "pending" status, show it immediately, and enqueue it in an outbox. A background worker (WorkManager on Android, BGTaskScheduler or a connectivity listener on iOS) sends pending items in order when the network is available, retrying with backoff. The server dedupes by client ID, and the item is marked "sent" when acknowledged.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Senior</span> A retry delivers a message twice. Whose fault is it, and how do you fix it?</summary>
+      <div class="answer"><p>Retries over an unreliable network always risk duplicates: the request may have succeeded while the response was lost. Make the operation idempotent: the client attaches a stable ID (or idempotency key) and the server stores processed IDs and returns the original result for a repeat. The client is right to retry; the server must tolerate it.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-showcase"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>On mobile, assume the network fails. Write locally first and sync in the background.</li>
+      <li>Client-generated IDs make retries safe because the server can ignore duplicates.</li>
+      <li>Retry with exponential backoff plus jitter to protect both the battery and the backend.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+/* ==========================================================================
+   Showcase simulation: outbox sync with exponential backoff
+   --------------------------------------------------------------------------
+   State
+     msgs[]       every message the user sent: { id, text, status }
+     outbox[]     ids still waiting to be delivered, oldest first
+     inFlight     the id currently on the wire (one at a time keeps order)
+     nextTryAt    sim time of the next attempt after a failure
+   Network
+     online   every attempt succeeds after ~0.6 s
+     flaky    60% of attempts time out after 2 s
+     offline  the worker doesn't even try (connectivity listener says "no network")
+   ========================================================================== */
+SD.ready(function () {
+  var svg = document.getElementById('ob-svg');
+  var BASE = 1, MAX = 16; // seconds
+  var st, rng, nodes = {};
+
+  function net() { return SD.$('#ob-net button[aria-pressed="true"]').getAttribute('data-v'); }
+
+  function reset() {
+    rng = SD.rng(4);
+    st = { msgs: [], outbox: [], inFlight: null, attempts: 0, nextTryAt: 0, sent: 0, fails: 0, n: 0 };
+  }
+
+  function buildScene() {
+    svg.innerHTML = '';
+    svg.appendChild(SD.s('rect', { class: 'device', x: 6, y: 6, width: 330, height: 238 }));
+    svg.appendChild(SD.s('text', { class: 'device-label', x: 22, y: 26, text: 'Phone' }));
+    nodes.ui = SD.svgNode({ type: 'ui', x: 22, y: 40, w: 130, h: 44, label: 'Chat screen', sub: '0 messages' });
+    nodes.repo = SD.svgNode({ type: 'repo', x: 190, y: 40, w: 130, h: 44, label: 'Repository' });
+    nodes.db = SD.svgNode({ type: 'localdb', x: 190, y: 110, w: 130, h: 44, label: 'Local DB', sub: 'source of truth' });
+    nodes.outbox = SD.svgNode({ type: 'queue', x: 22, y: 110, w: 130, h: 44, label: 'Outbox', sub: 'empty' });
+    nodes.worker = SD.svgNode({ type: 'queue', x: 22, y: 180, w: 130, h: 44, label: 'Sync worker', sub: 'idle' });
+    nodes.api = SD.svgNode({ type: 'api', x: 450, y: 110, w: 140, h: 52, label: 'Backend API', sub: '0 received' });
+    var edges = SD.s('g');
+    edges.appendChild(SD.s('path', { class: 'edge', d: 'M152 62 H188', 'marker-end': 'url(#sd-arrow)' }));
+    edges.appendChild(SD.s('path', { class: 'edge', d: 'M255 84 V108', 'marker-end': 'url(#sd-arrow)' }));
+    edges.appendChild(SD.s('path', { class: 'edge', d: 'M200 84 L152 116', 'marker-end': 'url(#sd-arrow)' }));
+    edges.appendChild(SD.s('path', { class: 'edge', d: 'M87 154 V178', 'marker-end': 'url(#sd-arrow)' }));
+    nodes.link = SD.s('path', { class: 'edge', d: 'M152 202 C 300 210, 380 150, 448 136', 'marker-end': 'url(#sd-arrow)' });
+    edges.appendChild(nodes.link);
+    nodes.netLabel = SD.s('text', { class: 'edge-label', x: 395, y: 196, text: 'online' });
+    edges.appendChild(nodes.netLabel);
+    svg.appendChild(edges);
+    [nodes.ui, nodes.repo, nodes.db, nodes.outbox, nodes.worker, nodes.api].forEach(function (n) { svg.appendChild(n); });
+    nodes.packets = SD.s('g'); svg.appendChild(nodes.packets);
+  }
+
+  function send(t) {
+    st.n++;
+    var m = { id: st.n, text: 'Message ' + st.n, status: 'pending' };
+    st.msgs.push(m);
+    st.outbox.push(m.id);
+    // Local write path: UI → repository → DB/outbox. Instant, no network.
+    SD.packet(svg, [nodes.ui.right, nodes.repo.left], { className: 'packet repo', r: 4, duration: 250, layer: nodes.packets });
+    render();
+  }
+
+  function backoff(attempt) {
+    var cap = Math.min(MAX, BASE * Math.pow(2, attempt - 1));
+    return document.getElementById('ob-jitter').checked ? rng.range(cap * 0.2, cap) : cap;
+  }
+
+  function step(dt, t) {
+    var n = net();
+    // The worker starts one delivery at a time when allowed.
+    if (!st.inFlight && st.outbox.length && n !== 'offline' && t >= st.nextTryAt) {
+      var id = st.outbox[0];
+      var willFail = n === 'flaky' && rng.chance(0.6);
+      var dur = willFail ? 2 : 0.6;
+      st.inFlight = { id: id, done: t + dur, fail: willFail };
+      SD.packet(svg, [nodes.worker.right, { x: 300, y: 205 }, nodes.api.left], {
+        className: 'packet ' + (willFail ? 'bad' : 'ok'), r: 5, duration: dur * 1000 / loop.speed * (willFail ? 0.5 : 1), layer: nodes.packets
+      });
+    }
+    if (st.inFlight && t >= st.inFlight.done) {
+      var f = st.inFlight;
+      st.inFlight = null;
+      if (f.fail) {
+        st.fails++; st.attempts++;
+        var wait = backoff(st.attempts);
+        st.nextTryAt = t + wait;
+        log.add('Message ' + f.id + ' timed out → retry in ' + wait.toFixed(1) + ' s (attempt ' + st.attempts + ')', 'warn', t);
+      } else {
+        st.outbox.shift();
+        st.attempts = 0;
+        st.sent++;
+        st.msgs.filter(function (m) { return m.id === f.id; })[0].status = 'sent';
+        if (st.fails && st.outbox.length === 0) log.add('Outbox drained', 'ok', t);
+      }
+    }
+    render(t);
+  }
+
+  function render(t) {
+    t = t || loop.time;
+    var n = net();
+    nodes.ui.querySelector('.sub').textContent = st.msgs.length + ' messages';
+    nodes.outbox.querySelector('.sub').textContent = st.outbox.length ? st.outbox.length + ' pending' : 'empty';
+    var wait = st.nextTryAt - t;
+    nodes.worker.querySelector('.sub').textContent = n === 'offline' && st.outbox.length ? 'waiting for network'
+      : st.inFlight ? 'sending #' + st.inFlight.id : wait > 0 && st.outbox.length ? 'backing off ' + wait.toFixed(1) + ' s' : 'idle';
+    nodes.api.querySelector('.sub').textContent = st.sent + ' received';
+    nodes.link.setAttribute('class', 'edge' + (n === 'offline' ? ' bad dashed' : n === 'flaky' ? ' dashed' : ''));
+    nodes.link.setAttribute('marker-end', n === 'offline' ? 'url(#sd-arrow-bad)' : 'url(#sd-arrow)');
+    nodes.netLabel.textContent = n;
+    nodes.outbox.classList.toggle('is-warn', st.outbox.length > 3);
+
+    SD.setStat('ob-shown', String(st.msgs.length));
+    SD.setStat('ob-queued', String(st.outbox.length), st.outbox.length > 3 ? 'warn' : null);
+    SD.setStat('ob-sent', String(st.sent), 'ok');
+    SD.setStat('ob-fails', String(st.fails), st.fails ? 'warn' : null);
+    SD.setStat('ob-next', wait > 0 && st.outbox.length && !st.inFlight ? wait.toFixed(1) + ' s' : '—');
+
+    var list = document.getElementById('ob-msgs');
+    list.innerHTML = '';
+    st.msgs.slice(-8).reverse().forEach(function (m) {
+      list.appendChild(SD.h('li', { class: m.status }, [SD.h('span', { text: m.text }), SD.h('span', { class: 's', text: m.status === 'sent' ? '✓ delivered' : '⏳ pending' })]));
+    });
+  }
+
+  var log = new SD.Log(document.getElementById('ob-log'), { max: 30 });
+  var playBtn = document.getElementById('ob-play');
+  var loop = new SD.Loop(step, { el: document.getElementById('ob-sim'), onState: function (r) { playBtn.textContent = r ? '❚❚ Pause' : '▶ Play'; } });
+  playBtn.addEventListener('click', function () { loop.toggle(); });
+  document.getElementById('ob-speed').addEventListener('input', function (e) { loop.speed = +e.target.value; });
+  document.getElementById('ob-send').addEventListener('click', function () { send(loop.time); if (!loop.running) loop.start(); });
+  document.getElementById('ob-burst').addEventListener('click', function () { for (var i = 0; i < 5; i++) send(loop.time); if (!loop.running) loop.start(); });
+  document.getElementById('ob-net').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    SD.$$('#ob-net button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+    var v = b.getAttribute('data-v');
+    // Coming back online: connectivity callback resets backoff and tries now.
+    if (v === 'online') { st.nextTryAt = loop.time; st.attempts = 0; }
+    log.add('Network: ' + v, v === 'online' ? 'ok' : v === 'offline' ? 'bad' : 'warn', loop.time);
+    render();
+  });
+  document.getElementById('ob-reset').addEventListener('click', function () { loop.stop(); loop.reset(); reset(); buildScene(); log.clear(); render(0); });
+
+  reset();
+  buildScene();
+  render(0);
+  log.add('Go offline, send a few messages, then come back online.', '', 0);
+
+  SD.quiz('#quiz-showcase', {
+    id: 'showcase',
+    questions: [
+      {
+        q: 'In the outbox pattern, when does the message appear in the chat UI?',
+        options: ['After the server responds', 'Immediately, because it is written to the local database first', 'When a push notification arrives', 'After the sync worker runs'],
+        answer: 1,
+        explain: 'The UI observes the local database. The network delivery happens later, in the background.'
+      },
+      {
+        q: 'Why does each outbox item carry a client-generated ID?',
+        options: ['To sort messages alphabetically', 'So the server can recognise and ignore a duplicate when a retry repeats a request that already succeeded', 'Because databases need UUIDs', 'To encrypt the message'],
+        answer: 1,
+        explain: 'A timeout doesn\'t mean failure: the request may have arrived. The ID makes the retry idempotent.'
+      },
+      {
+        q: 'Why add jitter to exponential backoff?',
+        options: ['It makes retries faster', 'It spreads out retries from many devices so they don\'t hit the server at the same moment', 'It reduces message size', 'The OS requires it'],
+        answer: 1,
+        explain: 'Without jitter, every phone that failed together retries together, causing a thundering herd when the backend recovers.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,698 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>01 · What Mobile System Design Is — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .stepper { display: grid; grid-template-columns: repeat(6, 1fr); gap: var(--s-2); }
+    .stepper button { font: inherit; text-align: left; cursor: pointer; padding: var(--s-2) var(--s-3); border-radius: var(--radius); border: 1px solid var(--border); background: var(--surface); color: var(--text-2); font-size: var(--fs-sm); line-height: 1.35; }
+    .stepper button .n { display: block; font-size: var(--fs-xs); color: var(--text-3); font-weight: 650; }
+    .stepper button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+    .timebar { display: flex; height: 26px; margin: var(--s-4) 0 var(--s-1); border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--border); }
+    .timebar span { display: grid; place-items: center; font-size: 11px; font-weight: 600; color: var(--text-2); background: var(--surface-2); border-right: 1px solid var(--border); }
+    .timebar span:last-child { border-right: 0; }
+    .timebar span.on { background: var(--accent); color: var(--on-accent); }
+    .step-detail { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-4); margin-top: var(--s-4); }
+    .step-detail h4 { font-size: var(--fs-sm); text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-3); margin-bottom: var(--s-2); }
+    .step-detail ul { font-size: var(--fs-sm); margin: 0; }
+    .decisions { list-style: none; padding: 0; margin: var(--s-4) 0 0; font-size: var(--fs-sm); }
+    .decisions li { display: grid; grid-template-columns: 14px 1fr; gap: var(--s-2); padding: 6px 0; border-top: 1px solid var(--border); }
+    .decisions li i { width: 12px; height: 12px; margin-top: 4px; border-radius: 3px; border: 1.6px solid var(--c); background: color-mix(in srgb, var(--c) var(--node-tint), var(--surface)); }
+    .decisions li.new { animation: log-in var(--dur-slow) var(--ease); }
+    @media (max-width: 760px) { .stepper { grid-template-columns: repeat(3, 1fr); } .step-detail { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body data-root="../" data-lesson="01">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p><strong>Mobile system design</strong> is designing the <em>client</em> side of a product, and the contract with its backend, so the app is fast, reliable and cheap to run on millions of devices you don't control. Backend system design asks "how do 10,000 servers serve 100 million users?". Mobile system design asks "how does one phone, on a bad network with a dying battery, give one user a great experience, and how do we ship that to 100 million phones safely?".</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🚐</span>
+      <div><span class="title">Analogy: a food truck vs a restaurant kitchen</span>
+        <p>A restaurant kitchen (the backend) has steady power, water and staff, and you can renovate it overnight. A food truck (the app) has a small fridge, limited gas, roads that close without warning, and once it leaves the depot you can't change its equipment until it comes back (an app update the user may never install). You design the truck to keep serving when the road is bad.</p>
+      </div>
+    </div>
+
+    <h3>What makes mobile different</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Constraint</th><th>What it means for the design</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Unreliable network</strong></td><td>High and variable latency, packet loss, offline moments, expensive data. Design for retries, caching, offline queues and small payloads.</td></tr>
+          <tr><td><strong>Limited battery</strong></td><td>The radio, GPS, screen and CPU drain it. Batch network calls, avoid polling, respect power-saving modes.</td></tr>
+          <tr><td><strong>Limited memory and CPU</strong></td><td>Low-end phones have 2–3 GB of RAM shared with other apps. The OS kills background apps. Downsample images, page lists, keep the main thread free.</td></tr>
+          <tr><td><strong>App lifecycle</strong></td><td>The OS can suspend or kill your process at any time. Persist state, restore screens, never rely on in-memory data surviving.</td></tr>
+          <tr><td><strong>Old versions in the wild</strong></td><td>Users update slowly or never. Your API must keep working for versions that are months or years old. Plan feature flags and a minimum supported version.</td></tr>
+          <tr><td><strong>Slow, gated releases</strong></td><td>Store review and gradual adoption mean a bug fix takes days to reach users. Ship behind flags, roll out in phases, add kill switches.</td></tr>
+          <tr><td><strong>Many platforms</strong></td><td>Android, iOS, sometimes Flutter or React Native, many screen sizes and OS versions. Shared contracts and consistent behaviour matter.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>A framework for mobile design interviews</h3>
+    <ol>
+      <li><strong>Requirements and scope.</strong> Which features? Which platforms? Client only, or client and backend? Must it work offline? Real-time? How many users and how old can the app versions be?</li>
+      <li><strong>Client–server contract.</strong> The API: endpoints, payloads, pagination, and how updates reach the device (polling, push, WebSocket).</li>
+      <li><strong>Client architecture.</strong> Layers (UI, state holder, repository, data sources), modules, dependency injection, navigation.</li>
+      <li><strong>Data and storage.</strong> What is cached, what lives in the local database, what is the source of truth, how sync works.</li>
+      <li><strong>Deep dive.</strong> The hardest part for this app: image loading for a feed, offline sync for notes, delivery receipts for chat, location for ride-hailing.</li>
+      <li><strong>Trade-offs and operations.</strong> Battery, data usage, app size, releases, feature flags, monitoring, crash reporting.</li>
+    </ol>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Ask about the users' devices and networks first</span>
+        <p>"Most users are on mid-range Android phones on 3G in Southeast Asia" leads to a completely different app than "iPhones on office Wi-Fi": smaller payloads, aggressive caching, lighter images, offline queues and a small install size. The simulation shows how much these answers change the design.</p>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">Common mistake: designing only the happy path</span>
+        <p>"The app calls the API and shows the result" is a demo, not a design. Interviewers look for what happens offline, on timeout, when the process is killed mid-upload, when the token expires, and when an old app version hits a new API.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 300" role="img" aria-label="A phone containing the screen, state holder, repository, local database and cache, talking over an unreliable network to a CDN, an API backend and a push service. Older app versions also talk to the same API.">
+        <rect class="device" x="8" y="8" width="330" height="284"/>
+        <text class="device-label" x="26" y="30">Phone (latest version)</text>
+        <g class="node ui" transform="translate(26,44)"><rect width="140" height="44" rx="9"/><text x="70" y="15">Screen</text><text class="sub" x="70" y="31">Compose / SwiftUI / Flutter / RN</text></g>
+        <g class="node state" transform="translate(186,44)"><rect width="134" height="44" rx="9"/><text x="67" y="15">State holder</text><text class="sub" x="67" y="31">ViewModel / store</text></g>
+        <g class="node repo" transform="translate(186,118)"><rect width="134" height="44" rx="9"/><text x="67" y="22">Repository</text></g>
+        <g class="node localdb" transform="translate(186,192)"><rect width="134" height="44" rx="9"/><text x="67" y="15">Local DB</text><text class="sub" x="67" y="31">source of truth</text></g>
+        <g class="node cache" transform="translate(26,192)"><rect width="140" height="44" rx="9"/><text x="70" y="15">Image / HTTP cache</text><text class="sub" x="70" y="31">memory + disk</text></g>
+        <g class="node queue" transform="translate(26,118)"><rect width="140" height="44" rx="9"/><text x="70" y="15">Background sync</text><text class="sub" x="70" y="31">WorkManager / BGTask</text></g>
+        <path class="edge" d="M166 66 H184" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M184 72 L166 72"/>
+        <path class="edge" d="M253 88 V116" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M253 162 V190" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M184 140 H168" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="96" y="276">survives process death · works offline</text>
+
+        <path class="edge dashed" d="M338 120 H430" />
+        <text class="edge-label" x="384" y="110">flaky network</text>
+        <text class="edge-label" x="384" y="136">50–800 ms RTT</text>
+
+        <g class="node cdn" transform="translate(440,24)"><rect width="130" height="44" rx="9"/><text x="65" y="15">CDN</text><text class="sub" x="65" y="31">images, video</text></g>
+        <g class="node api" transform="translate(440,98)"><rect width="130" height="52" rx="9"/><text x="65" y="18">API / BFF</text><text class="sub" x="65" y="36">versioned contract</text></g>
+        <g class="node push" transform="translate(440,186)"><rect width="130" height="44" rx="9"/><text x="65" y="15">FCM / APNs</text><text class="sub" x="65" y="31">wake the app</text></g>
+        <path class="edge" d="M430 112 L438 50" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M430 122 H438" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M440 212 C 380 230, 360 200, 340 180" marker-end="url(#sd-arrow)"/>
+
+        <rect class="device" x="600" y="98" width="110" height="52" style="stroke-dasharray: 4 3"/>
+        <text class="label" x="655" y="120" text-anchor="middle">v2.3, v2.1,</text>
+        <text class="label" x="655" y="136" text-anchor="middle">v1.9 … still out there</text>
+        <path class="edge dashed" d="M600 124 H572" marker-end="url(#sd-arrow)"/>
+        <text class="label muted" x="575" y="270" text-anchor="middle">every API change must keep old versions working</text>
+      </svg>
+      <div class="legend" data-items="ui state repo localdb cache queue cdn api push"></div>
+      <figcaption>Figure 1 — The mobile system: a constrained client, an unreliable link, and a backend that serves many app versions at once.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>First, step through the interview framework. Then use the constraint explorer: describe your users' devices and needs, and watch the client architecture and budgets change, each with a reason.</p>
+
+    <div class="sim" id="step-sim">
+      <div class="sim-head">
+        <h3>The mobile interview loop</h3>
+        <span class="hint">Example: "Design a news feed app"</span>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="step-prev">← Back</button>
+        <button type="button" class="btn btn-sm btn-primary" id="step-next">Next →</button>
+      </div>
+      <div class="sim-body">
+        <div class="stepper" id="stepper" role="group" aria-label="Interview steps"></div>
+        <div class="timebar" id="timebar" aria-hidden="true"></div>
+        <div class="muted" style="font-size: var(--fs-xs)">45-minute interview · highlighted = where you are</div>
+        <div class="step-detail" id="step-detail" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <div class="sim" id="cx-sim">
+      <div class="sim-head">
+        <h3>Constraint explorer</h3>
+        <span class="hint">Who are your users, and what must the app do?</span>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="cx-reset">Reset</button>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Typical network</span>
+            <select id="cx-net"><option value="good">Wi-Fi / 5G (good)</option><option value="mixed" selected>Mixed 4G</option><option value="poor">Unreliable 3G / 2G</option></select>
+          </label>
+          <label class="ctl"><span class="ctl-label">Typical device</span>
+            <select id="cx-device"><option value="high">Flagship</option><option value="mid" selected>Mid-range</option><option value="low">Low-end (2–3 GB RAM)</option></select>
+          </label>
+          <label class="ctl"><span class="ctl-label">Users <output id="cx-users-out"></output></span>
+            <input type="range" id="cx-users" min="0" max="2" step="1" value="0">
+            <span class="help">10K → 1M → 100M installs</span>
+          </label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="cx-offline"> Must work offline</label>
+            <label class="check"><input type="checkbox" id="cx-realtime"> Real-time updates</label>
+            <label class="check"><input type="checkbox" id="cx-media"> Photo / video heavy</label>
+          </div>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="cx-sensitive"> Sensitive data (payments, health)</label>
+            <label class="check"><input type="checkbox" id="cx-bg"> Work in the background (sync, tracking)</label>
+          </div>
+        </div>
+        <div class="sim-stage" style="margin-top: var(--s-4); min-height: 0">
+          <svg id="cx-svg" class="diagram" viewBox="0 0 720 330" role="img" aria-label="Client architecture that changes with the selected constraints"></svg>
+        </div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Payload budget / screen</span><span class="stat-value" id="cx-payload">—</span></div>
+          <div class="stat"><span class="stat-label">Memory budget</span><span class="stat-value" id="cx-mem">—</span></div>
+          <div class="stat"><span class="stat-label">Install size target</span><span class="stat-value" id="cx-size">—</span></div>
+          <div class="stat"><span class="stat-label">Request timeout</span><span class="stat-value" id="cx-timeout">—</span></div>
+          <div class="stat"><span class="stat-label">App versions to support</span><span class="stat-value" id="cx-versions">—</span></div>
+        </div>
+        <ul class="decisions" id="cx-decisions" aria-live="polite"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Good mobile apps adapt to the device they run on. This <strong>load policy</strong> reads the network type, low-RAM status and power saving, then decides image size, how far ahead to prefetch, video autoplay and background sync. The policy itself is pure and easy to test; only the profile reading is platform-specific.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="LoadPolicy.kt" data-note="Android. Needs the ACCESS_NETWORK_STATE permission.">
+        import android.app.ActivityManager
+        import android.content.Context
+        import android.net.ConnectivityManager
+        import android.net.NetworkCapabilities
+        import android.os.PowerManager
+
+        enum class Net { UNMETERED, CELLULAR_FAST, CELLULAR_SLOW, OFFLINE }
+
+        data class DeviceProfile(val net: Net, val lowRam: Boolean, val powerSave: Boolean)
+
+        data class LoadPolicy(
+            val imageWidthPx: Int,
+            val prefetchPages: Int,
+            val autoplayVideo: Boolean,
+            val backgroundSync: Boolean,
+        )
+
+        // Pure function: easy to unit test without a device.
+        fun policyFor(p: DeviceProfile): LoadPolicy {
+            if (p.net == Net.OFFLINE) return LoadPolicy(0, 0, autoplayVideo = false, backgroundSync = false)
+            val base = when (p.net) {
+                Net.UNMETERED -> LoadPolicy(1080, 3, autoplayVideo = true, backgroundSync = true)
+                Net.CELLULAR_FAST -> LoadPolicy(720, 2, autoplayVideo = false, backgroundSync = true)
+                else -> LoadPolicy(480, 1, autoplayVideo = false, backgroundSync = false)
+            }
+            return base.copy(
+                imageWidthPx = if (p.lowRam) minOf(base.imageWidthPx, 480) else base.imageWidthPx,
+                prefetchPages = if (p.lowRam || p.powerSave) minOf(base.prefetchPages, 1) else base.prefetchPages,
+                autoplayVideo = base.autoplayVideo && !p.powerSave,
+                backgroundSync = base.backgroundSync && !p.powerSave,
+            )
+        }
+
+        // Platform-specific: read the profile from system services.
+        fun Context.deviceProfile(): DeviceProfile {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+            val net = when {
+                caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) -> Net.OFFLINE
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) -> Net.UNMETERED
+                caps.linkDownstreamBandwidthKbps >= 5_000 -> Net.CELLULAR_FAST
+                else -> Net.CELLULAR_SLOW
+            }
+            val lowRam = getSystemService(ActivityManager::class.java).isLowRamDevice
+            val powerSave = getSystemService(PowerManager::class.java).isPowerSaveMode
+            return DeviceProfile(net, lowRam, powerSave)
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="LoadPolicy.swift" data-note="iOS 13+. NWPathMonitor reports Low Data Mode as isConstrained and cellular/hotspot as isExpensive.">
+        import Foundation
+        import Network
+
+        enum Net { case unmetered, cellularFast, cellularSlow, offline }
+
+        struct DeviceProfile { let net: Net; let lowRAM: Bool; let powerSave: Bool }
+
+        struct LoadPolicy: Equatable {
+            var imageWidthPx: Int
+            var prefetchPages: Int
+            var autoplayVideo: Bool
+            var backgroundSync: Bool
+        }
+
+        // Pure function: easy to unit test.
+        func policy(for p: DeviceProfile) -> LoadPolicy {
+            var policy: LoadPolicy
+            switch p.net {
+            case .offline:      return LoadPolicy(imageWidthPx: 0, prefetchPages: 0, autoplayVideo: false, backgroundSync: false)
+            case .unmetered:    policy = LoadPolicy(imageWidthPx: 1080, prefetchPages: 3, autoplayVideo: true, backgroundSync: true)
+            case .cellularFast: policy = LoadPolicy(imageWidthPx: 720, prefetchPages: 2, autoplayVideo: false, backgroundSync: true)
+            case .cellularSlow: policy = LoadPolicy(imageWidthPx: 480, prefetchPages: 1, autoplayVideo: false, backgroundSync: false)
+            }
+            if p.lowRAM { policy.imageWidthPx = min(policy.imageWidthPx, 480) }
+            if p.lowRAM || p.powerSave { policy.prefetchPages = min(policy.prefetchPages, 1) }
+            if p.powerSave { policy.autoplayVideo = false; policy.backgroundSync = false }
+            return policy
+        }
+
+        // Platform-specific: watch the network and build a profile.
+        final class DeviceProfileProvider {
+            private let monitor = NWPathMonitor()
+            private(set) var net: Net = .offline
+
+            func start(onChange: @escaping (DeviceProfile) -> Void) {
+                monitor.pathUpdateHandler = { [weak self] path in
+                    guard let self else { return }
+                    if path.status != .satisfied { self.net = .offline }
+                    else if !path.isExpensive && !path.isConstrained { self.net = .unmetered }
+                    else if path.isConstrained { self.net = .cellularSlow }   // user enabled Low Data Mode
+                    else { self.net = .cellularFast }
+                    onChange(self.profile())
+                }
+                monitor.start(queue: DispatchQueue(label: "net-monitor"))
+            }
+
+            func profile() -> DeviceProfile {
+                let lowRAM = ProcessInfo.processInfo.physicalMemory < 3 * 1_073_741_824 // < 3 GB
+                return DeviceProfile(net: net, lowRAM: lowRAM, powerSave: ProcessInfo.processInfo.isLowPowerModeEnabled)
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="load_policy.dart" data-note="Flutter. Profile input from connectivity_plus (network type) and battery_plus (isInBatterySaveMode); low-RAM from device_info_plus on Android.">
+        enum Net { unmetered, cellularFast, cellularSlow, offline }
+
+        class DeviceProfile {
+          const DeviceProfile({required this.net, required this.lowRam, required this.powerSave});
+          final Net net;
+          final bool lowRam;
+          final bool powerSave;
+        }
+
+        class LoadPolicy {
+          const LoadPolicy(this.imageWidthPx, this.prefetchPages, this.autoplayVideo, this.backgroundSync);
+          final int imageWidthPx;
+          final int prefetchPages;
+          final bool autoplayVideo;
+          final bool backgroundSync;
+
+          @override
+          String toString() => 'LoadPolicy(img=$imageWidthPx, prefetch=$prefetchPages, autoplay=$autoplayVideo, sync=$backgroundSync)';
+        }
+
+        // Pure function: easy to unit test.
+        LoadPolicy policyFor(DeviceProfile p) {
+          final base = switch (p.net) {
+            Net.offline => const LoadPolicy(0, 0, false, false),
+            Net.unmetered => const LoadPolicy(1080, 3, true, true),
+            Net.cellularFast => const LoadPolicy(720, 2, false, true),
+            Net.cellularSlow => const LoadPolicy(480, 1, false, false),
+          };
+          if (p.net == Net.offline) return base;
+          return LoadPolicy(
+            p.lowRam && base.imageWidthPx > 480 ? 480 : base.imageWidthPx,
+            (p.lowRam || p.powerSave) && base.prefetchPages > 1 ? 1 : base.prefetchPages,
+            base.autoplayVideo && !p.powerSave,
+            base.backgroundSync && !p.powerSave,
+          );
+        }
+
+        // Platform-specific (in your app):
+        //   final results = await Connectivity().checkConnectivity();   // List<ConnectivityResult>
+        //   final net = results.contains(ConnectivityResult.wifi) ? Net.unmetered
+        //             : results.contains(ConnectivityResult.mobile) ? Net.cellularFast
+        //             : Net.offline;
+        //   final powerSave = await Battery().isInBatterySaveMode;
+
+        void main() {
+          print(policyFor(const DeviceProfile(net: Net.unmetered, lowRam: false, powerSave: false)));
+          print(policyFor(const DeviceProfile(net: Net.cellularSlow, lowRam: true, powerSave: true)));
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="loadPolicy.ts" data-note="React Native. Uses @react-native-community/netinfo and react-native-device-info.">
+        import NetInfo, { NetInfoStateType } from '@react-native-community/netinfo';
+        import DeviceInfo from 'react-native-device-info';
+
+        type Net = 'unmetered' | 'cellularFast' | 'cellularSlow' | 'offline';
+        type DeviceProfile = { net: Net; lowRam: boolean; powerSave: boolean };
+        type LoadPolicy = { imageWidthPx: number; prefetchPages: number; autoplayVideo: boolean; backgroundSync: boolean };
+
+        // Pure function: easy to unit test with Jest.
+        export function policyFor(p: DeviceProfile): LoadPolicy {
+          if (p.net === 'offline') return { imageWidthPx: 0, prefetchPages: 0, autoplayVideo: false, backgroundSync: false };
+          const base: Record<Exclude<Net, 'offline'>, LoadPolicy> = {
+            unmetered: { imageWidthPx: 1080, prefetchPages: 3, autoplayVideo: true, backgroundSync: true },
+            cellularFast: { imageWidthPx: 720, prefetchPages: 2, autoplayVideo: false, backgroundSync: true },
+            cellularSlow: { imageWidthPx: 480, prefetchPages: 1, autoplayVideo: false, backgroundSync: false },
+          };
+          const b = base[p.net];
+          return {
+            imageWidthPx: p.lowRam ? Math.min(b.imageWidthPx, 480) : b.imageWidthPx,
+            prefetchPages: p.lowRam || p.powerSave ? Math.min(b.prefetchPages, 1) : b.prefetchPages,
+            autoplayVideo: b.autoplayVideo && !p.powerSave,
+            backgroundSync: b.backgroundSync && !p.powerSave,
+          };
+        }
+
+        // Platform-specific: build the profile.
+        export async function readDeviceProfile(): Promise<DeviceProfile> {
+          const state = await NetInfo.fetch();
+          let net: Net = 'offline';
+          if (state.isConnected) {
+            if (state.type === NetInfoStateType.wifi && !state.details?.isConnectionExpensive) net = 'unmetered';
+            else if (state.type === NetInfoStateType.cellular) {
+              const gen = state.details?.cellularGeneration;
+              net = gen === '4g' || gen === '5g' ? 'cellularFast' : 'cellularSlow';
+            } else net = 'cellularFast';
+          }
+          const totalMem = await DeviceInfo.getTotalMemory();       // bytes
+          const powerSave = await DeviceInfo.isPowerSaveMode();
+          return { net, lowRam: totalMem < 3 * 1024 ** 3, powerSave };
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="policy.js" data-run>
+        // The same policy, runnable: try every combination.
+        function policyFor({ net, lowRam, powerSave }) {
+          if (net === 'offline') return { img: 0, prefetch: 0, autoplay: false, sync: false };
+          const base = {
+            unmetered: { img: 1080, prefetch: 3, autoplay: true, sync: true },
+            cellularFast: { img: 720, prefetch: 2, autoplay: false, sync: true },
+            cellularSlow: { img: 480, prefetch: 1, autoplay: false, sync: false },
+          }[net];
+          return {
+            img: lowRam ? Math.min(base.img, 480) : base.img,
+            prefetch: lowRam || powerSave ? Math.min(base.prefetch, 1) : base.prefetch,
+            autoplay: base.autoplay && !powerSave,
+            sync: base.sync && !powerSave,
+          };
+        }
+
+        for (const net of ['unmetered', 'cellularFast', 'cellularSlow', 'offline'])
+          for (const lowRam of [false, true]) {
+            const p = policyFor({ net, lowRam, powerSave: false });
+            console.log(`${net.padEnd(13)} lowRam=${String(lowRam).padEnd(5)} → img ${String(p.img).padStart(4)}px, prefetch ${p.prefetch}, autoplay ${p.autoplay}`);
+          }
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Decision</th><th>Choose it when</th><th>Avoid it when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Native (Kotlin + Swift)</td><td>Best performance, deep OS integration, large teams per platform</td><td>Small team that must ship both platforms fast</td><td>Full platform APIs, best tooling and performance</td><td>Two codebases, features drift between platforms</td></tr>
+          <tr><td>Cross-platform (Flutter / React Native)</td><td>One team, UI-heavy apps, fast iteration</td><td>Heavy use of new OS features, extreme performance needs</td><td>One codebase, shared logic and UI</td><td>Bridges/plugins for platform features; bigger app size; platform look-and-feel work</td></tr>
+          <tr><td>Thin client (server decides)</td><td>Content changes often; you want fixes without app updates</td><td>Offline use, low-latency interactions</td><td>Fix and change behaviour from the server</td><td>Needs the network; more backend complexity</td></tr>
+          <tr><td>Thick client (offline-first)</td><td>Productivity apps, poor networks, editing data</td><td>Simple read-only content apps</td><td>Fast, works offline, fewer requests</td><td>Sync and conflict handling; harder to change logic in old versions</td></tr>
+          <tr><td>Adapt to device and network</td><td>Diverse install base, emerging markets</td><td>Narrow, high-end audience (internal enterprise app)</td><td>Good experience everywhere; lower data and battery use</td><td>More code paths to test</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How is mobile system design different from backend system design?</summary>
+      <div class="answer"><p>The focus is a single constrained client rather than a fleet of servers: unreliable networks, battery, memory, the OS killing your process, and the fact that you can't update the code on devices instantly. Typical topics are client architecture, local storage and sync, caching, pagination, push and real-time, background work, and safe releases, plus the API contract with the backend.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What questions do you ask before designing a mobile app?</summary>
+      <div class="answer"><p>Core features and what is out of scope; platforms (Android, iOS, both, cross-platform); target devices and networks; offline requirements; real-time needs; scale (users, content volume); privacy and security constraints; whether you are designing just the client or the backend too; and how quickly fixes must reach users.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Your app must work well in markets with cheap phones and slow networks. What changes?</summary>
+      <div class="answer"><p>Smaller payloads (field filtering, compression, WebP/AVIF, smaller image sizes), aggressive caching and a local database, offline queues for writes, longer timeouts with backoff retries, lighter UI and animations, lazy-loaded features to cut install size, careful memory use (downsampled images, paged lists), and data-saver settings. Measure on real low-end devices, not only flagships.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Why does the backend need to care about old app versions?</summary>
+      <div class="answer"><p>Users don't update immediately, and some never do. A version from a year ago may still call your API. So API changes must be backward compatible (add fields, don't rename or remove), new behaviour goes behind versioned endpoints or flags, and you need a minimum-supported-version check with a forced-update screen for when compatibility truly breaks.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> How would you structure a 45-minute mobile design interview for "Design Instagram's feed"?</summary>
+      <div class="answer"><p>~6 min requirements (feed, likes, offline viewing? video? devices?), ~6 min API (paginated feed endpoint with cursors, image URLs with sizes, like endpoint, push for new content), ~10 min client architecture (screen, view model, repository, local DB as source of truth, image pipeline), ~8 min data (what is cached, eviction, prefetch window), ~10 min deep dive (image loading and prefetching, or offline likes with an outbox), ~5 min trade-offs (data usage, battery, memory on low-end devices, metrics like scroll jank and time-to-first-image).</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-01"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Mobile system design is about a constrained client you don't control: unreliable network, battery, memory, OS lifecycle.</li>
+      <li>Old app versions stay in use for months or years, so the API contract must remain backward compatible.</li>
+      <li>Ask about users' devices and networks first. They change payload sizes, caching, offline support and install size.</li>
+      <li>Use a framework: requirements → API contract → client architecture → data → deep dive → trade-offs and operations.</li>
+      <li>Design for failure: offline, timeouts, process death, expired tokens, and slow rollouts.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     3a. Interview stepper (data-driven)
+     ======================================================================== */
+  var STEPS = [
+    { name: 'Requirements', minutes: 6,
+      ask: ['Which features? (feed, like, comment, post?)', 'Android, iOS, or both? Native or cross-platform?', 'Must the feed work offline? Video?', 'Typical devices and networks?', 'Client only, or backend too?'],
+      produce: ['Scope: scrollable feed, like, pull to refresh; posting out of scope', 'NFRs: first content < 2 s on 4G, smooth 60 fps scroll, offline read of last feed', 'Android + iOS, mid-range devices, mixed networks'] },
+    { name: 'API contract', minutes: 6,
+      ask: ['Which endpoints?', 'How is the feed paginated?', 'How do new posts reach the device?'],
+      produce: ['GET /feed?cursor=…&limit=20 → items + nextCursor', 'Image URLs with sizes (thumb / medium / full) for the device to choose', 'POST /posts/{id}/like (idempotent); silent push "feed updated"'] },
+    { name: 'Client architecture', minutes: 10,
+      ask: ['Which layers?', 'What does the UI observe?', 'How is work moved off the main thread?'],
+      produce: ['Screen → FeedViewModel (state) → FeedRepository → API + local DB', 'UI observes a state stream: Loading / Content(items) / Error', 'Coroutines / async-await; image decoding in the background'] },
+    { name: 'Data & storage', minutes: 8,
+      ask: ['What is the source of truth?', 'What is cached, and for how long?', 'What happens when the app is killed?'],
+      produce: ['Local DB is the source of truth; network refresh writes to it', 'Image cache: memory (LRU) + disk (size-capped)', 'Restore scroll position and last feed from the DB on cold start'] },
+    { name: 'Deep dive', minutes: 10,
+      ask: ['Which part is hardest here?', 'How far ahead do we prefetch?', 'How do offline likes work?'],
+      produce: ['Image pipeline: request the size that fits the cell, decode off main thread, cancel when off screen', 'Prefetch next page at 70% scroll; 1 page on slow networks', 'Likes go to an outbox with a client ID; UI updates optimistically'] },
+    { name: 'Trade-offs & ops', minutes: 5,
+      ask: ['What about battery and data?', 'How do we roll out safely?', 'What do we monitor?'],
+      produce: ['No polling: push-triggered refresh; data-saver mode', 'Feature flags + phased rollout; minimum-version check', 'Metrics: time to first image, scroll jank, crash-free users, API error rate'] }
+  ];
+  var current = 0;
+  var stepperEl = document.getElementById('stepper'), timebarEl = document.getElementById('timebar'), detailEl = document.getElementById('step-detail');
+  var totalMin = STEPS.reduce(function (s, x) { return s + x.minutes; }, 0);
+  STEPS.forEach(function (s, i) {
+    stepperEl.appendChild(SD.h('button', { type: 'button', html: '<span class="n">Step ' + (i + 1) + ' · ~' + s.minutes + ' min</span>' + SD.esc(s.name), on: { click: function () { current = i; renderStep(); } } }));
+    timebarEl.appendChild(SD.h('span', { style: { width: (s.minutes / totalMin * 100) + '%' }, text: s.minutes + 'm' }));
+  });
+  function renderStep() {
+    SD.$$('button', stepperEl).forEach(function (b, i) { b.setAttribute('aria-pressed', String(i === current)); });
+    SD.$$('span', timebarEl).forEach(function (b, i) { b.classList.toggle('on', i <= current); });
+    var s = STEPS[current], li = function (a) { return a.map(function (t) { return '<li>' + SD.esc(t) + '</li>'; }).join(''); };
+    detailEl.innerHTML = '<div><h4>Ask / decide</h4><ul>' + li(s.ask) + '</ul></div><div><h4>Write down (feed example)</h4><ul>' + li(s.produce) + '</ul></div>';
+    document.getElementById('step-prev').disabled = current === 0;
+    document.getElementById('step-next').disabled = current === STEPS.length - 1;
+  }
+  document.getElementById('step-prev').addEventListener('click', function () { if (current > 0) { current--; renderStep(); } });
+  document.getElementById('step-next').addEventListener('click', function () { if (current < STEPS.length - 1) { current++; renderStep(); } });
+  renderStep();
+
+  /* ========================================================================
+     3b. Constraint explorer
+     ------------------------------------------------------------------------
+     derive(c) is pure: constraints in, { comps: {id: reason}, budgets } out.
+     The rules are rules of thumb; the point is that every component and
+     every budget comes with a reason.
+     ======================================================================== */
+  var USERS = [1e4, 1e6, 1e8];
+  var svg = document.getElementById('cx-svg');
+  var previous = {};
+
+  function read() {
+    var v = function (id) { return document.getElementById(id); };
+    return {
+      net: v('cx-net').value, device: v('cx-device').value, users: USERS[+v('cx-users').value],
+      offline: v('cx-offline').checked, realtime: v('cx-realtime').checked, media: v('cx-media').checked,
+      sensitive: v('cx-sensitive').checked, bg: v('cx-bg').checked
+    };
+  }
+
+  function derive(c) {
+    var k = {};
+    var poorNet = c.net === 'poor', low = c.device === 'low';
+    k.ui = 'Screens render state; they never call the network directly.';
+    k.state = 'A ViewModel / store holds screen state and survives configuration changes (rotation).';
+    k.repo = 'One place that decides: cache, local DB or network. Screens don\'t know where data comes from.';
+    if (c.offline || poorNet) k.localdb = c.offline ? 'Must work offline → the local DB is the source of truth; the UI reads from it.' : 'Unreliable network → keep the last good data in a local DB so screens open instantly.';
+    if (c.offline) k.outbox = 'Offline writes go to an outbox and sync later with retries (lesson 07).';
+    k.memcache = 'Small in-memory cache for the current session' + (low ? ', kept small: low-end devices get killed when memory is tight.' : '.');
+    if (c.media) k.imgcache = 'Image pipeline with memory + disk cache, downsampling to cell size' + (low ? ' (critical on 2–3 GB RAM devices)' : '') + ' (lesson 06).';
+    if (c.offline || c.bg) k.worker = 'Background work scheduler (WorkManager / BGTaskScheduler) for sync that survives app restarts (lesson 08).';
+    if (c.realtime) {
+      if (poorNet) k.push = 'Real-time on a poor network: rely on push to signal "new data" and fetch on demand, instead of holding a socket open (lessons 09–10).';
+      else { k.socket = 'Real-time while the app is open: a WebSocket with reconnect + backoff (lesson 10).'; k.push = 'Push notifications reach users when the app is closed (lesson 09).'; }
+    }
+    if (c.sensitive) k.secure = 'Tokens and keys in Keystore / Keychain, certificate pinning, no sensitive data in logs or plain storage (lesson 11).';
+    if (c.users >= 1e6) k.flags = 'At 1M+ installs, ship behind feature flags with remote kill switches and phased rollouts (lessons 13–14).';
+    if (c.users >= 1e6) k.analytics = 'Batch analytics and crash reports to save battery and data (lesson 15).';
+    if (c.media) k.cdn = 'Media from a CDN with several sizes per image; the client picks the one that fits.';
+    k.api = c.users >= 1e8 ? 'A backend-for-frontend shapes payloads per screen and keeps old app versions working (lesson 12).' : 'The API contract: paginated, versioned, backward compatible.';
+
+    var budgets = {
+      payload: { good: 500e3, mixed: 200e3, poor: 50e3 }[c.net],
+      mem: { high: 512e6, mid: 256e6, low: 128e6 }[c.device],
+      size: Math.min({ good: 150e6, mixed: 80e6, poor: 30e6 }[c.net], { high: 150e6, mid: 80e6, low: 30e6 }[c.device]),
+      timeout: { good: 10, mixed: 15, poor: 30 }[c.net],
+      versions: c.users >= 1e8 ? '~24 months back' : c.users >= 1e6 ? '~12 months back' : 'latest 2–3'
+    };
+    return { comps: k, budgets: budgets };
+  }
+
+  var TYPE = { ui: 'ui', state: 'state', repo: 'repo', localdb: 'localdb', outbox: 'queue', memcache: 'cache', imgcache: 'cache', worker: 'queue', socket: 'repo', push: 'push', secure: 'external', flags: 'external', analytics: 'external', cdn: 'cdn', api: 'api' };
+  var LABEL = { ui: 'Screens', state: 'State holder', repo: 'Repository', localdb: 'Local DB', outbox: 'Outbox', memcache: 'Memory cache', imgcache: 'Image cache', worker: 'Background work', socket: 'WebSocket client', push: 'Push', secure: 'Secure storage', flags: 'Feature flags', analytics: 'Analytics batching', cdn: 'CDN', api: 'API / BFF' };
+  var ORDER = ['ui', 'state', 'repo', 'localdb', 'outbox', 'memcache', 'imgcache', 'worker', 'socket', 'push', 'secure', 'flags', 'analytics', 'cdn', 'api'];
+
+  // Fixed slots inside the phone (x, y) and outside it.
+  var SLOT = {
+    ui: [24, 44], state: [174, 44], repo: [174, 112], localdb: [174, 180], outbox: [24, 180],
+    memcache: [324, 180], imgcache: [324, 112], worker: [24, 248], socket: [24, 112],
+    secure: [324, 44], flags: [174, 248], analytics: [324, 248],
+    cdn: [560, 60], api: [560, 150], push: [560, 240]
+  };
+
+  function render() {
+    var c = read(), d = derive(c), k = d.comps;
+    document.getElementById('cx-users-out').textContent = SD.fmt.num(c.users);
+    svg.innerHTML = '';
+    svg.appendChild(SD.s('rect', { class: 'device', x: 8, y: 8, width: 470, height: 314 }));
+    svg.appendChild(SD.s('text', { class: 'device-label', x: 24, y: 30, text: 'Phone · ' + { high: 'flagship', mid: 'mid-range', low: 'low-end' }[c.device] }));
+    var edges = SD.s('g'); svg.appendChild(edges);
+    var e = function (dpath, cls) { edges.appendChild(SD.s('path', { class: 'edge' + (cls ? ' ' + cls : ''), d: dpath, 'marker-end': 'url(#sd-arrow)' })); };
+    e('M154 66 H172'); e('M244 88 V110');
+    if (k.localdb) e('M244 156 V178');
+    if (k.outbox) e('M174 150 L154 182');
+    if (k.imgcache) e('M314 134 H322');
+    if (k.memcache) e('M314 146 L330 178');
+    if (k.socket) e('M174 134 H156');
+    if (k.worker && k.outbox) e('M89 224 V246');
+    // Network link
+    var netCls = c.net === 'poor' ? 'bad dashed' : c.net === 'mixed' ? 'dashed' : '';
+    edges.appendChild(SD.s('path', { class: 'edge ' + netCls, d: 'M478 170 H556', 'marker-end': 'url(#sd-arrow)' }));
+    edges.appendChild(SD.s('text', { class: 'edge-label', x: 517, y: 160, text: { good: 'fast', mixed: '4G', poor: 'flaky' }[c.net] }));
+    if (k.cdn) e('M478 120 L556 84', netCls);
+    if (k.push) edges.appendChild(SD.s('path', { class: 'edge dashed', d: 'M560 262 C 520 290, 500 280, 480 270', 'marker-end': 'url(#sd-arrow)' }));
+
+    ORDER.forEach(function (id) {
+      if (!k[id]) return;
+      var pos = SLOT[id];
+      var outside = id === 'cdn' || id === 'api' || id === 'push';
+      var g = SD.svgNode({ type: TYPE[id], x: pos[0], y: pos[1], w: outside ? 150 : 140, h: 44, label: LABEL[id] });
+      if (!previous[id]) g.style.animation = 'log-in 600ms ease';
+      svg.appendChild(g);
+    });
+
+    var b = d.budgets;
+    SD.setStat('cx-payload', '≤ ' + SD.fmt.bytes(b.payload), b.payload <= 50e3 ? 'warn' : null);
+    SD.setStat('cx-mem', '≈ ' + SD.fmt.bytes(b.mem), b.mem <= 128e6 ? 'warn' : null);
+    SD.setStat('cx-size', '≤ ' + SD.fmt.bytes(b.size), b.size <= 30e6 ? 'warn' : null);
+    SD.setStat('cx-timeout', b.timeout + ' s + retries');
+    SD.setStat('cx-versions', b.versions);
+
+    var list = document.getElementById('cx-decisions');
+    list.innerHTML = '';
+    ORDER.forEach(function (id) {
+      if (!k[id]) return;
+      list.appendChild(SD.h('li', { class: previous[id] ? '' : 'new' }, [
+        SD.h('i', { style: { '--c': 'var(--c-' + TYPE[id] + ')' } }),
+        SD.h('span', { html: '<strong>' + SD.esc(LABEL[id]) + '</strong> — ' + SD.esc(k[id]) })
+      ]));
+    });
+    previous = k;
+  }
+
+  SD.$$('#cx-sim input, #cx-sim select').forEach(function (el) { el.addEventListener('input', render); });
+  document.getElementById('cx-reset').addEventListener('click', function () {
+    document.getElementById('cx-net').value = 'mixed';
+    document.getElementById('cx-device').value = 'mid';
+    document.getElementById('cx-users').value = 0;
+    SD.$$('#cx-sim input[type=checkbox]').forEach(function (cb) { cb.checked = false; });
+    render();
+  });
+  render();
+
+  /* ========================================================================
+     Quiz
+     ======================================================================== */
+  SD.quiz('#quiz-01', {
+    questions: [
+      {
+        q: 'Which constraint is specific to mobile clients and much weaker on servers?',
+        options: ['Needing a database', 'The OS can kill your process at any time and users run old versions you can\'t update', 'Handling HTTP requests', 'Using JSON'],
+        answer: 1,
+        explain: 'Servers run the code you deploy, when you deploy it. Phones run whatever version the user installed, and the OS controls when your app runs.'
+      },
+      {
+        q: 'Your users are mostly on low-end Android phones on 3G. Which change matters most?',
+        options: ['Adding more animations', 'Smaller payloads, caching in a local DB, downsampled images and retries with longer timeouts', 'Polling the server every second', 'Shipping a larger app with all assets bundled'],
+        answer: 1,
+        explain: 'Poor networks and low memory call for fewer, smaller requests, data kept locally, and lighter images.'
+      },
+      {
+        q: 'Why must API changes stay backward compatible for months?',
+        options: ['Servers cache old responses', 'Many users keep running older app versions that still call the API', 'App stores require it', 'JSON parsers are strict'],
+        answer: 1,
+        explain: 'Adoption of new versions is gradual. Break the old contract and you break those users.'
+      },
+      {
+        q: 'In the constraint explorer, real-time updates on a poor network lead to which approach?',
+        options: ['A permanently open WebSocket', 'Push notifications to signal new data, then fetch on demand', 'Polling every second', 'No updates at all'],
+        answer: 1,
+        explain: 'Holding a socket on a flaky network wastes battery and keeps reconnecting. Push wakes the app only when something changed.'
+      },
+      {
+        q: 'What should a mobile design interview end with?',
+        options: ['The exact UI colours', 'Trade-offs and operations: battery, data use, releases, flags, monitoring', 'A list of libraries', 'The backend\'s database schema only'],
+        answer: 1,
+        explain: 'Operational thinking (how you ship and watch the app on millions of devices) is what separates a senior answer.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

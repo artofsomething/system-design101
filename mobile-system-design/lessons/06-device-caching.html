@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>06 · Caching on the Device — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .ic-grid { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: var(--s-4); margin-top: var(--s-4); }
+    .feed-phone { height: 330px; border: 2px solid var(--text-3); border-radius: 24px; overflow: hidden; background: var(--bg); padding: 10px 8px; }
+    .cell { height: 42px; margin-bottom: 5px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface); display: flex; align-items: center; gap: 8px; padding: 0 8px; font-size: 11px; color: var(--text-2); }
+    .cell .img { width: 30px; height: 30px; border-radius: 6px; flex: none; background: var(--surface-3); position: relative; }
+    .cell .img.loading { background: repeating-linear-gradient(45deg, var(--surface-3), var(--surface-3) 4px, var(--surface-2) 4px, var(--surface-2) 8px); }
+    .cell .img.loaded { background: color-mix(in srgb, var(--c-ui) 35%, var(--surface)); }
+    .cell .src { margin-left: auto; font-family: var(--font-mono); font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 99px; }
+    .src.M { background: var(--ok-soft); color: var(--ok); }
+    .src.D { background: var(--warn-soft); color: var(--warn); }
+    .src.N { background: var(--bad-soft); color: var(--bad); }
+    .meter { height: 10px; border-radius: 99px; background: var(--surface-3); overflow: hidden; }
+    .meter > span { display: block; height: 100%; transition: width var(--dur); }
+    .meter-row { display: grid; grid-template-columns: 120px 1fr 120px; gap: var(--s-2); align-items: center; font-size: var(--fs-xs); margin-top: var(--s-2); }
+    .opens { list-style: none; padding: 0; margin: var(--s-4) 0 0; display: grid; gap: 4px; }
+    .opens li { display: grid; grid-template-columns: 70px 1fr 110px; gap: var(--s-2); font-size: var(--fs-sm); padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+    .opens .tag { font-weight: 650; }
+    @media (max-width: 700px) { .ic-grid { grid-template-columns: 1fr; } .feed-phone { height: 220px; } .opens li { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body data-root="../" data-lesson="06">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>On a phone, the fastest network request is the one you don't make. Caching keeps copies of data and images close to the UI so screens open instantly, scroll smoothly and work on a bad network, while saving data and battery. Mobile caches have two extra constraints servers don't: <strong>tight memory</strong> (the OS kills apps that use too much) and <strong>a disk the OS may clean</strong>.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🎒</span>
+      <div><span class="title">Analogy: pockets, backpack, home</span>
+        <p>Your keys are in your pocket (memory cache): instant, but pockets are small and empty when you change clothes (app restart). Your laptop is in your backpack (disk cache): a few seconds to get out, and still there tomorrow. Everything else is at home (the network): a long trip, and impossible when the road is closed.</p>
+      </div>
+    </div>
+
+    <h3>Two levels</h3>
+    <ul>
+      <li><strong>Memory cache</strong>: decoded objects (bitmaps, parsed models) in an LRU sized in bytes, typically a fraction of the app's memory budget. Microseconds to read. Lost on process death; trimmed on low-memory warnings (<code>onTrimMemory</code>, <code>didReceiveMemoryWarning</code>).</li>
+      <li><strong>Disk cache</strong>: raw bytes (compressed images, JSON responses) with a size cap. Milliseconds to read, survives restarts. In the cache directory, the OS may delete it when storage is low, so it must be safe to lose.</li>
+      <li><strong>Network</strong>: hundreds of milliseconds to seconds, costs data and battery, sometimes unavailable.</li>
+    </ul>
+
+    <h3>Images: the biggest win</h3>
+    <ul>
+      <li><strong>Request the right size</strong>: ask the CDN for an image sized to the cell (<code>?w=300</code>), not the 4000-pixel original. That's 20× less data.</li>
+      <li><strong>Decode at display size</strong>: a 12 MP photo decoded fully is ~48 MB of RAM; at 300×300 it's 0.36 MB.</li>
+      <li><strong>Cancel and reuse</strong>: cancel loads for cells that scrolled away; reuse decoded bitmaps.</li>
+      <li>Use the platform's image library instead of writing your own: Coil/Glide (Android), Kingfisher/Nuke or AsyncImage (iOS), cached_network_image (Flutter), expo-image (React Native). They implement all of the above.</li>
+    </ul>
+
+    <h3>Data caching policies</h3>
+    <ul>
+      <li><strong>Cache-first</strong>: show the cache if it exists and is fresh enough (TTL); otherwise fetch. Fast, may be stale.</li>
+      <li><strong>Network-first</strong>: try the network, fall back to the cache on failure. Fresh, but slow on bad networks.</li>
+      <li><strong>Stale-while-revalidate</strong>: show the cache <em>immediately</em>, fetch in the background, then update the screen. The best default for feeds and dashboards: instant and soon fresh.</li>
+      <li><strong>HTTP caching</strong>: <code>Cache-Control: max-age</code>, <code>ETag</code> / <code>If-None-Match</code> → <code>304 Not Modified</code>. OkHttp and URLSession support it if you give them a cache directory; it saves bytes even when you must revalidate.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Cache vs source of truth</span>
+        <p>A cache can be thrown away at any moment. If losing it would lose user data (drafts, unsent messages), it's not a cache: it belongs in the database (lesson 05) and the sync engine (lesson 07).</p>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">Cache keys and per-user data</span>
+        <p>Include everything that changes the response in the key: user ID, locale, image size, API version. And clear per-user caches on logout, or the next person to sign in on the device may see someone else's data.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 260" role="img" aria-label="An image request checks the memory cache first, then the disk cache, then the network via the CDN. Results are written back to disk as bytes and to memory as decoded bitmaps.">
+        <rect class="device" x="8" y="8" width="510" height="244"/>
+        <text class="device-label" x="26" y="30">Phone</text>
+        <g class="node ui" transform="translate(26,100)"><rect width="110" height="52" rx="9"/><text x="55" y="18">List cell</text><text class="sub" x="55" y="36">needs img 300 px</text></g>
+        <g class="node cache" transform="translate(176,40)"><rect width="140" height="52" rx="9"/><text x="70" y="18">Memory LRU</text><text class="sub" x="70" y="36">decoded · ~µs · 64 MB</text></g>
+        <g class="node cache" transform="translate(176,160)"><rect width="140" height="52" rx="9"/><text x="70" y="18">Disk LRU</text><text class="sub" x="70" y="36">bytes · ~5 ms · 250 MB</text></g>
+        <g class="node repo" transform="translate(356,100)"><rect width="140" height="52" rx="9"/><text x="70" y="18">Decoder</text><text class="sub" x="70" y="36">downsample off main</text></g>
+        <g class="node cdn" transform="translate(570,100)"><rect width="140" height="52" rx="9"/><text x="70" y="18">CDN</text><text class="sub" x="70" y="36">?w=300 · 200–800 ms</text></g>
+        <path class="edge" d="M136 116 L174 70" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="140" y="80">1 hit?</text>
+        <path class="edge" d="M246 92 V158" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="276" y="130">2 miss</text>
+        <path class="edge dashed" d="M316 186 C 420 230, 560 210, 600 154" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="470" y="232">3 miss → download</text>
+        <path class="edge accent" d="M570 126 H498" marker-end="url(#sd-arrow-accent)"/>
+        <path class="edge accent" d="M356 140 L318 176" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="350" y="176">save bytes</text>
+        <path class="edge accent" d="M356 112 L318 76" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="350" y="80">save bitmap</text>
+      </svg>
+      <div class="legend" data-items="ui cache repo cdn"></div>
+      <figcaption>Figure 1 — Memory → disk → network, writing results back on the way. Each level is about 1,000× faster than the next.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+
+    <!-- 3a. Image cache -->
+    <div class="sim" id="ic-sim">
+      <div class="sim-head">
+        <h3>Scroll a photo feed through a two-level cache</h3>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm btn-primary" id="ic-play">▶ Scroll</button>
+        <button type="button" class="btn btn-sm" id="ic-lowmem">Low-memory warning</button>
+        <button type="button" class="btn btn-sm" id="ic-kill">Kill &amp; relaunch app</button>
+        <button type="button" class="btn btn-sm" id="ic-reset">Reset</button>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Memory cache <output for="ic-mem"></output></span>
+            <input type="range" id="ic-mem" min="8" max="256" step="8" value="64" data-unit=" MB"></label>
+          <label class="ctl"><span class="ctl-label">Disk cache <output for="ic-disk"></output></span>
+            <input type="range" id="ic-disk" min="0" max="500" step="25" value="250" data-unit=" MB"></label>
+          <label class="ctl"><span class="ctl-label">Network</span>
+            <select id="ic-net"><option value="wifi">Wi-Fi</option><option value="4g" selected>4G</option><option value="3g">3G</option></select></label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="ic-sized" checked> Request sized images from CDN</label>
+            <label class="check"><input type="checkbox" id="ic-down" checked> Decode at display size</label>
+          </div>
+        </div>
+        <div class="ic-grid">
+          <div class="feed-phone" id="ic-phone" aria-label="Simulated feed"></div>
+          <div>
+            <div class="stats" style="margin-top: 0">
+              <div class="stat"><span class="stat-label">From memory</span><span class="stat-value ok" id="ic-m">—</span></div>
+              <div class="stat"><span class="stat-label">From disk</span><span class="stat-value warn" id="ic-d">—</span></div>
+              <div class="stat"><span class="stat-label">From network</span><span class="stat-value bad" id="ic-n">—</span></div>
+              <div class="stat"><span class="stat-label">Avg image wait</span><span class="stat-value" id="ic-wait">—</span></div>
+              <div class="stat"><span class="stat-label">Data downloaded</span><span class="stat-value" id="ic-data">—</span></div>
+            </div>
+            <div class="meter-row"><span>Memory used</span><div class="meter"><span id="ic-mem-bar" style="background: var(--c-cache)"></span></div><span id="ic-mem-txt" class="mono"></span></div>
+            <div class="meter-row"><span>Disk used</span><div class="meter"><span id="ic-disk-bar" style="background: var(--c-storage)"></span></div><span id="ic-disk-txt" class="mono"></span></div>
+            <ul id="ic-log"></ul>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 3b. Data cache policy -->
+    <div class="sim" id="cp-sim">
+      <div class="sim-head">
+        <h3>Cache-first vs network-first vs stale-while-revalidate</h3>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="cp-reset">Reset</button>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <div class="ctl"><span class="ctl-label">Policy</span>
+            <div class="seg" id="cp-policy" role="group" aria-label="Cache policy">
+              <button type="button" data-v="cache" aria-pressed="false">Cache-first</button>
+              <button type="button" data-v="network" aria-pressed="false">Network-first</button>
+              <button type="button" data-v="swr" aria-pressed="true">Stale-while-revalidate</button>
+            </div>
+          </div>
+          <div class="ctl"><span class="ctl-label">Network</span>
+            <div class="seg" id="cp-net" role="group" aria-label="Network">
+              <button type="button" data-v="fast" aria-pressed="true">Fast</button>
+              <button type="button" data-v="slow" aria-pressed="false">Slow (3 s)</button>
+              <button type="button" data-v="offline" aria-pressed="false">Offline</button>
+            </div>
+          </div>
+          <label class="ctl"><span class="ctl-label">TTL for cache-first <output for="cp-ttl"></output></span>
+            <input type="range" id="cp-ttl" min="5" max="120" step="5" value="30" data-unit=" s"></label>
+          <div class="btn-row" style="align-self: end">
+            <button type="button" class="btn btn-sm btn-primary" id="cp-open">Open screen</button>
+            <button type="button" class="btn btn-sm" id="cp-change">Server data changes</button>
+          </div>
+        </div>
+        <ul class="opens" id="cp-opens" aria-live="polite"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>A <strong>stale-while-revalidate</strong> repository with a small in-memory LRU: emit the cached value at once, then fetch, save and emit the fresh one. For images, use the platform library (Coil, Kingfisher/Nuke, cached_network_image, expo-image) rather than writing your own.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="SwrRepository.kt" data-note="Coroutines Flow. The UI collects the flow and renders each emission.">
+        import android.util.LruCache
+        import kotlinx.coroutines.flow.Flow
+        import kotlinx.coroutines.flow.flow
+
+        data class Cached<T>(val value: T, val savedAt: Long)
+
+        interface DiskCache<T> {                    // Room table or files in cacheDir
+            suspend fun read(key: String): Cached<T>?
+            suspend fun write(key: String, value: Cached<T>)
+        }
+
+        class SwrRepository<T : Any>(
+            private val disk: DiskCache<T>,
+            private val fetch: suspend (key: String) -> T,
+            maxEntries: Int = 100,
+            private val clock: () -> Long = System::currentTimeMillis,
+        ) {
+            private val memory = LruCache<String, Cached<T>>(maxEntries)   // level 1
+
+            // Emits the cached value immediately (if any), then the fresh one.
+            fun get(key: String, maxAgeMs: Long = 30_000): Flow<T> = flow {
+                val cached = memory.get(key) ?: disk.read(key)?.also { memory.put(key, it) }  // level 2
+                if (cached != null) emit(cached.value)
+                if (cached == null || clock() - cached.savedAt > maxAgeMs) {
+                    try {
+                        val fresh = Cached(fetch(key), clock())            // level 3: network
+                        memory.put(key, fresh)
+                        disk.write(key, fresh)
+                        emit(fresh.value)
+                    } catch (e: Exception) {
+                        if (cached == null) throw e                        // nothing to show: surface the error
+                        // otherwise keep showing the cached value (offline / flaky network)
+                    }
+                }
+            }
+
+            fun clearMemory() = memory.evictAll()   // call from onTrimMemory / on logout
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="SWRRepository.swift" data-note="Swift concurrency. Consume with: for try await value in repo.get(\"feed\") { ... }">
+        import Foundation
+
+        struct Cached<T: Sendable>: Sendable { let value: T; let savedAt: Date }
+
+        protocol DiskCache<T>: Sendable {
+            associatedtype T: Sendable
+            func read(_ key: String) async -> Cached<T>?
+            func write(_ key: String, _ value: Cached<T>) async
+        }
+
+        actor SWRRepository<T: Sendable, Disk: DiskCache> where Disk.T == T {
+            private var memory: [String: Cached<T>] = [:]   // level 1 (NSCache if you want auto-purge)
+            private let disk: Disk
+            private let fetch: @Sendable (String) async throws -> T
+
+            init(disk: Disk, fetch: @escaping @Sendable (String) async throws -> T) {
+                self.disk = disk
+                self.fetch = fetch
+            }
+
+            // Yields the cached value immediately (if any), then the fresh one.
+            nonisolated func get(_ key: String, maxAge: TimeInterval = 30) -> AsyncThrowingStream<T, Error> {
+                AsyncThrowingStream { continuation in
+                    let task = Task {
+                        let cached = await self.lookup(key)
+                        if let cached { continuation.yield(cached.value) }
+                        if cached == nil || Date().timeIntervalSince(cached!.savedAt) > maxAge {
+                            do {
+                                let fresh = Cached(value: try await self.fetch(key), savedAt: Date())
+                                await self.store(key, fresh)
+                                continuation.yield(fresh.value)
+                            } catch {
+                                if cached == nil { continuation.finish(throwing: error); return }
+                            }
+                        }
+                        continuation.finish()
+                    }
+                    continuation.onTermination = { _ in task.cancel() }
+                }
+            }
+
+            private func lookup(_ key: String) async -> Cached<T>? {
+                if let hit = memory[key] { return hit }
+                let fromDisk = await disk.read(key)            // level 2
+                if let fromDisk { memory[key] = fromDisk }
+                return fromDisk
+            }
+
+            private func store(_ key: String, _ value: Cached<T>) async {
+                memory[key] = value
+                await disk.write(key, value)
+            }
+
+            func clearMemory() { memory.removeAll() }   // on memory warning / logout
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="swr_repository.dart" data-note="Dart async* streams. In Flutter, consume with StreamBuilder. Images: cached_network_image (memory + disk) with memCacheWidth for downsampling.">
+        import 'dart:collection';
+
+        class Cached<T> {
+          Cached(this.value, this.savedAt);
+          final T value;
+          final DateTime savedAt;
+        }
+
+        abstract interface class DiskCache<T> {
+          Future<Cached<T>?> read(String key);
+          Future<void> write(String key, Cached<T> value);
+        }
+
+        class SwrRepository<T> {
+          SwrRepository(this._disk, this._fetch, {this.maxEntries = 100});
+          final DiskCache<T> _disk;
+          final Future<T> Function(String key) _fetch;
+          final int maxEntries;
+          final _memory = LinkedHashMap<String, Cached<T>>(); // insertion order = LRU order
+
+          // Emits the cached value immediately (if any), then the fresh one.
+          Stream<T> get(String key, {Duration maxAge = const Duration(seconds: 30)}) async* {
+            final cached = _memoryGet(key) ?? await _disk.read(key);
+            if (cached != null) {
+              _memoryPut(key, cached);
+              yield cached.value;
+            }
+            final stale = cached == null || DateTime.now().difference(cached.savedAt) > maxAge;
+            if (!stale) return;
+            try {
+              final fresh = Cached(await _fetch(key), DateTime.now());
+              _memoryPut(key, fresh);
+              await _disk.write(key, fresh);
+              yield fresh.value;
+            } catch (e) {
+              if (cached == null) rethrow; // nothing to show
+            }
+          }
+
+          Cached<T>? _memoryGet(String key) {
+            final v = _memory.remove(key);
+            if (v != null) _memory[key] = v; // move to most-recent end
+            return v;
+          }
+
+          void _memoryPut(String key, Cached<T> v) {
+            _memory.remove(key);
+            _memory[key] = v;
+            if (_memory.length > maxEntries) _memory.remove(_memory.keys.first); // evict LRU
+          }
+
+          void clearMemory() => _memory.clear();
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="swr.ts" data-note="React Native. TanStack Query (react-query) implements this policy for you (staleTime, persistQueryClient); this shows the mechanics.">
+        type Cached<T> = { value: T; savedAt: number };
+
+        interface DiskCache<T> {                 // MMKV / SQLite / AsyncStorage
+          read(key: string): Promise<Cached<T> | null>;
+          write(key: string, value: Cached<T>): Promise<void>;
+        }
+
+        export class SwrRepository<T> {
+          private memory = new Map<string, Cached<T>>(); // Map keeps insertion order → LRU
+
+          constructor(
+            private disk: DiskCache<T>,
+            private fetcher: (key: string) => Promise<T>,
+            private maxEntries = 100,
+          ) {}
+
+          // Calls onValue with the cached value immediately (if any), then with the fresh one.
+          async get(key: string, onValue: (v: T) => void, maxAgeMs = 30_000): Promise<void> {
+            const cached = this.memoryGet(key) ?? (await this.disk.read(key));
+            if (cached) {
+              this.memoryPut(key, cached);
+              onValue(cached.value);
+            }
+            if (cached && Date.now() - cached.savedAt <= maxAgeMs) return;
+            try {
+              const fresh = { value: await this.fetcher(key), savedAt: Date.now() };
+              this.memoryPut(key, fresh);
+              await this.disk.write(key, fresh);
+              onValue(fresh.value);
+            } catch (e) {
+              if (!cached) throw e;   // nothing to show: surface the error
+            }
+          }
+
+          private memoryGet(key: string) {
+            const v = this.memory.get(key);
+            if (v) { this.memory.delete(key); this.memory.set(key, v); }
+            return v;
+          }
+
+          private memoryPut(key: string, v: Cached<T>) {
+            this.memory.delete(key);
+            this.memory.set(key, v);
+            if (this.memory.size > this.maxEntries) this.memory.delete(this.memory.keys().next().value!);
+          }
+
+          clearMemory() { this.memory.clear(); } // on memory warning (AppState / native event) or logout
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="policies.js" data-run>
+        // What does the user see on open, per policy and network?
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        async function open(policy, net, cache) {
+          const t0 = performance.now(), shown = [];
+          const fetchFresh = async () => {
+            if (net === 'offline') throw new Error('offline');
+            await sleep(net === 'slow' ? 300 : 30);   // scaled down: 3 s → 300 ms
+            return 'v2';
+          };
+          const show = (what) => shown.push(`${what} @${Math.round(performance.now() - t0)}ms`);
+          if (policy === 'cache-first' && cache) show('cache ' + cache);
+          else if (policy === 'network-first') {
+            try { show('fresh ' + (await fetchFresh())); } catch { show(cache ? 'cache ' + cache : 'ERROR'); }
+          } else if (policy === 'swr') {
+            if (cache) show('cache ' + cache);
+            try { show('fresh ' + (await fetchFresh())); } catch { /* keep cache */ }
+          } else {
+            try { show('fresh ' + (await fetchFresh())); } catch { show('ERROR'); }
+          }
+          return shown.join(' → ');
+        }
+
+        for (const net of ['fast', 'slow', 'offline'])
+          for (const policy of ['cache-first', 'network-first', 'swr'])
+            console.log(net.padEnd(8), policy.padEnd(14), await open(policy, net, 'v1'));
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Cache-first (TTL)</td><td>Rarely changing data: config, catalogues, profiles</td><td>Data that must be live (balances, stock)</td><td>Fastest, fewest requests</td><td>Stale until TTL expires</td></tr>
+          <tr><td>Network-first</td><td>Freshness matters most (order status)</td><td>Bad networks: users wait for the timeout</td><td>Always fresh when online</td><td>Slow; spinner on every open</td></tr>
+          <tr><td>Stale-while-revalidate</td><td>Feeds, dashboards, lists: most screens</td><td>Showing stale data could mislead (prices at checkout)</td><td>Instant and soon fresh; works offline</td><td>Content can jump when fresh data arrives</td></tr>
+          <tr><td>Large memory cache</td><td>Image-heavy apps on capable devices</td><td>Low-end devices</td><td>Smooth scroll-back</td><td>Higher memory → more likely to be killed in background</td></tr>
+          <tr><td>Large disk cache</td><td>Media apps, offline browsing</td><td>Users with nearly full storage</td><td>Fast relaunch, less data</td><td>Storage use; users notice and complain</td></tr>
+          <tr><td>HTTP caching (ETag/304)</td><td>APIs you control, large responses</td><td>Highly personalised responses that change every time</td><td>Saves bytes, standard</td><td>Server must send correct headers</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Design image loading for an infinite feed.</summary>
+      <div class="answer"><p>Request a size variant that fits the cell from the CDN, check a memory LRU of decoded bitmaps, then a disk LRU of bytes, then download; decode and downsample off the main thread; cancel requests for recycled cells; prefetch the next few items; show a placeholder or blurhash while loading. In practice, configure Coil/Kingfisher/cached_network_image/expo-image rather than building it.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Memory cache vs disk cache: what goes where?</summary>
+      <div class="answer"><p>Memory: decoded, ready-to-render objects for what's on or near the screen. Tiny and lost on restart. Disk: compressed bytes and API responses for relaunches and offline use; bigger, slower, and in a directory the OS may purge. Both are sized in bytes with LRU eviction.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What does stale-while-revalidate mean on a mobile screen?</summary>
+      <div class="answer"><p>Show the cached data immediately, start a background refresh, and update the UI when it returns, keeping the cache on failure. Users see content instantly, it's fresh within a second or two, and it still works offline. Add a subtle "updated" indicator or keep the scroll position stable so new data doesn't jump the content.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you react to a low-memory warning?</summary>
+      <div class="answer"><p>Evict memory caches (all or the least important), drop off-screen bitmaps and large in-memory buffers, and avoid allocating big objects. Keep disk caches: they don't count toward memory. Apps that free memory are less likely to be killed in the background, so the user returns to where they left off.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Users report seeing another account's data after switching accounts. What happened?</summary>
+      <div class="answer"><p>Cached data wasn't scoped to the user: cache keys without a user ID, or memory/disk/HTTP caches not cleared on logout. Fix: include the user ID in keys (or use per-user databases/directories), clear all per-user caches and the HTTP cache on logout, cancel in-flight requests, and add a test that logs in as two users in sequence.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-06"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Memory → disk → network, each level about 1,000× slower than the one before.</li>
+      <li>Images: request sized variants and decode at display size. It saves data, memory and time.</li>
+      <li>Stale-while-revalidate is the best default for most screens: instant, fresh soon, works offline.</li>
+      <li>Caches must be safe to lose. User-created data belongs in the database, not a cache.</li>
+      <li>Scope caches per user, clear them on logout, and trim memory caches on low-memory warnings.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     3a. Two-level image cache
+     ------------------------------------------------------------------------
+     Scroll pattern: mostly down, with regular scroll-backs (people look back).
+     For each item that becomes visible:
+       memory hit  → 2 ms
+       disk hit    → 15 ms read + decode
+       network     → latency + bytes / bandwidth, then decode
+     Memory holds decoded bitmaps (size depends on "decode at display size").
+     Disk holds compressed bytes (size depends on "request sized images").
+     Both are LRU caches sized in bytes.
+     ======================================================================== */
+  var NET = { wifi: { lat: 60, bw: 5e6 }, '4g': { lat: 150, bw: 1.5e6 }, '3g': { lat: 450, bw: 0.2e6 } };
+  var VISIBLE = 7;
+
+  function ByteLRU() { this.map = new Map(); this.bytes = 0; }
+  ByteLRU.prototype.get = function (k) { var v = this.map.get(k); if (v === undefined) return undefined; this.map.delete(k); this.map.set(k, v); return v; };
+  ByteLRU.prototype.put = function (k, size, cap) {
+    if (this.map.has(k)) { this.bytes -= this.map.get(k); this.map.delete(k); }
+    if (size > cap) return;
+    this.map.set(k, size); this.bytes += size;
+    while (this.bytes > cap) { var oldest = this.map.keys().next().value; this.bytes -= this.map.get(oldest); this.map.delete(oldest); }
+  };
+  ByteLRU.prototype.clear = function () { this.map.clear(); this.bytes = 0; };
+
+  var st;
+  function val(id) { var e = document.getElementById(id); return e.type === 'checkbox' ? e.checked : e.value; }
+  function sizes() {
+    return { download: val('ic-sized') ? 120e3 : 2.4e6, decoded: val('ic-down') ? 0.36e6 : 12e6 };
+  }
+  function reset() {
+    st = { pos: 0, dir: 1, turnAt: 12, backTo: 4, mem: new ByteLRU(), disk: new ByteLRU(), cells: {}, m: 0, d: 0, n: 0, wait: 0, bytes: 0, count: 0, t: 0 };
+  }
+
+  function requestImage(i, t) {
+    var key = 'img' + i, s = sizes(), memCap = +val('ic-mem') * 1e6, diskCap = +val('ic-disk') * 1e6, net = NET[val('ic-net')];
+    var src, ms;
+    if (st.mem.get(key) !== undefined) { src = 'M'; ms = 2; st.m++; }
+    else if (st.disk.get(key) !== undefined) { src = 'D'; ms = 15 + (val('ic-down') ? 8 : 60); st.d++; st.mem.put(key, s.decoded, memCap); }
+    else {
+      src = 'N'; st.n++;
+      ms = net.lat + s.download / net.bw * 1000 + (val('ic-down') ? 8 : 60);
+      st.bytes += s.download;
+      st.disk.put(key, s.download, diskCap);
+      st.mem.put(key, s.decoded, memCap);
+    }
+    st.count++; st.wait += ms;
+    st.cells[i] = { src: src, readyAt: t + ms / 1000 };
+  }
+
+  function step(dt, t) {
+    st.t = t;
+    // Scroll: 4 items/s, turn back now and then.
+    st.pos += st.dir * 4 * dt;
+    if (st.dir > 0 && st.pos >= st.turnAt) { st.dir = -1; st.backTo = Math.max(0, st.turnAt - 8 - Math.floor(Math.random() * 10)); }
+    else if (st.dir < 0 && st.pos <= st.backTo) { st.dir = 1; st.turnAt = st.pos + 15 + Math.floor(Math.random() * 15); }
+    var first = Math.floor(st.pos);
+    for (var i = first; i < first + VISIBLE; i++) if (!st.cells[i] || st.cells[i].stale) requestImage(i, t);
+    // Cells far off-screen are recycled: next time they come back they must be requested again.
+    Object.keys(st.cells).forEach(function (k) { if (k < first - 2 || k > first + VISIBLE + 2) delete st.cells[k]; });
+    render();
+  }
+
+  var phone = document.getElementById('ic-phone');
+  var rows = [];
+  for (var r = 0; r < VISIBLE; r++) {
+    var row = SD.h('div', { class: 'cell' }, [SD.h('div', { class: 'img' }), SD.h('span', { class: 't' }), SD.h('span', { class: 'src' })]);
+    phone.appendChild(row); rows.push(row);
+  }
+
+  function render() {
+    var first = Math.floor(st.pos);
+    rows.forEach(function (row, k) {
+      var i = first + k, c = st.cells[i];
+      row.querySelector('.t').textContent = 'Photo #' + (i + 1);
+      var img = row.querySelector('.img'), src = row.querySelector('.src');
+      var ready = c && st.t >= c.readyAt;
+      img.className = 'img ' + (ready ? 'loaded' : 'loading');
+      src.className = 'src ' + (c ? c.src : '');
+      src.textContent = c ? { M: 'memory', D: 'disk', N: 'network' }[c.src] : '';
+    });
+    var total = st.m + st.d + st.n;
+    var pct = function (x) { return total ? SD.fmt.pct(x / total, 0) : '—'; };
+    SD.setStat('ic-m', pct(st.m), 'ok'); SD.setStat('ic-d', pct(st.d), 'warn'); SD.setStat('ic-n', pct(st.n), 'bad');
+    var avg = st.count ? st.wait / st.count : 0;
+    SD.setStat('ic-wait', st.count ? SD.fmt.ms(avg) : '—', avg < 50 ? 'ok' : avg < 300 ? 'warn' : 'bad');
+    SD.setStat('ic-data', SD.fmt.bytes(st.bytes), st.bytes > 50e6 ? 'bad' : null);
+    var memCap = +val('ic-mem') * 1e6, diskCap = Math.max(1, +val('ic-disk') * 1e6);
+    document.getElementById('ic-mem-bar').style.width = Math.min(100, st.mem.bytes / memCap * 100) + '%';
+    document.getElementById('ic-mem-txt').textContent = SD.fmt.bytes(st.mem.bytes) + ' / ' + SD.fmt.bytes(memCap);
+    document.getElementById('ic-disk-bar').style.width = Math.min(100, st.disk.bytes / diskCap * 100) + '%';
+    document.getElementById('ic-disk-txt').textContent = SD.fmt.bytes(st.disk.bytes) + ' / ' + SD.fmt.bytes(diskCap);
+  }
+
+  var icLog = new SD.Log(document.getElementById('ic-log'), { max: 15 });
+  var playBtn = document.getElementById('ic-play');
+  var loop = new SD.Loop(step, { el: document.getElementById('ic-sim'), onState: function (r) { playBtn.textContent = r ? '❚❚ Pause' : '▶ Scroll'; } });
+  playBtn.addEventListener('click', function () { loop.toggle(); });
+  document.getElementById('ic-lowmem').addEventListener('click', function () {
+    icLog.add('Low-memory warning: memory cache cleared (' + SD.fmt.bytes(st.mem.bytes) + ' freed); disk cache kept', 'warn', loop.time);
+    st.mem.clear(); render();
+  });
+  document.getElementById('ic-kill').addEventListener('click', function () {
+    icLog.add('App killed and relaunched: memory empty, disk cache survives', 'warn', loop.time);
+    st.mem.clear(); st.cells = {}; st.pos = Math.max(0, st.pos - 12); render();
+  });
+  document.getElementById('ic-reset').addEventListener('click', function () { loop.stop(); reset(); icLog.clear(); render(); });
+  ['ic-sized', 'ic-down'].forEach(function (id) {
+    document.getElementById(id).addEventListener('input', function () {
+      if (id === 'ic-down' && !val('ic-down')) icLog.add('Full-size decoding: each bitmap ≈ 12 MB — the memory cache now holds only a few images', 'bad', loop.time);
+      if (id === 'ic-sized' && !val('ic-sized')) icLog.add('Downloading originals (2.4 MB each) instead of 120 KB variants', 'bad', loop.time);
+    });
+  });
+  reset(); render();
+  icLog.add('Press Scroll. Watch the source badges: memory (green), disk (amber), network (red).', '', 0);
+
+  /* ========================================================================
+     3b. Cache policies
+     ------------------------------------------------------------------------
+     A cached copy (version + savedAt) and a server version. "Open screen"
+     follows the selected policy with real timers for the network:
+       fast = 400 ms, slow = 3 s, offline = fails after 3 s (timeout)
+     ======================================================================== */
+  var cp;
+  function cpReset() {
+    cp = { serverV: 1, cache: { v: 1, savedAt: Date.now() - 60000 }, n: 0 };
+    document.getElementById('cp-opens').innerHTML = '';
+  }
+  function segVal(id) { return SD.$('#' + id + ' button[aria-pressed="true"]').getAttribute('data-v'); }
+  ['cp-policy', 'cp-net'].forEach(function (id) {
+    document.getElementById(id).addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      SD.$$('#' + id + ' button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+    });
+  });
+
+  function openScreen() {
+    var policy = segVal('cp-policy'), net = segVal('cp-net'), ttl = +document.getElementById('cp-ttl').value * 1000;
+    var started = Date.now(), n = ++cp.n;
+    var li = SD.h('li', {}, [SD.h('span', { class: 'tag', text: 'Open #' + n }), SD.h('span', { class: 'what', text: '' }), SD.h('span', { class: 'mono muted', text: '' })]);
+    var list = document.getElementById('cp-opens');
+    list.insertBefore(li, list.firstChild);
+    var events = [];
+    function show(text, cls) {
+      events.push('<span style="color: var(--' + cls + ')">' + SD.esc(text) + ' @' + ((Date.now() - started) / 1000).toFixed(1) + 's</span>');
+      li.children[1].innerHTML = events.join(' → ');
+    }
+    li.children[2].textContent = policy === 'swr' ? 'SWR' : policy === 'cache' ? 'cache-first' : 'network-first';
+    var latency = net === 'fast' ? 400 : 3000;
+    function fetchFresh(cb) {
+      setTimeout(function () {
+        if (net === 'offline') return cb(null);
+        cp.cache = { v: cp.serverV, savedAt: Date.now() };
+        cb(cp.serverV);
+      }, latency);
+    }
+    var fresh = function (v) { return v === cp.serverV; };
+    var age = Date.now() - cp.cache.savedAt;
+    if (policy === 'cache') {
+      if (cp.cache && age < ttl) show('cache v' + cp.cache.v + (fresh(cp.cache.v) ? ' (fresh)' : ' (STALE)'), fresh(cp.cache.v) ? 'ok' : 'warn');
+      else { show('spinner (cache expired)', 'text-3'); fetchFresh(function (v) { show(v ? 'server v' + v : 'error, then cache v' + cp.cache.v, v ? 'ok' : 'bad'); }); }
+    } else if (policy === 'network') {
+      show('spinner', 'text-3');
+      fetchFresh(function (v) { show(v ? 'server v' + v : 'timed out → cache v' + cp.cache.v, v ? 'ok' : 'warn'); });
+    } else {
+      show('cache v' + cp.cache.v + (fresh(cp.cache.v) ? '' : ' (stale)'), fresh(cp.cache.v) ? 'ok' : 'warn');
+      fetchFresh(function (v) { if (v) show('updated to v' + v, 'ok'); else show('offline: keeps cache', 'warn'); });
+    }
+  }
+  document.getElementById('cp-open').addEventListener('click', openScreen);
+  document.getElementById('cp-change').addEventListener('click', function () {
+    cp.serverV++;
+    var list = document.getElementById('cp-opens');
+    list.insertBefore(SD.h('li', {}, [SD.h('span', { class: 'tag', text: 'Server' }), SD.h('span', { text: 'data changed to v' + cp.serverV }), SD.h('span', { text: '' })]), list.firstChild);
+  });
+  document.getElementById('cp-reset').addEventListener('click', cpReset);
+  cpReset();
+
+  /* ========================================================================
+     Quiz
+     ======================================================================== */
+  SD.quiz('#quiz-06', {
+    questions: [
+      {
+        q: 'What happens to the memory cache and the disk cache when the OS kills the app?',
+        options: ['Both survive', 'Memory is lost, disk survives', 'Disk is lost, memory survives', 'Both are lost'],
+        answer: 1,
+        explain: 'Memory belongs to the process. Disk caches survive restarts (until the OS purges the cache directory under storage pressure).'
+      },
+      {
+        q: 'A feed downloads 4000×3000 originals and shows them at 300×300. What helps most?',
+        options: ['A bigger memory cache', 'Requesting a sized variant from the CDN and decoding at display size', 'Faster Wi-Fi', 'Storing images in the database'],
+        answer: 1,
+        explain: 'You save ~20× the data and ~100× the memory per image. Cache sizes matter far less than not wasting bytes.'
+      },
+      {
+        q: 'Which policy shows content instantly and still becomes fresh, even on a slow network?',
+        options: ['Network-first', 'Cache-first with a long TTL', 'Stale-while-revalidate', 'No caching'],
+        answer: 2,
+        explain: 'SWR shows the cached copy at once and replaces it when the background fetch returns.'
+      },
+      {
+        q: 'The app receives a low-memory warning. What should it do?',
+        options: ['Clear the disk cache', 'Clear memory caches and drop off-screen bitmaps', 'Ignore it', 'Log the user out'],
+        answer: 1,
+        explain: 'Disk doesn\'t count toward memory. Freeing memory makes the app less likely to be killed.'
+      },
+      {
+        q: 'Why must per-user caches be cleared on logout?',
+        options: ['To save storage', 'Otherwise the next account on the device may see the previous user\'s data', 'App stores require it', 'To make login faster'],
+        answer: 1,
+        explain: 'Cache keys without the user ID, or caches left behind, leak data between accounts.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

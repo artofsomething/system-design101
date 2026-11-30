@@ -1,0 +1,726 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>03 · The Networking Layer — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .outcome { display: flex; height: 22px; border-radius: 6px; overflow: hidden; margin-top: var(--s-3); border: 1px solid var(--border); font-size: 11px; font-weight: 600; }
+    .outcome span { display: grid; place-items: center; color: var(--surface); transition: width var(--dur); white-space: nowrap; overflow: hidden; }
+    .pg-cols { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: var(--s-3); margin-top: var(--s-4); }
+    .pg-col h4 { margin: 0 0 var(--s-2); font-size: var(--fs-sm); }
+    .pg-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 3px; max-height: 330px; overflow-y: auto; }
+    .pg-list li { font-family: var(--font-mono); font-size: 12px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); display: flex; justify-content: space-between; }
+    .pg-list li.dup { border-color: var(--bad); background: var(--bad-soft); color: var(--bad); }
+    .pg-list li.new { border-color: var(--ok); }
+    .pg-list li.gone { opacity: 0.45; text-decoration: line-through; }
+    .pg-list li .pg { color: var(--text-3); font-size: 10px; }
+    @media (max-width: 700px) { .pg-cols { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body data-root="../" data-lesson="03">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Every mobile app has a <strong>networking layer</strong>: the code between your repositories and the radio. On a phone, the network is slow, lossy and sometimes absent, and requests die when the user walks into an elevator. A good networking layer makes those failures boring: requests time out instead of hanging, safe requests retry without a stampede, lists paginate without duplicates, and the app knows when it's offline.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">📦</span>
+      <div><span class="title">Analogy: a courier service</span>
+        <p>You don't drive every parcel yourself. A courier (the networking layer) knows the routes, gives up on a delivery after a set time, tries again a bit later instead of immediately, never delivers the same payment twice, and tells you when the roads are closed. Your shop (the repository) just says "send this" and gets a clear result back.</p>
+      </div>
+    </div>
+
+    <h3>Structure</h3>
+    <ul>
+      <li><strong>One shared HTTP client</strong> per app (OkHttp, URLSession, <code>http</code>/dio, fetch/axios). It owns connection pooling, so creating a new client per request throws away keep-alive and costs a full handshake every time (see System Design lesson 04).</li>
+      <li><strong>Interceptors / middleware</strong> for cross-cutting work: auth headers and token refresh, retries, logging, metrics, compression, request IDs.</li>
+      <li><strong>Typed API definitions</strong> (Retrofit, Ktor, Codable + async functions, generated OpenAPI clients) and a <strong>result type</strong> that distinguishes network errors, HTTP errors and decoding errors.</li>
+    </ul>
+
+    <h3>Timeouts</h3>
+    <p>Defaults are often too long (or infinite). Set a <strong>connect timeout</strong> (can we reach the server?), a <strong>read timeout</strong> (time between bytes) and an overall <strong>call timeout</strong> (the whole request, including retries). A user will not wait 60 seconds; they need an error and a "retry" button after ~10–20 seconds, or a cached answer straight away.</p>
+
+    <h3>Retries</h3>
+    <ul>
+      <li>Retry only <strong>idempotent</strong> requests automatically (GET, PUT, DELETE, or POST with an idempotency key). Retrying a plain POST can create two orders.</li>
+      <li>Retry on transient errors: timeouts, connection resets, 502/503/504, 429 (respecting <code>Retry-After</code>). Don't retry 400/401/403/404.</li>
+      <li>Use <strong>exponential backoff with jitter</strong> and a cap of 2–3 attempts. Immediate retries on a congested network make it worse and multiply load on your backend when it is already struggling.</li>
+    </ul>
+
+    <h3>Pagination</h3>
+    <ul>
+      <li><strong>Offset/limit</strong> (<code>?offset=20&amp;limit=20</code>): simple, allows jumping to page N, but when items are inserted or deleted between requests, you get <em>duplicates or skipped items</em>, and large offsets are slow in the database.</li>
+      <li><strong>Cursor</strong> (<code>?after=post_123&amp;limit=20</code>): the server returns an opaque cursor pointing after the last item. Stable under inserts and deletes, fast at any depth. The right default for feeds and chats.</li>
+      <li>Prefetch the next page before the user hits the bottom (e.g. at 70% scroll), and cancel requests for screens that are gone.</li>
+    </ul>
+
+    <h3>Connectivity</h3>
+    <p>Listen to connectivity changes (<code>ConnectivityManager</code>, <code>NWPathMonitor</code>, <code>connectivity_plus</code>, NetInfo) to show an offline banner, pause prefetching and resume queued work. But "connected" doesn't mean "the internet works" (captive portals, dead Wi-Fi), so let real request failures drive the UI too.</p>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">Retries multiply load</span>
+        <p>3 retries per request on 1M devices means a backend hiccup can turn into 4M requests at once. Backoff, jitter, a retry cap and honouring <code>429</code>/<code>Retry-After</code> are how clients avoid knocking the backend over (System Design Part 4: retry storms).</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 280" role="img" aria-label="The networking layer: a repository calls a typed API client, requests pass through interceptors for auth, retry and logging, then a shared HTTP engine with a connection pool, over the network to the API. A connectivity monitor informs the repository.">
+        <rect class="device" x="8" y="8" width="520" height="264"/>
+        <text class="device-label" x="26" y="30">App</text>
+        <g class="node repo" transform="translate(26,46)"><rect width="150" height="44" rx="9"/><text x="75" y="15">FeedRepository</text><text class="sub" x="75" y="31">getFeed(cursor)</text></g>
+        <g class="node repo" transform="translate(206,46)"><rect width="150" height="44" rx="9"/><text x="75" y="15">API client</text><text class="sub" x="75" y="31">typed endpoints, Result</text></g>
+        <rect class="zone" x="196" y="104" width="320" height="68" rx="10"/>
+        <text class="zone-label" x="206" y="120">interceptors</text>
+        <g class="node external" transform="translate(206,128)"><rect width="92" height="34" rx="8"/><text x="46" y="17">Auth</text></g>
+        <g class="node external" transform="translate(306,128)"><rect width="92" height="34" rx="8"/><text x="46" y="17">Retry</text></g>
+        <g class="node external" transform="translate(406,128)"><rect width="100" height="34" rx="8"/><text x="50" y="17">Log / metrics</text></g>
+        <g class="node repo" transform="translate(206,190)"><rect width="300" height="44" rx="9"/><text x="150" y="15">Shared HTTP engine</text><text class="sub" x="150" y="31">OkHttp · URLSession · http/dio · fetch — connection pool, timeouts</text></g>
+        <g class="node queue" transform="translate(26,190)"><rect width="150" height="44" rx="9"/><text x="75" y="15">Connectivity</text><text class="sub" x="75" y="31">online / offline / metered</text></g>
+        <path class="edge" d="M176 68 H204" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M281 90 V126" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M298 145 H304" />
+        <path class="edge" d="M398 145 H404" />
+        <path class="edge" d="M456 162 V188" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M101 188 V92" marker-end="url(#sd-arrow)"/>
+        <g class="node api" transform="translate(570,190)"><rect width="140" height="44" rx="9"/><text x="70" y="15">API</text><text class="sub" x="70" y="31">cursor pagination</text></g>
+        <path class="edge dashed" d="M506 212 H568" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="537" y="204">lossy</text>
+        <text class="label muted" x="620" y="60" text-anchor="middle">connect 10 s</text>
+        <text class="label muted" x="620" y="78" text-anchor="middle">read 15 s</text>
+        <text class="label muted" x="620" y="96" text-anchor="middle">call 30 s total</text>
+        <text class="label muted" x="620" y="124" text-anchor="middle">retry: idempotent only,</text>
+        <text class="label muted" x="620" y="142" text-anchor="middle">backoff + jitter, max 3</text>
+      </svg>
+      <div class="legend" data-items="repo queue external api"></div>
+      <figcaption>Figure 1 — Cross-cutting concerns live in interceptors, so every request gets the same timeouts, auth and retry rules.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+
+    <!-- 3a. Flaky network lab -->
+    <div class="sim" id="net-sim">
+      <div class="sim-head">
+        <h3>Flaky-network lab: 1,000 screen loads</h3>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="net-reroll">Re-run</button>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Network</span>
+            <select id="net-profile">
+              <option value="wifi">Wi-Fi (30 ms, 0.5% loss)</option>
+              <option value="4g" selected>4G (80 ms, 2% loss)</option>
+              <option value="3g">3G (300 ms, 6% loss)</option>
+              <option value="edge">Bad signal (800 ms, 15% loss)</option>
+            </select>
+          </label>
+          <label class="ctl"><span class="ctl-label">Requests per screen <output for="net-n"></output></span>
+            <input type="range" id="net-n" min="1" max="8" step="1" value="3"></label>
+          <div class="ctl"><span class="ctl-label">Requests run</span>
+            <div class="seg" id="net-par" role="group" aria-label="Parallel or sequential">
+              <button type="button" data-v="par" aria-pressed="true">In parallel</button>
+              <button type="button" data-v="seq" aria-pressed="false">One after another</button>
+            </div>
+          </div>
+          <label class="ctl"><span class="ctl-label">Timeout per attempt <output for="net-timeout"></output></span>
+            <input type="range" id="net-timeout" min="1" max="30" step="1" value="10" data-unit=" s"></label>
+          <label class="ctl"><span class="ctl-label">Retry policy</span>
+            <select id="net-retry">
+              <option value="none">No retries</option>
+              <option value="immediate">3 immediate retries</option>
+              <option value="backoff" selected>3 retries, backoff + jitter</option>
+            </select>
+          </label>
+        </div>
+        <div class="outcome" id="net-outcome" aria-label="Share of screens that loaded, partially failed, or failed"></div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Screens loaded</span><span class="stat-value" id="net-ok">—</span></div>
+          <div class="stat"><span class="stat-label">p50 time to content</span><span class="stat-value" id="net-p50">—</span></div>
+          <div class="stat"><span class="stat-label">p95 time to content</span><span class="stat-value" id="net-p95">—</span></div>
+          <div class="stat"><span class="stat-label">Users waiting &gt; 10 s</span><span class="stat-value" id="net-slow">—</span></div>
+          <div class="stat"><span class="stat-label">Backend requests / screen</span><span class="stat-value" id="net-load">—</span></div>
+        </div>
+        <p class="muted" id="net-note" style="font-size: var(--fs-sm); margin: var(--s-3) 0 0"></p>
+      </div>
+    </div>
+
+    <!-- 3b. Pagination -->
+    <div class="sim" id="pg-sim">
+      <div class="sim-head">
+        <h3>Offset vs cursor pagination while the feed changes</h3>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="pg-reset">Reset</button>
+      </div>
+      <div class="sim-body">
+        <div class="btn-row">
+          <button type="button" class="btn btn-sm btn-primary" id="pg-next">Load next page (5 items)</button>
+          <button type="button" class="btn btn-sm" id="pg-insert">3 new posts arrive at the top</button>
+          <button type="button" class="btn btn-sm" id="pg-delete">Delete a post you already saw</button>
+        </div>
+        <div class="pg-cols">
+          <div class="pg-col"><h4>Server feed (newest first)</h4><ul class="pg-list" id="pg-server"></ul></div>
+          <div class="pg-col"><h4>Client · offset/limit <span class="badge" id="pg-off-stat"></span></h4><ul class="pg-list" id="pg-offset"></ul></div>
+          <div class="pg-col"><h4>Client · cursor <span class="badge" id="pg-cur-stat"></span></h4><ul class="pg-list" id="pg-cursor"></ul></div>
+        </div>
+        <ul id="pg-log"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>A shared client with explicit timeouts, a retry helper that only retries transient failures with backoff and jitter, and a cursor-paginated feed call, on each platform.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="Network.kt" data-note="OkHttp 5 (okhttp-coroutines artifact for executeAsync) + kotlinx.serialization. Create the OkHttpClient once (DI singleton). With Retrofit, put retries in an interceptor instead.">
+        import kotlinx.coroutines.delay
+        import kotlinx.serialization.Serializable
+        import kotlinx.serialization.json.Json
+        import okhttp3.HttpUrl.Companion.toHttpUrl
+        import okhttp3.OkHttpClient
+        import okhttp3.Request
+        import okhttp3.coroutines.executeAsync   // okhttp-coroutines artifact
+        import java.io.IOException
+        import java.util.concurrent.TimeUnit
+        import kotlin.random.Random
+
+        // One client for the whole app: shared connection pool and keep-alive.
+        val http: OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)      // whole call, including redirects
+            .build()
+
+        class HttpException(val code: Int) : IOException("HTTP $code")
+
+        // Retry transient failures only, with exponential backoff + full jitter.
+        suspend fun <T> withRetry(maxAttempts: Int = 3, block: suspend () -> T): T {
+            var attempt = 0
+            while (true) {
+                try {
+                    return block()
+                } catch (e: IOException) {
+                    val transient = e !is HttpException || e.code == 429 || e.code >= 500
+                    attempt++
+                    if (!transient || attempt >= maxAttempts) throw e
+                    val cap = minOf(8_000L, 500L shl attempt)
+                    delay(Random.nextLong(cap + 1))
+                }
+            }
+        }
+
+        @Serializable data class Post(val id: String, val title: String)
+        @Serializable data class Page(val items: List<Post>, val nextCursor: String? = null)
+
+        private val json = Json { ignoreUnknownKeys = true }   // tolerate new server fields
+
+        // Cursor pagination: GET is idempotent, so it's safe to retry.
+        suspend fun fetchFeed(baseUrl: String, cursor: String?): Page = withRetry {
+            val url = "$baseUrl/feed".toHttpUrl().newBuilder()
+                .addQueryParameter("limit", "20")
+                .apply { if (cursor != null) addQueryParameter("after", cursor) }
+                .build()
+            http.newCall(Request.Builder().url(url).build()).executeAsync().use { resp ->
+                if (!resp.isSuccessful) throw HttpException(resp.code)
+                json.decodeFromString<Page>(resp.body.string())
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="Network.swift" data-note="URLSession + async/await. Create the session once and share it.">
+        import Foundation
+
+        // One session for the whole app: shared connection pool.
+        let session: URLSession = {
+            let config = URLSessionConfiguration.default
+            config.timeoutIntervalForRequest = 15        // max idle time between bytes
+            config.timeoutIntervalForResource = 30       // whole request
+            config.waitsForConnectivity = false          // fail fast; let the UI offer cached data
+            return URLSession(configuration: config)
+        }()
+
+        struct HTTPError: Error { let status: Int }
+
+        // Retry transient failures only, with exponential backoff + full jitter.
+        func withRetry<T>(maxAttempts: Int = 3, _ operation: () async throws -> T) async throws -> T {
+            var attempt = 0
+            while true {
+                do {
+                    return try await operation()
+                } catch {
+                    attempt += 1
+                    let transient: Bool
+                    if let http = error as? HTTPError { transient = http.status == 429 || http.status >= 500 }
+                    else { transient = (error as? URLError) != nil }          // timeouts, lost connection
+                    if !transient || attempt >= maxAttempts || Task.isCancelled { throw error }
+                    let cap = min(8_000, 500 << attempt)
+                    try await Task.sleep(for: .milliseconds(Int.random(in: 0...cap)))
+                }
+            }
+        }
+
+        struct Post: Decodable, Identifiable { let id: String; let title: String }
+        struct Page: Decodable { let items: [Post]; let nextCursor: String? }
+
+        // Cursor pagination: GET is idempotent, so it's safe to retry.
+        func fetchFeed(baseURL: URL, cursor: String?) async throws -> Page {
+            try await withRetry {
+                var components = URLComponents(url: baseURL.appending(path: "feed"), resolvingAgainstBaseURL: false)!
+                components.queryItems = [URLQueryItem(name: "limit", value: "20")]
+                if let cursor { components.queryItems?.append(URLQueryItem(name: "after", value: cursor)) }
+                let (data, response) = try await session.data(from: components.url!)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard (200..<300).contains(status) else { throw HTTPError(status: status) }
+                return try JSONDecoder().decode(Page.self, from: data)
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="network.dart" data-note="Flutter / Dart with package:http. Keep one http.Client for the app (it pools connections).">
+        import 'dart:async';
+        import 'dart:convert';
+        import 'dart:io' show SocketException;
+        import 'dart:math';
+        import 'package:http/http.dart' as http;
+
+        final client = http.Client(); // one client: shared connection pool
+        final _random = Random();
+
+        class HttpError implements Exception {
+          HttpError(this.status);
+          final int status;
+          @override
+          String toString() => 'HTTP $status';
+        }
+
+        // Retry transient failures only, with exponential backoff + full jitter.
+        Future<T> withRetry<T>(Future<T> Function() operation, {int maxAttempts = 3}) async {
+          var attempt = 0;
+          while (true) {
+            try {
+              return await operation();
+            } catch (e) {
+              attempt++;
+              final transient = e is TimeoutException || e is SocketException || e is http.ClientException ||
+                  (e is HttpError && (e.status == 429 || e.status >= 500));
+              if (!transient || attempt >= maxAttempts) rethrow;
+              final cap = min(8000, 500 << attempt);
+              await Future.delayed(Duration(milliseconds: _random.nextInt(cap + 1)));
+            }
+          }
+        }
+
+        class Page {
+          Page(this.items, this.nextCursor);
+          final List<Map<String, dynamic>> items;
+          final String? nextCursor;
+        }
+
+        // Cursor pagination: GET is idempotent, so it's safe to retry.
+        Future<Page> fetchFeed(Uri base, String? cursor) => withRetry(() async {
+              final uri = base.resolve('feed').replace(queryParameters: {
+                'limit': '20',
+                if (cursor != null) 'after': cursor,
+              });
+              final res = await client.get(uri).timeout(const Duration(seconds: 15)); // per-attempt timeout
+              if (res.statusCode < 200 || res.statusCode >= 300) throw HttpError(res.statusCode);
+              final body = jsonDecode(res.body) as Map<String, dynamic>;
+              return Page((body['items'] as List).cast<Map<String, dynamic>>(), body['nextCursor'] as String?);
+            });
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="network.ts" data-note="React Native fetch + AbortController (no extra library). Axios/ky offer the same with interceptors.">
+        class HttpError extends Error {
+          constructor(public status: number) { super(`HTTP ${status}`); }
+        }
+
+        // fetch has no timeout option: abort it ourselves.
+        async function fetchWithTimeout(url: string, ms: number, init: RequestInit = {}): Promise<Response> {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), ms);
+          try {
+            return await fetch(url, { ...init, signal: controller.signal });
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+
+        const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+        // Retry transient failures only, with exponential backoff + full jitter.
+        export async function withRetry<T>(operation: () => Promise<T>, maxAttempts = 3): Promise<T> {
+          for (let attempt = 1; ; attempt++) {
+            try {
+              return await operation();
+            } catch (e) {
+              const transient = !(e instanceof HttpError) || e.status === 429 || e.status >= 500; // network/abort errors are transient
+              if (!transient || attempt >= maxAttempts) throw e;
+              const cap = Math.min(8000, 500 * 2 ** attempt);
+              await sleep(Math.random() * cap);
+            }
+          }
+        }
+
+        type Post = { id: string; title: string };
+        type Page = { items: Post[]; nextCursor: string | null };
+
+        // Cursor pagination: GET is idempotent, so it's safe to retry.
+        export function fetchFeed(baseUrl: string, cursor: string | null): Promise<Page> {
+          return withRetry(async () => {
+            const qs = new URLSearchParams({ limit: '20', ...(cursor ? { after: cursor } : {}) });
+            const res = await fetchWithTimeout(`${baseUrl}/feed?${qs}`, 15000);
+            if (!res.ok) throw new HttpError(res.status);
+            return (await res.json()) as Page;
+          });
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="pagination.js" data-run>
+        // Offset vs cursor while new posts arrive between page requests.
+        let feed = Array.from({ length: 12 }, (_, i) => `post${12 - i}`); // newest first
+        const byOffset = (offset, limit) => feed.slice(offset, offset + limit);
+        const byCursor = (after, limit) => {
+          const start = after ? feed.indexOf(after) + 1 : 0;   // a real server uses (created_at, id) > cursor
+          return feed.slice(start, start + limit);
+        };
+
+        const offsetClient = [...byOffset(0, 5)];
+        const cursorClient = [...byCursor(null, 5)];
+
+        feed = ['post15', 'post14', 'post13', ...feed];        // 3 new posts arrive at the top
+
+        offsetClient.push(...byOffset(5, 5));
+        cursorClient.push(...byCursor(cursorClient.at(-1), 5));
+
+        const dups = (list) => list.filter((x, i) => list.indexOf(x) !== i);
+        console.log('offset page 2:', offsetClient.slice(5).join(', '), '→ duplicates:', dups(offsetClient).join(', ') || 'none');
+        console.log('cursor page 2:', cursorClient.slice(5).join(', '), '→ duplicates:', dups(cursorClient).join(', ') || 'none');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Short timeouts (5–10 s)</td><td>Interactive screens with a cache to fall back on</td><td>Large uploads/downloads on slow networks</td><td>Fast feedback, user can retry or see cached data</td><td>More failures on genuinely slow networks</td></tr>
+          <tr><td>Long timeouts (30 s+)</td><td>Uploads, background sync</td><td>A user staring at a spinner</td><td>Fewer false failures</td><td>Users give up long before</td></tr>
+          <tr><td>Automatic retries with backoff</td><td>Idempotent reads and keyed writes</td><td>Non-idempotent POSTs without keys</td><td>Hides transient failures</td><td>Adds latency; multiplies backend load if uncapped</td></tr>
+          <tr><td>Offset pagination</td><td>Static data, admin tables, "jump to page 7"</td><td>Feeds, chats, anything changing while scrolling</td><td>Simple, random access</td><td>Duplicates/skips on change; slow at large offsets</td></tr>
+          <tr><td>Cursor pagination</td><td>Feeds, timelines, chat history</td><td>You need arbitrary page jumps</td><td>Stable under inserts/deletes, fast at any depth</td><td>No random access; cursor must be opaque and stable</td></tr>
+          <tr><td>Parallel requests per screen</td><td>Independent data (profile + posts)</td><td>Request B needs data from A</td><td>Lower total latency</td><td>One failure can still break the screen; aggregate on a BFF instead</td></tr>
+          <tr><td>REST vs GraphQL vs gRPC</td><td>REST default; GraphQL for many screens with varied data needs; gRPC for streaming/internal</td><td>—</td><td>REST: cacheable, simple. GraphQL: fetch exactly what a screen needs. gRPC: typed, compact</td><td>GraphQL: caching and server cost. gRPC: harder from browsers, tooling on mobile</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How would you design the networking layer of a mobile app?</summary>
+      <div class="answer"><p>One shared HTTP client (connection pooling), configured timeouts, interceptors for auth, retry, logging and metrics, typed API definitions returning a result type that separates network, HTTP and decoding errors, JSON decoding that ignores unknown fields, and a connectivity monitor. Repositories call this layer; screens never do.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Which requests is it safe to retry automatically?</summary>
+      <div class="answer"><p>Idempotent ones: GET, PUT, DELETE, and POST/PATCH that carry an idempotency key the server deduplicates. Retry only on transient errors (timeouts, connection loss, 5xx, 429 with Retry-After), cap the attempts, and use exponential backoff with jitter.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Why do users see duplicate posts when scrolling a feed, and how do you fix it?</summary>
+      <div class="answer"><p>Offset pagination: new posts inserted at the top shift every item down, so the next offset page repeats items already shown (deletes cause skips). Use cursor pagination: the server returns a cursor encoding the last item's sort key (e.g. created_at + id), and the next request asks for items after it. Also de-duplicate by ID on the client as a safety net.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> A screen makes six API calls in a row and is slow on 3G. What do you do?</summary>
+      <div class="answer"><p>Sequential round trips multiply latency. Run independent calls in parallel, show cached data immediately, and ideally replace them with one screen-specific endpoint (a backend-for-frontend or a GraphQL query) that aggregates on the server, where round trips cost ~1 ms instead of ~300 ms. Lesson 12 covers BFFs.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Your backend had a 2-minute outage, and when it came back it immediately fell over again. What did the clients do wrong?</summary>
+      <div class="answer"><p>Every device retried on a fixed schedule (or immediately) and all reconnected at the same instant: a thundering herd amplified by retries. Clients need exponential backoff with jitter, a retry cap, respect for 429/503 + Retry-After, and ideally a client-side circuit breaker that stops calling for a while after repeated failures. Server-side, load shedding and rate limiting protect the recovery.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-03"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Use one shared HTTP client with explicit connect, read and total timeouts.</li>
+      <li>Retry only idempotent requests on transient errors, with exponential backoff, jitter and a cap.</li>
+      <li>Cursor pagination stays correct when the feed changes; offset pagination duplicates and skips.</li>
+      <li>Fewer round trips beat faster round trips on mobile: parallelise, cache, or aggregate on the server.</li>
+      <li>Listen to connectivity, but let real request failures drive the UI too.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     3a. Flaky-network lab (Monte Carlo)
+     ------------------------------------------------------------------------
+     One attempt of one request:
+       - with probability `loss`, the request is lost and only ends at the timeout
+       - otherwise latency = 2 × RTT + server time (log-normal ~120 ms) + transfer,
+         and with probability `spike` the network stalls (latency × 6)
+       - if latency > timeout, it fails at the timeout
+     Retry policies: none, immediate (no wait), backoff (0.5 s × 2^n, full jitter).
+     A screen needs all its requests; parallel = slowest one, sequential = sum.
+     ======================================================================== */
+  var PROFILES = {
+    wifi: { rtt: 0.03, loss: 0.005, spike: 0.01, bw: 2e6 },
+    '4g': { rtt: 0.08, loss: 0.02, spike: 0.03, bw: 1e6 },
+    '3g': { rtt: 0.3, loss: 0.06, spike: 0.08, bw: 150e3 },
+    edge: { rtt: 0.8, loss: 0.15, spike: 0.15, bw: 30e3 }
+  };
+  var PAYLOAD = 30e3; // bytes per response
+  var seed = 1;
+
+  function segVal(id) { return SD.$('#' + id + ' button[aria-pressed="true"]').getAttribute('data-v'); }
+  function segWire(id, cb) {
+    document.getElementById(id).addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      SD.$$('#' + id + ' button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+      cb();
+    });
+  }
+
+  function runLab() {
+    var p = PROFILES[document.getElementById('net-profile').value];
+    var n = +document.getElementById('net-n').value;
+    var par = segVal('net-par') === 'par';
+    var timeout = +document.getElementById('net-timeout').value;
+    var policy = document.getElementById('net-retry').value;
+    var rng = SD.rng(seed);
+    var maxAttempts = policy === 'none' ? 1 : 4;
+
+    function attempt() {
+      if (rng.chance(p.loss)) return { ok: false, t: timeout };
+      var t = 2 * p.rtt + 0.12 * Math.exp(0.5 * rng.normal(0, 1)) + PAYLOAD / p.bw;
+      if (rng.chance(p.spike)) t *= 6;
+      return t > timeout ? { ok: false, t: timeout } : { ok: true, t: t };
+    }
+    function request() {
+      var total = 0, tries = 0;
+      for (var a = 0; a < maxAttempts; a++) {
+        tries++;
+        var r = attempt();
+        total += r.t;
+        if (r.ok) return { ok: true, t: total, tries: tries };
+        if (policy === 'backoff' && a < maxAttempts - 1) total += rng.range(0, 0.5 * Math.pow(2, a + 1));
+      }
+      return { ok: false, t: total, tries: tries };
+    }
+
+    var times = [], ok = 0, partial = 0, fail = 0, tries = 0, slow = 0, N = 1000;
+    for (var s = 0; s < N; s++) {
+      var t = 0, good = 0;
+      for (var i = 0; i < n; i++) {
+        var r = request();
+        tries += r.tries;
+        if (r.ok) good++;
+        t = par ? Math.max(t, r.t) : t + r.t;
+      }
+      if (good === n) { ok++; times.push(t); } else if (good > 0) partial++; else fail++;
+      if (t > 10) slow++;
+    }
+    times.sort(function (a, b) { return a - b; });
+    var pct = function (q) { return times.length ? times[Math.min(times.length - 1, Math.floor(q * times.length))] : NaN; };
+
+    var okR = ok / N;
+    SD.setStat('net-ok', SD.fmt.pct(okR, 1), okR > 0.99 ? 'ok' : okR > 0.95 ? 'warn' : 'bad');
+    SD.setStat('net-p50', isNaN(pct(0.5)) ? '—' : SD.fmt.ms(pct(0.5) * 1000));
+    SD.setStat('net-p95', isNaN(pct(0.95)) ? '—' : SD.fmt.ms(pct(0.95) * 1000), pct(0.95) > 5 ? 'bad' : pct(0.95) > 2 ? 'warn' : 'ok');
+    SD.setStat('net-slow', SD.fmt.pct(slow / N, 1), slow / N > 0.05 ? 'bad' : slow / N > 0.01 ? 'warn' : 'ok');
+    SD.setStat('net-load', (tries / N).toFixed(2) + ' (' + n + ' needed)', tries / N > n * 1.3 ? 'warn' : null);
+
+    var bar = document.getElementById('net-outcome');
+    bar.innerHTML = '';
+    [[ok, 'var(--ok)', 'loaded'], [partial, 'var(--warn)', 'partly failed'], [fail, 'var(--bad)', 'failed']].forEach(function (x) {
+      if (!x[0]) return;
+      bar.appendChild(SD.h('span', { style: { width: (x[0] / N * 100) + '%', background: x[1] }, text: x[0] / N > 0.08 ? Math.round(x[0] / N * 100) + '% ' + x[2] : '' }));
+    });
+
+    var notes = [];
+    if (policy === 'none' && okR < 0.97) notes.push('Without retries, every lost packet becomes an error screen.');
+    if (policy === 'immediate') notes.push('Immediate retries recover from loss but fire the extra requests at once — no protection for a struggling backend.');
+    if (policy === 'backoff' && okR > 0.98) notes.push('Backoff + jitter recovers most failures at a small latency cost and spreads retries out.');
+    if (!par && n > 2) notes.push('Sequential requests add up their latency: run independent requests in parallel or aggregate them on the server.');
+    if (policy !== 'none' && slow / N > 0.05 && timeout >= 8) notes.push('Retries turn errors into long waits: a lost packet costs a full ' + timeout + ' s timeout before the retry. A shorter per-attempt timeout (try 4–5 s) with retries usually beats one long timeout.');
+    if (timeout > 15) notes.push('Long timeouts make users wait on lost packets; they usually give up before ' + timeout + ' s.');
+    if (timeout < 3 && (document.getElementById('net-profile').value === 'edge' || document.getElementById('net-profile').value === '3g')) notes.push('A very short timeout on a slow network turns slow-but-working requests into failures.');
+    document.getElementById('net-note').textContent = notes.join(' ');
+  }
+  SD.$$('#net-sim input, #net-sim select').forEach(function (e) { e.addEventListener('input', runLab); });
+  segWire('net-par', runLab);
+  document.getElementById('net-reroll').addEventListener('click', function () { seed++; runLab(); });
+  runLab();
+
+  /* ========================================================================
+     3b. Offset vs cursor pagination
+     ------------------------------------------------------------------------
+     The server feed is newest-first. Offset clients ask for feed[offset..];
+     cursor clients ask for "items after <last id I have>". When posts are
+     inserted at the top (or deleted above the cursor), offsets shift but
+     cursors don't.
+     ======================================================================== */
+  var PAGE = 5, feed, nextId, offClient, curClient, offCount, deleted;
+  var pgLog = new SD.Log(document.getElementById('pg-log'), { max: 20 });
+
+  function pgReset() {
+    feed = []; for (var i = 20; i >= 1; i--) feed.push('post' + i);
+    nextId = 21; offClient = []; curClient = []; offCount = 0; deleted = {};
+    pgLog.clear();
+    pgLog.add('Load a page, add new posts, then load the next page.', '');
+    pgRender();
+  }
+
+  function pgNext() {
+    var pageNo = Math.floor(offCount / PAGE) + 1;
+    // Offset: skip what we've already counted.
+    var offPage = feed.slice(offCount, offCount + PAGE);
+    offCount += PAGE;
+    offPage.forEach(function (id) { offClient.push({ id: id, page: pageNo }); });
+    // Cursor: items strictly after the last one we have.
+    var last = curClient.length ? curClient[curClient.length - 1].id : null;
+    var start = last ? indexAfter(last) : 0;
+    feed.slice(start, start + PAGE).forEach(function (id) { curClient.push({ id: id, page: pageNo }); });
+    pgRender();
+    var dups = countDups(offClient);
+    if (dups) pgLog.add('Offset page ' + pageNo + ' repeated ' + dups + ' post(s) you already had', 'bad');
+  }
+
+  // Position right after the cursor. A real server compares (created_at, id),
+  // so it still works if the cursor item itself was deleted.
+  function indexAfter(id) {
+    var n = +id.replace('post', '');
+    for (var i = 0; i < feed.length; i++) if (+feed[i].replace('post', '') < n) return i;
+    return feed.length;
+  }
+
+  function countDups(list) {
+    var seen = {}, d = 0;
+    list.forEach(function (x) { if (seen[x.id]) d++; seen[x.id] = true; });
+    return d;
+  }
+  function missed(list) {
+    // Posts older than the newest the client has, that exist on the server, but the client never received.
+    if (!list.length) return 0;
+    var have = {}; list.forEach(function (x) { have[x.id] = true; });
+    var oldestHave = Math.min.apply(null, list.map(function (x) { return +x.id.replace('post', ''); }));
+    var newestHave = Math.max.apply(null, list.map(function (x) { return +x.id.replace('post', ''); }));
+    return feed.filter(function (id) { var n = +id.replace('post', ''); return n >= oldestHave && n <= newestHave && !have[id]; }).length;
+  }
+
+  function pgRender() {
+    var srv = document.getElementById('pg-server');
+    srv.innerHTML = '';
+    feed.forEach(function (id) { srv.appendChild(SD.h('li', { class: +id.replace('post', '') > 20 ? 'new' : '' }, [id])); });
+    function renderClient(el, list) {
+      el.innerHTML = '';
+      var seen = {};
+      list.forEach(function (x) {
+        var dup = !!seen[x.id];
+        seen[x.id] = true;
+        el.appendChild(SD.h('li', { class: (dup ? 'dup' : '') + (deleted[x.id] ? ' gone' : '') }, [x.id + (dup ? ' (dup)' : ''), SD.h('span', { class: 'pg', text: 'p' + x.page })]));
+      });
+    }
+    renderClient(document.getElementById('pg-offset'), offClient);
+    renderClient(document.getElementById('pg-cursor'), curClient);
+    var od = countDups(offClient), om = missed(offClient), cd = countDups(curClient), cm = missed(curClient);
+    var os = document.getElementById('pg-off-stat'), cs = document.getElementById('pg-cur-stat');
+    os.textContent = od + ' dup · ' + om + ' missed'; os.className = 'badge ' + (od || om ? 'bad' : 'ok');
+    cs.textContent = cd + ' dup · ' + cm + ' missed'; cs.className = 'badge ' + (cd || cm ? 'bad' : 'ok');
+  }
+
+  document.getElementById('pg-next').addEventListener('click', pgNext);
+  document.getElementById('pg-insert').addEventListener('click', function () {
+    for (var i = 0; i < 3; i++) feed.unshift('post' + (nextId++));
+    pgLog.add('3 new posts were published at the top of the feed', 'warn');
+    pgRender();
+  });
+  document.getElementById('pg-delete').addEventListener('click', function () {
+    var seen = curClient.concat(offClient).map(function (x) { return x.id; }).filter(function (id) { return feed.indexOf(id) >= 0; });
+    if (!seen.length) return pgLog.add('Load a page first', 'warn');
+    var victim = seen[0];
+    feed.splice(feed.indexOf(victim), 1);
+    deleted[victim] = true;
+    pgLog.add(victim + ' was deleted on the server: offsets shift up, so the offset client will skip a post', 'warn');
+    pgRender();
+  });
+  document.getElementById('pg-reset').addEventListener('click', pgReset);
+  pgReset();
+
+  /* ========================================================================
+     Quiz
+     ======================================================================== */
+  SD.quiz('#quiz-03', {
+    questions: [
+      {
+        q: 'Why should an app use one shared HTTP client instead of creating one per request?',
+        options: ['It uses less code', 'It keeps a connection pool, so requests reuse warm connections instead of paying for new handshakes', 'Servers reject new clients', 'It makes JSON parsing faster'],
+        answer: 1,
+        explain: 'A new client means new TCP + TLS handshakes every time, which is very costly on high-latency mobile networks.'
+      },
+      {
+        q: 'Which request is NOT safe to retry automatically?',
+        options: ['GET /feed', 'PUT /profile with the full profile', 'POST /orders without an idempotency key', 'DELETE /posts/42'],
+        answer: 2,
+        explain: 'A retried POST may create a second order if the first one actually succeeded. Add an idempotency key, then it becomes safe.'
+      },
+      {
+        q: 'Three new posts are published while a user scrolls an offset-paginated feed. What happens on the next page?',
+        options: ['Nothing changes', 'The user sees 3 posts they already saw again', 'The app crashes', 'The new posts appear at the bottom'],
+        answer: 1,
+        explain: 'Every item shifted down by 3, so offset 5 now starts 3 items earlier. Cursor pagination avoids this.'
+      },
+      {
+        q: 'Why add jitter to retry backoff?',
+        options: ['To make retries faster', 'So that many devices failing together don\'t all retry at the same moment', 'To reduce payload size', 'Because HTTP/2 requires it'],
+        answer: 1,
+        explain: 'Without jitter, synchronized retries arrive as waves that can knock a recovering backend over again.'
+      },
+      {
+        q: 'In the lab, switching 3 requests from parallel to sequential on 3G mostly affects:',
+        options: ['Success rate only', 'Time to content, which roughly adds up instead of taking the slowest', 'Backend load', 'Nothing'],
+        answer: 1,
+        explain: 'Sequential latency is the sum of each round trip. On slow networks, round trips dominate.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,685 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>04 · Mobile Performance — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .perf-grid { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: var(--s-4); margin-top: var(--s-4); }
+    .mini-phone { height: 300px; border: 2px solid var(--text-3); border-radius: 24px; overflow: hidden; position: relative; background: var(--bg); }
+    .mini-phone .list { position: absolute; left: 8px; right: 8px; top: 0; will-change: transform; }
+    .mini-phone .row { height: 52px; margin-bottom: 6px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); display: flex; align-items: center; gap: 8px; padding: 0 8px; font-size: 11px; color: var(--text-2); }
+    .mini-phone .row i { width: 34px; height: 34px; border-radius: 8px; background: color-mix(in srgb, var(--c-ui) 25%, var(--surface)); flex: none; }
+    .task-table td { vertical-align: middle; font-size: var(--fs-sm); }
+    .task-table .seg button { padding: 2px 10px; font-size: var(--fs-xs); }
+    .frames { display: block; width: 100%; height: 170px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+    .start-plot { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); margin-top: var(--s-4); }
+    @media (max-width: 700px) { .perf-grid { grid-template-columns: 1fr; } .mini-phone { height: 200px; } }
+  </style>
+</head>
+<body data-root="../" data-lesson="04">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>On mobile, performance is felt directly: a slow start, a stuttering scroll, an app that drains the battery or gets killed in the background. App stores measure these (Android vitals, Xcode Organizer, Firebase Performance) and they affect ratings and retention. Five metrics matter most: <strong>startup time</strong>, <strong>frame rate (jank)</strong>, <strong>responsiveness (ANRs/hangs)</strong>, <strong>memory</strong> and <strong>battery</strong>, plus <strong>app size</strong>, which decides whether people install at all.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🎞️</span>
+      <div><span class="title">Analogy: a flip book</span>
+        <p>Smooth scrolling is a flip book: the screen shows a new drawing every 16.7 ms (at 60 Hz). The artist (the main thread) must finish each drawing in time. If you also ask the artist to do the taxes between drawings (parse JSON, query the database), some pages aren't ready, the book repeats a page, and the animation stutters. Hand the taxes to an assistant (a background thread).</p>
+      </div>
+    </div>
+
+    <h3>The frame budget</h3>
+    <ul>
+      <li>60 Hz → <strong>16.7 ms</strong> per frame; 90 Hz → 11.1 ms; 120 Hz → <strong>8.3 ms</strong>. All UI work for a frame (input, animation, layout, drawing) must fit.</li>
+      <li>The <strong>main (UI) thread</strong> does this work. Anything else on it (network parsing, disk or database access, image decoding, heavy computation) steals budget and drops frames.</li>
+      <li>Block it long enough and the OS steps in: Android shows <strong>"App Not Responding"</strong> after ~5 s without handling input; iOS reports <strong>hangs</strong> from 250 ms and the watchdog kills apps that block launch too long.</li>
+      <li>Cross-platform: Flutter renders on its UI and raster threads (keep Dart work off the UI isolate with <code>Isolate.run</code>); React Native runs your JS on the JS thread, so heavy JS blocks touch handling and list rendering.</li>
+    </ul>
+
+    <h3>Startup</h3>
+    <ul>
+      <li><strong>Cold start</strong>: process created from scratch. The slowest and most important. <strong>Warm/hot start</strong>: process or activity still in memory.</li>
+      <li>Common culprits: initialising every SDK in <code>Application.onCreate</code> / <code>didFinishLaunching</code>, synchronous disk or network on the main thread, large dependency graphs, blocking on remote config.</li>
+      <li>Fixes: lazy or deferred initialisation, show cached content immediately, Baseline Profiles (Android), fewer dynamic frameworks (iOS), measure with Macrobenchmark / Instruments.</li>
+      <li>Targets: aim for cold start under ~1 s on mid-range devices; Android vitals flags cold starts ≥ 5 s as excessive.</li>
+    </ul>
+
+    <h3>Memory, battery and size</h3>
+    <ul>
+      <li><strong>Memory</strong>: images dominate. A 4000×3000 photo decoded at full size is 48 MB of RAM. Decode at display size, cache with a size cap, and release on low-memory warnings. Background apps with high memory are killed first.</li>
+      <li><strong>Battery</strong>: the cellular radio stays in a high-power state for seconds after each request, so many small requests cost far more than one batched request. GPS, wake locks, polling and animations add up.</li>
+      <li><strong>Size</strong>: every MB lowers install conversion, especially on cellular and in emerging markets. Use App Bundles / app thinning, compress assets, remove unused code and SDKs, and download rarely used features on demand.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Measure on a low-end device</span>
+        <p>A flagship phone hides almost every problem. Keep a cheap Android phone for testing, enable StrictMode (Android) and the Main Thread Checker (iOS), and watch field data (Android vitals, MetricKit, Firebase Performance) because lab results don't show real users' devices.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 250" role="img" aria-label="Timeline of frames at 60 Hz. Each frame has a 16.7 ms budget on the main thread. A JSON parse on the main thread overruns the budget and two frames are dropped; moved to a background thread, the frames stay on time.">
+        <text class="zone-label" x="10" y="18">Main thread, 60 Hz (16.7 ms per frame)</text>
+        <g font-size="10" fill="var(--text-3)">
+          <text x="70" y="40">vsync</text><text x="170" y="40">vsync</text><text x="270" y="40">vsync</text><text x="370" y="40">vsync</text><text x="470" y="40">vsync</text><text x="570" y="40">vsync</text>
+        </g>
+        <g stroke="var(--border-strong)" stroke-dasharray="3 3">
+          <line x1="80" y1="46" x2="80" y2="230"/><line x1="180" y1="46" x2="180" y2="230"/><line x1="280" y1="46" x2="280" y2="230"/><line x1="380" y1="46" x2="380" y2="230"/><line x1="480" y1="46" x2="480" y2="230"/><line x1="580" y1="46" x2="580" y2="230"/>
+        </g>
+        <text class="label" x="10" y="72">Bad</text>
+        <g class="node ui" transform="translate(80,56)"><rect width="60" height="28" rx="5"/><text x="30" y="14">frame 1</text></g>
+        <g class="node push" transform="translate(180,56)"><rect width="240" height="28" rx="5"/><text x="120" y="14">JSON.parse on main thread · 40 ms</text></g>
+        <g class="node ui" transform="translate(420,56)"><rect width="50" height="28" rx="5"/><text x="25" y="14">f2</text></g>
+        <g class="node ui" transform="translate(480,56)"><rect width="60" height="28" rx="5"/><text x="30" y="14">frame 3</text></g>
+        <text class="label" x="300" y="104" text-anchor="middle" fill="var(--bad)">2 frames dropped → visible stutter</text>
+
+        <text class="label" x="10" y="150">Good</text>
+        <g class="node ui" transform="translate(80,134)"><rect width="60" height="28" rx="5"/><text x="30" y="14">frame 1</text></g>
+        <g class="node ui" transform="translate(180,134)"><rect width="60" height="28" rx="5"/><text x="30" y="14">frame 2</text></g>
+        <g class="node ui" transform="translate(280,134)"><rect width="60" height="28" rx="5"/><text x="30" y="14">frame 3</text></g>
+        <g class="node ui" transform="translate(380,134)"><rect width="60" height="28" rx="5"/><text x="30" y="14">frame 4</text></g>
+        <g class="node ui" transform="translate(480,134)"><rect width="60" height="28" rx="5"/><text x="30" y="14">frame 5</text></g>
+        <text class="label" x="10" y="196">Background</text>
+        <g class="node queue" transform="translate(180,180)"><rect width="240" height="28" rx="5"/><text x="120" y="14">JSON parse on a worker thread · 40 ms</text></g>
+        <path class="edge accent" d="M420 194 C 440 194, 460 170, 478 162" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="560" y="200">result posted to main thread</text>
+        <text class="label muted" x="640" y="72" text-anchor="middle">budget overrun</text>
+        <text class="label muted" x="640" y="150" text-anchor="middle">every frame on time</text>
+      </svg>
+      <div class="legend" data-items="ui queue push"></div>
+      <figcaption>Figure 1 — Same work, different thread. Only rendering belongs on the main thread. (Here push colour = blocking work.)</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+
+    <!-- 3a. Frame budget -->
+    <div class="sim" id="fb-sim">
+      <div class="sim-head">
+        <h3>Frame-budget timeline</h3>
+        <span class="hint">Simulated device; the list stutters when frames drop</span>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm btn-primary" id="fb-play">▶ Scroll</button>
+        <button type="button" class="btn btn-sm" id="fb-load">Load feed (parse 2 MB JSON)</button>
+        <button type="button" class="btn btn-sm" id="fb-reset">Reset</button>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <div class="ctl"><span class="ctl-label">Refresh rate</span>
+            <div class="seg" id="fb-hz" role="group" aria-label="Refresh rate">
+              <button type="button" data-v="60" aria-pressed="true">60 Hz</button>
+              <button type="button" data-v="90" aria-pressed="false">90 Hz</button>
+              <button type="button" data-v="120" aria-pressed="false">120 Hz</button>
+            </div>
+          </div>
+          <label class="ctl"><span class="ctl-label">Layout + draw per frame <output for="fb-base"></output></span>
+            <input type="range" id="fb-base" min="2" max="14" step="1" value="5" data-unit=" ms">
+            <span class="help">Higher on low-end devices or complex rows</span></label>
+          <label class="ctl"><span class="ctl-label">Sim speed <output for="fb-speed"></output></span>
+            <input type="range" id="fb-speed" min="0.1" max="1" step="0.05" value="0.35" data-format="x">
+            <span class="help">Slow it down to see individual frames</span></label>
+        </div>
+        <div class="table-wrap">
+          <table class="task-table">
+            <thead><tr><th>Work</th><th>Cost</th><th>When</th><th>Runs on</th></tr></thead>
+            <tbody id="fb-tasks"></tbody>
+          </table>
+        </div>
+        <div class="perf-grid">
+          <div class="mini-phone" aria-hidden="true"><div class="list" id="fb-list"></div></div>
+          <div>
+            <canvas class="frames" id="fb-canvas" aria-label="Bars of main-thread time per frame against the frame budget"></canvas>
+            <div class="stats">
+              <div class="stat"><span class="stat-label">Frames on time</span><span class="stat-value" id="fb-ontime">—</span></div>
+              <div class="stat"><span class="stat-label">Effective FPS</span><span class="stat-value" id="fb-fps">—</span></div>
+              <div class="stat"><span class="stat-label">Longest main-thread block</span><span class="stat-value" id="fb-long">—</span></div>
+            </div>
+          </div>
+        </div>
+        <ul id="fb-log"></ul>
+      </div>
+    </div>
+
+    <!-- 3b. Cold start -->
+    <div class="sim" id="cs-sim">
+      <div class="sim-head">
+        <h3>Cold-start waterfall</h3>
+        <span class="hint">Tick what you defer or optimise</span>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid" id="cs-controls"></div>
+        <svg class="start-plot" id="cs-svg" viewBox="0 0 720 320" role="img" aria-label="Waterfall of cold start phases from process start to first content"></svg>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">First frame</span><span class="stat-value" id="cs-first">—</span></div>
+          <div class="stat"><span class="stat-label">Content visible</span><span class="stat-value" id="cs-content">—</span></div>
+          <div class="stat"><span class="stat-label">Work moved off the critical path</span><span class="stat-value" id="cs-saved">—</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The core fix in every framework: <strong>do heavy work off the main thread and post only the result back</strong>, plus deferring startup work. The JavaScript tab actually blocks this page's main thread so you can count the frames it drops.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="OffMainThread.kt" data-note="Coroutines: Dispatchers.Default for CPU work, Dispatchers.IO for disk/network. Enable StrictMode in debug builds to catch main-thread I/O.">
+        import android.app.Application
+        import android.os.StrictMode
+        import androidx.lifecycle.ProcessLifecycleOwner
+        import androidx.lifecycle.ViewModel
+        import androidx.lifecycle.lifecycleScope
+        import androidx.lifecycle.viewModelScope
+        import kotlinx.coroutines.Dispatchers
+        import kotlinx.coroutines.flow.MutableStateFlow
+        import kotlinx.coroutines.launch
+        import kotlinx.coroutines.withContext
+        import kotlinx.serialization.json.Json
+
+        class FeedViewModel(private val api: FeedApi, private val dao: PostDao) : ViewModel() {
+            val posts = MutableStateFlow<List<Post>>(emptyList())
+
+            fun load() = viewModelScope.launch {              // starts on Main
+                val raw = withContext(Dispatchers.IO) { api.fetchRaw() }                         // network
+                val parsed = withContext(Dispatchers.Default) { Json.decodeFromString<List<Post>>(raw) } // CPU
+                withContext(Dispatchers.IO) { dao.insertAll(parsed) }                            // disk
+                posts.value = parsed                           // back on Main: cheap UI update only
+            }
+        }
+
+        class App : Application() {
+            override fun onCreate() {
+                super.onCreate()
+                if (BuildConfig.DEBUG) {
+                    // Crash/log on disk or network access from the main thread.
+                    StrictMode.setThreadPolicy(StrictMode.ThreadPolicy.Builder().detectAll().penaltyLog().build())
+                }
+                CrashReporter.init(this)                       // needed early: keep on the critical path
+                // Everything else: initialise off the main thread so it can't delay the first frame.
+                // (Check each SDK's docs: a few insist on main-thread init.)
+                ProcessLifecycleOwner.get().lifecycleScope.launch(Dispatchers.Default) {
+                    Analytics.init(this@App)
+                    Ads.init(this@App)
+                }
+            }
+        }
+        // FeedApi, PostDao, CrashReporter, Analytics and Ads stand for your app's own types / SDKs.
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="OffMainThread.swift" data-note="Swift concurrency: nonisolated/detached work runs off the main actor; @MainActor state updates are cheap. Use Instruments (Time Profiler, Hangs) to verify.">
+        import Foundation
+        import UIKit
+
+        struct Post: Decodable, Sendable { let id: String; let title: String }
+
+        @MainActor @Observable
+        final class FeedModel {
+            private(set) var posts: [Post] = []
+
+            func load(from url: URL) async {
+                do {
+                    let (data, _) = try await URLSession.shared.data(from: url)   // async: doesn't block main
+                    let parsed = try await Self.decode(data)                       // CPU work off the main actor
+                    posts = parsed                                                 // cheap UI update on main
+                } catch { /* show error state */ }
+            }
+
+            // nonisolated + async → runs on the cooperative thread pool, not the main thread.
+            nonisolated static func decode(_ data: Data) async throws -> [Post] {
+                try JSONDecoder().decode([Post].self, from: data)
+            }
+        }
+
+        // Downsample big images to the size you display: far less memory and decode time.
+        func downsampledImage(at url: URL, maxPixel: CGFloat) -> UIImage? {
+            let options = [kCGImageSourceShouldCache: false] as CFDictionary
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, options) else { return nil }
+            let thumbOptions = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixel
+            ] as CFDictionary
+            guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions) else { return nil }
+            return UIImage(cgImage: cg)
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="off_main_thread.dart" data-note="Flutter: Isolate.run (Dart 2.19+) or compute() moves CPU work off the UI isolate. Check frames in DevTools' performance view.">
+        import 'dart:convert';
+        import 'dart:isolate';
+        import 'package:flutter/material.dart';
+
+        class Post {
+          Post(this.id, this.title);
+          final String id, title;
+          factory Post.fromJson(Map<String, dynamic> j) => Post(j['id'] as String, j['title'] as String);
+        }
+
+        // Top-level function: runs in a separate isolate (own thread and memory).
+        List<Post> parsePosts(String body) =>
+            (jsonDecode(body) as List).map((e) => Post.fromJson(e as Map<String, dynamic>)).toList();
+
+        Future<List<Post>> loadPosts(Future<String> Function() fetchBody) async {
+          final body = await fetchBody();                     // async I/O doesn't block the UI isolate
+          return Isolate.run(() => parsePosts(body));        // 2 MB parse off the UI thread
+        }
+
+        class Avatar extends StatelessWidget {
+          const Avatar(this.url, {super.key});
+          final String url;
+
+          @override
+          Widget build(BuildContext context) {
+            final px = (48 * MediaQuery.devicePixelRatioOf(context)).round();
+            // cacheWidth decodes at display size: much less memory than the full image.
+            return Image.network(url, width: 48, height: 48, cacheWidth: px, fit: BoxFit.cover);
+          }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="offJsThread.ts" data-note="React Native: your JS runs on one JS thread. Defer work until animations finish, split long work into chunks, and use FlashList/FlatList with fixed item sizes.">
+        import { InteractionManager } from 'react-native';
+
+        type Post = { id: string; title: string };
+
+        // Run after the current animation/transition finishes, so it can't cause jank.
+        export function afterInteractions<T>(work: () => T): Promise<T> {
+          return new Promise((resolve) => {
+            InteractionManager.runAfterInteractions(() => resolve(work()));
+          });
+        }
+
+        // Process a big array in small chunks, yielding between them so touches
+        // and frames get handled. Each chunk should stay well under ~8 ms.
+        export async function processInChunks<T, R>(items: T[], fn: (t: T) => R, chunkSize = 200): Promise<R[]> {
+          const out: R[] = [];
+          for (let i = 0; i < items.length; i += chunkSize) {
+            for (const item of items.slice(i, i + chunkSize)) out.push(fn(item));
+            await new Promise<void>((r) => setTimeout(r, 0)); // yield to the event loop
+          }
+          return out;
+        }
+
+        export async function loadFeed(fetchJson: () => Promise<Post[]>): Promise<Post[]> {
+          const posts = await fetchJson();        // network + JSON parsing happen natively in fetch
+          return afterInteractions(() => processInChunks(posts, (p) => ({ ...p, title: p.title.trim() })));
+        }
+
+        // For truly heavy work (crypto, image processing), move it to native code via a
+        // Turbo Module / JSI library, or a worklet (react-native-worklets / Reanimated).
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="jank.js" data-run>
+        // Count frames for 1 s normally, then 1 s with a 300 ms block on the main thread.
+        function countFrames(ms, blockAt, blockMs) {
+          return new Promise((resolve) => {
+            let frames = 0, longest = 0, last = performance.now(), blocked = false;
+            const start = last;
+            function tick(now) {
+              frames++;
+              longest = Math.max(longest, now - last);
+              last = now;
+              if (!blocked && blockMs && now - start > blockAt) {
+                blocked = true;
+                const until = performance.now() + blockMs;
+                while (performance.now() < until) {} // simulate JSON.parse on the main thread
+              }
+              if (now - start < ms) requestAnimationFrame(tick);
+              else resolve({ frames, longest });
+            }
+            requestAnimationFrame(tick);
+          });
+        }
+
+        const normal = await countFrames(1000);
+        const janky = await countFrames(1000, 300, 300);
+        console.log(`normal: ${normal.frames} frames, longest gap ${normal.longest.toFixed(0)} ms`);
+        console.log(`with a 300 ms block: ${janky.frames} frames, longest gap ${janky.longest.toFixed(0)} ms`);
+        console.log(`dropped ≈ ${normal.frames - janky.frames} frames (the screen froze for ~${janky.longest.toFixed(0)} ms)`);
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Technique</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Background threads / isolates</td><td>Parsing, decoding, DB queries, crypto</td><td>Tiny work where thread hopping costs more than it saves</td><td>Smooth UI, no ANRs/hangs</td><td>Concurrency bugs if state is shared carelessly</td></tr>
+          <tr><td>Lazy / deferred SDK init</td><td>Analytics, ads, non-critical SDKs</td><td>Crash reporting (needed from the first second)</td><td>Much faster cold start</td><td>Early events may need buffering</td></tr>
+          <tr><td>Show cached content first</td><td>Feeds, dashboards, anything revisited</td><td>Data that must be live (balances right after a transfer)</td><td>Instant perceived start</td><td>Stale for a moment; needs a refresh indicator</td></tr>
+          <tr><td>Image downsampling + caches</td><td>Any image-heavy screen</td><td>—</td><td>Big memory and decode savings</td><td>Cache tuning; multiple sizes from the CDN</td></tr>
+          <tr><td>Batching network calls</td><td>Analytics, logs, sync</td><td>User-visible actions that need instant results</td><td>Radio wakes up less often: big battery savings</td><td>Delayed delivery; risk of loss if not persisted</td></tr>
+          <tr><td>Reducing app size (bundles, on-demand features)</td><td>Emerging markets, cellular installs</td><td>Features needed on first launch</td><td>Higher install conversion</td><td>Build complexity; feature downloads can fail</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What causes jank, and how do you fix it?</summary>
+      <div class="answer"><p>A frame takes longer than its budget (16.7 ms at 60 Hz, 8.3 ms at 120 Hz) because the main thread is busy: heavy layout, overdraw, JSON parsing, disk/DB access or image decoding on the main thread, or GC pressure from allocations while scrolling. Fix: move non-UI work to background threads/isolates, decode images at display size off the main thread, flatten view hierarchies, keep list items cheap and stable, and measure with profilers on low-end devices.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What is an ANR / hang?</summary>
+      <div class="answer"><p>Android shows "App Not Responding" when the main thread can't handle input for about 5 seconds (or a broadcast doesn't finish in time). iOS reports hangs when the main thread is blocked for 250 ms or more, and the watchdog kills apps that take too long to launch. Both are caused by blocking work on the main thread: synchronous I/O, locks, or long computations.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How would you reduce a 4-second cold start?</summary>
+      <div class="answer"><p>Measure first (Macrobenchmark/Perfetto, Instruments App Launch). Then: initialise only what the first screen needs and defer the rest; never block on network (remote config, feature flags) at launch: use cached values and refresh in the background; avoid disk I/O on the main thread; slim the DI graph; show cached content immediately; add Baseline Profiles (Android) and reduce dynamic frameworks (iOS). Track cold start in production as a metric.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> An image feed crashes with out-of-memory on low-end devices. Why?</summary>
+      <div class="answer"><p>Images decoded at full resolution: a 12 MP photo is ~48 MB as a bitmap. Decode at the displayed size (Coil/Glide/Kingfisher do this, as do <code>cacheWidth</code> in Flutter and <code>CGImageSourceCreateThumbnailAtIndex</code> on iOS), request smaller variants from the CDN, cap memory caches, recycle list cells, and clear caches on memory warnings.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Your app is in the top battery users list. How do you investigate and fix it?</summary>
+      <div class="answer"><p>Use Android Studio's Energy Profiler / Battery Historian and Xcode's Energy Log / MetricKit to find wake-ups: frequent network calls (each keeps the radio awake for seconds), polling, location updates with high accuracy or no distance filter, wake locks, background tasks that run too often, and animations running off-screen. Fix by batching and deferring network work (WorkManager/BGTaskScheduler with constraints), replacing polling with push, coarser location and geofencing, and stopping work when not visible.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-04"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Each frame has a budget: 16.7 ms at 60 Hz, 8.3 ms at 120 Hz. Only rendering belongs on the main thread.</li>
+      <li>Parsing, disk, database and image decoding go to background threads or isolates; post only results to the UI.</li>
+      <li>Cold start: initialise only what the first screen needs, never block on the network, show cached content.</li>
+      <li>Images are the main memory risk. Decode at display size and cap caches.</li>
+      <li>Battery: batch network calls, avoid polling, and test on low-end devices with field metrics.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     3a. Frame-budget timeline
+     ------------------------------------------------------------------------
+     Simulated vsync at the chosen refresh rate. At each vsync:
+       - if the main thread is still busy (mainBusyUntil > vsync) the frame
+         is DROPPED: the screen repeats the previous frame
+       - otherwise the frame's main-thread work = layout/draw + per-frame
+         tasks that run on main. If it exceeds the budget, the frame is LATE
+         (also missed) and the main thread stays busy into the next vsync.
+     One-off work (the 2 MB JSON parse) on main blocks the thread in one go.
+     The mini phone scrolls only on frames that render, so drops stutter.
+     ======================================================================== */
+  var TASKS = [
+    { id: 'decode', name: 'Decode image for each new row', cost: 18, when: 'every 6th frame while scrolling', perFrame: function (f) { return f % 6 === 0; }, main: true },
+    { id: 'db', name: 'Read row data from the DB', cost: 9, when: 'every frame while scrolling', perFrame: function () { return true; }, main: true },
+    { id: 'analytics', name: 'Log "row viewed" analytics', cost: 2, when: 'every 3rd frame', perFrame: function (f) { return f % 3 === 0; }, main: true },
+    { id: 'json', name: 'Parse 2 MB feed JSON', cost: 140, when: 'once, on "Load feed"', oneOff: true, main: true }
+  ];
+  var hz = 60, st;
+
+  function budget() { return 1000 / hz; }
+  function base() { return +document.getElementById('fb-base').value; }
+
+  function reset() {
+    st = { frame: 0, nextVsync: 0, mainBusyUntil: 0, history: [], ontime: 0, total: 0, longest: 0, offset: 0, bgBusyUntil: 0 };
+    chartDirty = true;
+  }
+
+  function buildTaskTable() {
+    var tb = document.getElementById('fb-tasks');
+    tb.innerHTML = '';
+    TASKS.forEach(function (t) {
+      var seg = SD.h('div', { class: 'seg', role: 'group', 'aria-label': t.name + ' thread' }, [
+        SD.h('button', { type: 'button', 'aria-pressed': String(t.main), text: 'Main', on: { click: function () { t.main = true; buildTaskTable(); } } }),
+        SD.h('button', { type: 'button', 'aria-pressed': String(!t.main), text: 'Background', on: { click: function () { t.main = false; buildTaskTable(); } } })
+      ]);
+      tb.appendChild(SD.h('tr', {}, [SD.h('td', { text: t.name }), SD.h('td', { class: 'mono', text: t.cost + ' ms' }), SD.h('td', { class: 'muted', text: t.when }), SD.h('td', {}, [seg])]));
+    });
+  }
+
+  function step(dt, t) {
+    var tms = t * 1000;
+    while (st.nextVsync <= tms) {
+      var v = st.nextVsync;
+      st.frame++; st.total++;
+      var rec = { work: 0, state: 'ok', blocked: 0 };
+      if (st.mainBusyUntil > v) {
+        rec.state = 'dropped';
+        rec.blocked = Math.min(st.mainBusyUntil - v, budget() * 4);
+      } else {
+        var work = base();
+        if (scrolling) TASKS.forEach(function (task) { if (!task.oneOff && task.main && task.perFrame(st.frame)) work += task.cost; });
+        rec.work = work;
+        if (work > budget()) { rec.state = 'late'; st.mainBusyUntil = v + work; }
+        else { st.ontime++; if (scrolling) st.offset += 3; }
+        st.longest = Math.max(st.longest, work);
+      }
+      st.history.push(rec);
+      if (st.history.length > 90) st.history.shift();
+      st.nextVsync += budget();
+    }
+    chartDirty = true;
+  }
+
+  function loadFeed() {
+    var json = TASKS.filter(function (x) { return x.id === 'json'; })[0];
+    var now = loop.time * 1000;
+    if (json.main) {
+      st.mainBusyUntil = Math.max(st.mainBusyUntil, now) + json.cost;
+      st.longest = Math.max(st.longest, json.cost);
+      log.add('Parsing JSON on the main thread: blocks UI for ' + json.cost + ' ms (≈ ' + Math.round(json.cost / budget()) + ' frames)', 'bad', loop.time);
+    } else {
+      log.add('Parsing JSON on a background thread: frames keep coming', 'ok', loop.time);
+    }
+    if (!loop.running) start();
+  }
+
+  // ---- Rendering: list + frame bars --------------------------------------
+  var listEl = document.getElementById('fb-list');
+  for (var r = 0; r < 60; r++) listEl.appendChild(SD.h('div', { class: 'row' }, [SD.h('i'), 'Post ' + (r + 1)]));
+
+  var canvas = document.getElementById('fb-canvas'), ctx = canvas.getContext('2d'), chartDirty = true;
+  function cssVar(n) { return getComputedStyle(canvas).getPropertyValue(n).trim(); }
+  function draw() {
+    requestAnimationFrame(draw);
+    listEl.style.transform = 'translateY(' + (-(st.offset % (58 * 50))) + 'px)';
+    if (!chartDirty) return;
+    chartDirty = false;
+    var dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+    if (canvas.width !== Math.round(w * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    var maxMs = budget() * 3, padT = 18, padB = 6, plotH = h - padT - padB, n = 90, bw = w / n;
+    var y = function (ms) { return padT + plotH - Math.min(ms, maxMs) / maxMs * plotH; };
+    st.history.forEach(function (rec, i) {
+      var x = (n - st.history.length + i) * bw;
+      if (rec.state === 'dropped') {
+        ctx.fillStyle = cssVar('--bad'); ctx.globalAlpha = 0.25;
+        ctx.fillRect(x + 1, padT, bw - 2, plotH);
+        ctx.globalAlpha = 1;
+      } else {
+        ctx.fillStyle = rec.state === 'late' ? cssVar('--bad') : cssVar('--ok');
+        ctx.fillRect(x + 1, y(rec.work), bw - 2, padT + plotH - y(rec.work));
+      }
+    });
+    // Budget line
+    ctx.strokeStyle = cssVar('--warn'); ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(0, y(budget()) + 0.5); ctx.lineTo(w, y(budget()) + 0.5); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = cssVar('--text-2'); ctx.font = '11px ' + cssVar('--font-sans');
+    ctx.fillText('budget ' + budget().toFixed(1) + ' ms · green = on time · red = late · shaded = dropped (main thread blocked)', 6, 12);
+
+    var recent = st.history.slice(-hz);
+    var okRecent = recent.filter(function (r) { return r.state === 'ok'; }).length;
+    var ratio = st.total ? st.ontime / st.total : 0;
+    SD.setStat('fb-ontime', st.total ? SD.fmt.pct(ratio, 0) : '—', ratio > 0.95 ? 'ok' : ratio > 0.8 ? 'warn' : 'bad');
+    SD.setStat('fb-fps', recent.length ? Math.round(okRecent / recent.length * hz) + ' / ' + hz : '—', okRecent / Math.max(1, recent.length) > 0.95 ? 'ok' : 'warn');
+    SD.setStat('fb-long', st.longest ? Math.round(st.longest) + ' ms' : '—', st.longest > 250 ? 'bad' : st.longest > budget() ? 'warn' : 'ok');
+  }
+
+  var scrolling = false;
+  var log = new SD.Log(document.getElementById('fb-log'), { max: 20 });
+  var playBtn = document.getElementById('fb-play');
+  var loop = new SD.Loop(step, { el: document.getElementById('fb-sim'), speed: 0.35 });
+  function start() { loop.start(); }
+  playBtn.addEventListener('click', function () {
+    scrolling = !scrolling;
+    playBtn.textContent = scrolling ? '❚❚ Stop scrolling' : '▶ Scroll';
+    if (scrolling) start();
+  });
+  document.getElementById('fb-load').addEventListener('click', loadFeed);
+  document.getElementById('fb-reset').addEventListener('click', function () { reset(); log.clear(); });
+  document.getElementById('fb-speed').addEventListener('input', function (e) { loop.speed = +e.target.value; });
+  document.getElementById('fb-hz').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    SD.$$('#fb-hz button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+    hz = +b.getAttribute('data-v');
+    reset();
+    log.add('Refresh rate ' + hz + ' Hz → budget ' + budget().toFixed(1) + ' ms per frame', '', loop.time);
+  });
+  window.addEventListener('sd:theme', function () { chartDirty = true; });
+
+  buildTaskTable();
+  reset();
+  start();
+  draw();
+  log.add('Press Scroll. Then move tasks to Background one by one and watch the bars.', '', 0);
+
+  /* ========================================================================
+     3b. Cold-start waterfall
+     ------------------------------------------------------------------------
+     Phases on the critical path add up to "first frame"; content needs
+     either cached data (fast) or a network round trip. Deferred SDKs move
+     to a lane after the first frame instead of disappearing.
+     ======================================================================== */
+  var PHASES = [
+    { id: 'proc', name: 'Process start + runtime init', ms: 180, fixed: true },
+    { id: 'crash', name: 'Crash reporter init', ms: 40, fixed: true },
+    { id: 'di', name: 'Dependency graph', ms: 120, opt: 'Slim DI graph / lazy injection', saveTo: 40 },
+    { id: 'analytics', name: 'Analytics SDK init', ms: 150, opt: 'Defer analytics', defer: true },
+    { id: 'ads', name: 'Ads SDK init', ms: 300, opt: 'Defer ads SDK', defer: true },
+    { id: 'config', name: 'Fetch remote config (network!)', ms: 700, opt: 'Use cached config, refresh later', defer: true },
+    { id: 'ui', name: 'Inflate / compose first screen', ms: 260, opt: 'Baseline Profiles / AOT warm-up', saveTo: 170 },
+    { id: 'data', name: 'Load feed from network', ms: 900, opt: 'Show cached feed first', saveTo: 60, content: true }
+  ];
+  var csControls = document.getElementById('cs-controls');
+  PHASES.forEach(function (p) {
+    if (p.fixed) return;
+    csControls.appendChild(SD.h('label', { class: 'check' }, [SD.h('input', { type: 'checkbox', id: 'cs-' + p.id, on: { input: renderStart } }), p.opt]));
+  });
+
+  function renderStart() {
+    var svg = document.getElementById('cs-svg');
+    svg.innerHTML = '';
+    var t = 0, rows = [], deferred = [], saved = 0;
+    PHASES.forEach(function (p) {
+      var on = !p.fixed && document.getElementById('cs-' + p.id).checked;
+      if (on && p.defer) { deferred.push(p); saved += p.ms; return; }
+      var ms = on && p.saveTo ? p.saveTo : p.ms;
+      if (on && p.saveTo) saved += p.ms - ms;
+      rows.push({ p: p, start: t, ms: ms, optimised: on });
+      t += ms;
+      if (p.id === 'ui') rows.firstFrame = t;
+    });
+    var firstFrame = rows.firstFrame, content = t;
+    // Deferred work runs after the first frame on a background lane.
+    var dt = firstFrame;
+    deferred.forEach(function (p) { rows.push({ p: p, start: dt, ms: p.ms, deferred: true }); dt += p.ms * 0.6; });
+
+    var maxT = Math.max(2600, content, dt + 400);
+    var L = 230, W = 720 - L - 20, rowH = 30, top = 26;
+    var x = function (ms) { return L + ms / maxT * W; };
+    for (var s = 0; s <= maxT; s += 500) {
+      svg.appendChild(SD.s('line', { x1: x(s), x2: x(s), y1: 16, y2: 310, stroke: 'var(--border)', 'stroke-dasharray': '2 3' }));
+      svg.appendChild(SD.s('text', { x: x(s), y: 12, 'font-size': 10, 'text-anchor': 'middle', fill: 'var(--text-3)', text: s === 0 ? '0' : (s / 1000) + ' s' }));
+    }
+    rows.forEach(function (r, i) {
+      var y = top + i * rowH;
+      svg.appendChild(SD.s('text', { x: 6, y: y + 18, 'font-size': 11, fill: r.deferred ? 'var(--text-3)' : 'var(--text-2)', text: r.p.name + (r.deferred ? ' (after first frame)' : '') }));
+      var color = r.deferred ? 'var(--c-queue)' : r.p.content ? 'var(--c-repo)' : r.p.id === 'config' ? 'var(--c-push)' : 'var(--c-ui)';
+      svg.appendChild(SD.s('rect', { x: x(r.start), y: y + 6, width: Math.max(2, x(r.start + r.ms) - x(r.start)), height: 18, rx: 4, fill: color, opacity: r.deferred ? 0.5 : 0.85 }));
+      svg.appendChild(SD.s('text', { x: x(r.start + r.ms) + 4, y: y + 19, 'font-size': 10, fill: 'var(--text-3)', text: r.ms + ' ms' + (r.optimised ? ' ✓' : '') }));
+    });
+    [[firstFrame, 'first frame', 'var(--accent)'], [content, 'content', 'var(--ok)']].forEach(function (m) {
+      svg.appendChild(SD.s('line', { x1: x(m[0]), x2: x(m[0]), y1: 16, y2: 310, stroke: m[2], 'stroke-width': 1.5 }));
+      svg.appendChild(SD.s('text', { x: x(m[0]) + 3, y: 312, 'font-size': 10.5, 'font-weight': 600, fill: m[2], text: m[1] }));
+    });
+    svg.setAttribute('viewBox', '0 0 720 ' + Math.max(200, top + rows.length * rowH + 16));
+    SD.setStat('cs-first', SD.fmt.ms(firstFrame), firstFrame < 800 ? 'ok' : firstFrame < 1500 ? 'warn' : 'bad');
+    SD.setStat('cs-content', SD.fmt.ms(content), content < 1200 ? 'ok' : content < 2500 ? 'warn' : 'bad');
+    SD.setStat('cs-saved', saved ? SD.fmt.ms(saved) : '0 ms', saved ? 'ok' : null);
+  }
+  renderStart();
+
+  /* ========================================================================
+     Quiz
+     ======================================================================== */
+  SD.quiz('#quiz-04', {
+    questions: [
+      {
+        q: 'What is the frame budget on a 120 Hz display?',
+        options: ['33 ms', '16.7 ms', '8.3 ms', '1 ms'],
+        answer: 2,
+        explain: '1000 ms ÷ 120 frames ≈ 8.3 ms. High refresh rate screens make main-thread work even more costly.'
+      },
+      {
+        q: 'A 140 ms JSON parse runs on the main thread at 60 Hz. What does the user see?',
+        options: ['Nothing; parsing is invisible', 'About 8 frames dropped: a visible freeze', 'The app crashes immediately', 'Higher frame rate'],
+        answer: 1,
+        explain: '140 ÷ 16.7 ≈ 8 frames. The screen can\'t update while the main thread is blocked.'
+      },
+      {
+        q: 'Which change most improves cold start?',
+        options: ['Initialise every SDK in Application.onCreate so they\'re ready', 'Fetch remote config synchronously at launch', 'Defer non-critical SDKs and show cached content first', 'Add a longer splash screen'],
+        answer: 2,
+        explain: 'Only the work the first screen needs belongs on the critical path. A longer splash just hides the delay.'
+      },
+      {
+        q: 'Why do image-heavy feeds run out of memory on low-end phones?',
+        options: ['Images are stored as text', 'Full-resolution photos are decoded into huge bitmaps instead of display-sized ones', 'The CDN is slow', 'Too many API calls'],
+        answer: 1,
+        explain: 'A 12 MP photo decoded at full size takes ~48 MB. Decode at the size you display.'
+      },
+      {
+        q: 'In React Native, why can heavy JavaScript make scrolling and taps feel stuck?',
+        options: ['JavaScript is interpreted', 'Your JS runs on a single JS thread that also handles events and list rendering logic', 'React Native has no threads', 'Because of TypeScript'],
+        answer: 1,
+        explain: 'Long JS tasks delay everything else on the JS thread. Chunk work, defer it, or move it to native/worklets.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

@@ -1,48 +1,48 @@
-# Rendered by the nginx image at startup: ${PORT} is replaced with the value
-# Cloud Run provides. Other $variables are nginx's own and left untouched
-# because the image only substitutes environment variables that exist.
+# Rendered at startup by the nginx image: ${PORT} comes from Cloud Run.
 server {
     listen       ${PORT};
     listen       [::]:${PORT};
     server_name  _;
     root         /usr/share/nginx/html;
     index        index.html;
-
-    # Cloud Run terminates TLS in front of us; don't leak the nginx version.
     server_tokens off;
 
-    # Compress text assets (Cloud Run does not do this for you).
+    # Cloud Run sits behind a proxy on another port: keep redirects relative
+    # (e.g. /system-design → /system-design/) so they don't point at :8080.
+    absolute_redirect off;
+
     gzip            on;
     gzip_vary       on;
     gzip_min_length 1024;
     gzip_types      text/css application/javascript image/svg+xml application/json text/plain;
 
-    # Security headers. The pages use inline <script>/<style> and load nothing
-    # from other origins, so the CSP allows 'self' plus inline only.
+    # Pages use inline scripts/styles and nothing from other origins.
+    # 'unsafe-eval' is needed by the code blocks' "Run" button.
+    set $csp "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     add_header X-Frame-Options "DENY" always;
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" always;
+    add_header Content-Security-Policy $csp always;
 
-    # HTML: always revalidate, so a new deploy shows up immediately.
+    # HTML: always revalidate so a new deploy shows up immediately.
     location ~* \.html$ {
         add_header Cache-Control "no-cache" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;
         add_header X-Frame-Options "DENY" always;
-        add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" always;
+        add_header Content-Security-Policy $csp always;
     }
 
-    # CSS/JS: cache for an hour (file names are not content-hashed, so not
-    # "immutable"; an hour keeps updates reasonably quick).
-    location /assets/ {
+    # CSS/JS: cache for an hour (file names aren't content-hashed).
+    location ~* \.(css|js)$ {
         add_header Cache-Control "public, max-age=3600" always;
         add_header X-Content-Type-Options "nosniff" always;
     }
 
-    # /lessons/ → course map instead of a 403 directory listing.
-    location = /lessons/ {
-        return 302 /index.html;
+    # A course's /lessons/ folder has no index: send people to that course's map.
+    location ~ ^/(system-design|mobile-system-design)/lessons/?$ {
+        return 302 /$1/;
     }
 
     location / {

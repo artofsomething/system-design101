@@ -1,6 +1,5 @@
-# Keep the build context small: only what the Dockerfile copies is needed.
+# Keep the build context small: only the courses, landing page and nginx config are needed.
 .git
 .claude
 .DS_Store
-README.md
-*.md
+**/README.md

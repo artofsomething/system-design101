@@ -1,18 +1,23 @@
-# System Design 101 — static site served by nginx on Google Cloud Run.
+# Learning Hub: both courses in one nginx container for Google Cloud Run.
 #
-# Cloud Run tells the container which port to listen on via $PORT (8080 by
-# default). The official nginx image renders /etc/nginx/templates/*.template
-# with envsubst at startup, so the config picks up $PORT automatically.
+#   /                        index.html (landing page)
+#   /system-design/          system-design/
+#   /mobile-system-design/   mobile-system-design/
+#
+# Cloud Run sets $PORT; the nginx image renders the template with it at startup.
 FROM nginx:1.27-alpine
 
-# Replace the default site with ours.
 RUN rm -f /etc/nginx/conf.d/default.conf
 COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
 
-# Only the course files: no Dockerfile, README, .claude, etc. (see .dockerignore).
+# Only what visitors need (see .dockerignore for what is left out).
 COPY index.html /usr/share/nginx/html/
-COPY assets/ /usr/share/nginx/html/assets/
-COPY lessons/ /usr/share/nginx/html/lessons/
+COPY system-design/index.html /usr/share/nginx/html/system-design/
+COPY system-design/assets/ /usr/share/nginx/html/system-design/assets/
+COPY system-design/lessons/ /usr/share/nginx/html/system-design/lessons/
+COPY mobile-system-design/index.html /usr/share/nginx/html/mobile-system-design/
+COPY mobile-system-design/assets/ /usr/share/nginx/html/mobile-system-design/assets/
+COPY mobile-system-design/lessons/ /usr/share/nginx/html/mobile-system-design/lessons/
 
 # Default for local `docker run`; Cloud Run overrides it.
 ENV PORT=8080

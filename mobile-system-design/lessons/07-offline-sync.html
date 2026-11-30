@@ -1,0 +1,750 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>07 · Offline-First and Sync — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .sync-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: var(--s-3); margin-top: var(--s-4); }
+    .party { border: 1.6px solid var(--c); border-radius: var(--radius-lg); padding: var(--s-3); background: color-mix(in srgb, var(--c) 6%, var(--surface)); }
+    .party.offline { border-style: dashed; }
+    .party h4 { margin: 0 0 var(--s-2); display: flex; justify-content: space-between; align-items: center; gap: var(--s-2); font-size: var(--fs-base); }
+    .field { display: grid; grid-template-columns: 52px 1fr; gap: 6px; align-items: baseline; font-size: var(--fs-sm); padding: 5px 0; border-top: 1px solid var(--border); }
+    .field .k { color: var(--text-3); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.05em; }
+    .field .v { font-weight: 600; word-break: break-word; }
+    .field .meta { display: block; font-weight: 400; font-size: 10.5px; color: var(--text-3); }
+    .pend { color: var(--warn); font-size: 10.5px; font-weight: 650; }
+    .conflict { margin-top: 6px; padding: 6px 8px; border-radius: 8px; background: var(--warn-soft); font-size: var(--fs-xs); }
+    .conflict .btn { margin-top: 4px; }
+    .party .btn-row { margin-top: var(--s-2); }
+    @media (max-width: 760px) { .sync-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body data-root="../" data-lesson="07">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p><strong>Offline-first</strong> means the app reads and writes a local database, and the network is only used to <em>synchronise</em> that database with the server in the background. The app works the same in a tunnel as on Wi-Fi; syncing just happens later. The hard part is not storage: it's what to do when two devices changed the same thing while apart.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">📓</span>
+      <div><span class="title">Analogy: a shared paper notebook, copied</span>
+        <p>You and a colleague each take a photocopy of the team notebook on a trip. You both make changes. Back at the office you merge them into the master copy. If you edited different pages, easy. If you both rewrote the same paragraph, someone has to decide, and the worst outcome is silently throwing away a whole copy because it arrived second.</p>
+      </div>
+    </div>
+
+    <h3>Building blocks</h3>
+    <ul>
+      <li><strong>Single source of truth</strong>: the UI observes only the local database. Network responses are written into it, never straight to the screen (lesson 02).</li>
+      <li><strong>Outbox</strong>: every local change is recorded as a pending operation with a client-generated ID, and pushed later with retries (showcase lesson).</li>
+      <li><strong>Delta sync (pull)</strong>: ask the server for "changes since cursor X" instead of re-downloading everything. The server returns changed rows and a new cursor. Deletions travel as <em>tombstones</em> (a "deleted" flag), or they never reach other devices.</li>
+      <li><strong>Push before or after pull</strong>: push local changes, then pull and merge, so you see the server's resolution of your own writes.</li>
+      <li><strong>Versions</strong>: each record (or each field) carries a version or timestamp so the server can tell "this edit was based on an old copy".</li>
+    </ul>
+
+    <h3>Conflict resolution strategies</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Strategy</th><th>How it works</th><th>What can go wrong</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Last write wins (record)</strong></td><td>The whole record with the newest timestamp replaces the other</td><td>Edits to <em>other fields</em> by the losing device vanish; clock skew picks the wrong winner</td></tr>
+          <tr><td><strong>Server wins / reject stale</strong></td><td>Writes based on an old version are rejected; the client must re-apply on fresh data</td><td>Offline edits get discarded unless the client rebases them</td></tr>
+          <tr><td><strong>Field-level merge</strong></td><td>Track versions per field; apply each edited field; only same-field edits conflict</td><td>A true same-field conflict still needs a rule (usually newest wins)</td></tr>
+          <tr><td><strong>Manual resolution</strong></td><td>Keep both values and ask the user (like Git or Google Docs' "conflict copy")</td><td>Bothers users; needs UI</td></tr>
+          <tr><td><strong>CRDTs</strong></td><td>Data types that merge automatically and deterministically (counters, sets, collaborative text)</td><td>More complex, more metadata; the right tool for collaborative editing (case study 20)</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">Don't trust device clocks</span>
+        <p>Phone clocks drift and users change them. If "last write wins" compares device timestamps, a phone that's five minutes slow loses every conflict. Use server-assigned versions, or hybrid logical clocks, for ordering. The simulation lets you skew a clock.</p>
+      </div>
+    </div>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Pick the strategy per data type</span>
+        <p>A like or a "read" flag: last write wins is fine. A note's title and body: field-level merge. A shared document: CRDT. A bank transfer: no offline writes at all; queue the <em>intent</em> and let the server decide. Libraries help: Realm/Atlas Device Sync, Couchbase Lite, PowerSync, ElectricSQL, WatermelonDB sync, Firestore offline persistence.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 290" role="img" aria-label="Offline-first architecture: the UI reads only the local database. Local writes go to the database and an outbox. A sync engine pushes the outbox to the server and pulls changes since a cursor, merging them into the local database.">
+        <rect class="device" x="8" y="8" width="430" height="274"/>
+        <text class="device-label" x="26" y="30">Device</text>
+        <g class="node ui" transform="translate(26,46)"><rect width="120" height="44" rx="9"/><text x="60" y="22">UI</text></g>
+        <g class="node localdb" transform="translate(186,46)"><rect width="230" height="60" rx="9"/><text x="115" y="18">Local DB (source of truth)</text><text class="sub" x="115" y="36">rows + version per field</text><text class="sub" x="115" y="50">tombstones for deletes</text></g>
+        <g class="node queue" transform="translate(26,140)"><rect width="140" height="52" rx="9"/><text x="70" y="18">Outbox</text><text class="sub" x="70" y="36">op id · field · baseVersion</text></g>
+        <g class="node repo" transform="translate(206,140)"><rect width="210" height="52" rx="9"/><text x="105" y="18">Sync engine</text><text class="sub" x="105" y="36">1 push outbox · 2 pull since cursor</text></g>
+        <g class="node cache" transform="translate(206,222)"><rect width="210" height="40" rx="9"/><text x="105" y="20">sync cursor = "c_1842"</text></g>
+        <path class="edge accent" d="M186 70 H148" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="166" y="62">observe</text>
+        <path class="edge" d="M86 90 V138" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="60" y="116">write</text>
+        <path class="edge" d="M120 90 L230 104" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M166 166 H204" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M311 140 V108" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="350" y="126">merge</text>
+
+        <g class="node api" transform="translate(540,110)"><rect width="170" height="80" rx="10"/><text x="85" y="20">Sync API</text><text class="sub" x="85" y="40">POST /sync/push (idempotent)</text><text class="sub" x="85" y="56">GET /sync/pull?since=c_1842</text><text class="sub" x="85" y="70">resolves conflicts</text></g>
+        <path class="edge" d="M416 156 H538" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="477" y="148">push</text>
+        <path class="edge accent" d="M538 176 H418" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="477" y="194">changes + new cursor</text>
+        <g class="node external ghost" transform="translate(560,220)"><rect width="130" height="40" rx="8"/><text x="65" y="20">other devices</text></g>
+        <path class="edge dashed" d="M625 220 V192" marker-end="url(#sd-arrow)"/>
+      </svg>
+      <div class="legend" data-items="ui localdb queue repo cache api"></div>
+      <figcaption>Figure 1 — The UI never waits for the network. Sync is a background loop: push the outbox, pull the delta, merge.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>One shared note, two phones and a server. Take a phone offline, edit fields on both, then sync and see which edits survive under each strategy. Or press <strong>Run the classic scenario</strong>: while both are offline, A edits the title and tags, B edits the body and then the title. Run it once per strategy, and once with B's clock skewed.</p>
+
+    <div class="sim" id="sy-sim">
+      <div class="sim-head">
+        <h3>Two devices, one note</h3>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm btn-primary" id="sy-classic">Run the classic scenario</button>
+        <button type="button" class="btn btn-sm" id="sy-reset">Reset</button>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Conflict strategy</span>
+            <select id="sy-strategy">
+              <option value="lww">Last write wins (whole record)</option>
+              <option value="reject">Server wins (reject stale writes)</option>
+              <option value="field" selected>Field-level merge (newest per field)</option>
+              <option value="manual">Field-level + manual for same-field conflicts</option>
+            </select>
+          </label>
+          <label class="check" style="align-self: end"><input type="checkbox" id="sy-skew"> Phone B's clock is 5 minutes slow</label>
+          <label class="check" style="align-self: end"><input type="checkbox" id="sy-auto" checked> Sync automatically when online</label>
+        </div>
+        <div class="sync-grid" id="sy-grid"></div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Edits made</span><span class="stat-value" id="sy-edits">0</span></div>
+          <div class="stat"><span class="stat-label">Edits silently lost</span><span class="stat-value" id="sy-lost">0</span></div>
+          <div class="stat"><span class="stat-label">Same-field conflicts</span><span class="stat-value" id="sy-conf">0</span></div>
+          <div class="stat"><span class="stat-label">Devices agree?</span><span class="stat-value" id="sy-agree">—</span></div>
+        </div>
+        <ul id="sy-log"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The client side of a sync engine: push the outbox (idempotent, by operation ID), then pull changes since the last cursor and merge them field by field, without overwriting fields that still have pending local edits.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="SyncEngine.kt" data-note="Run sync() from a WorkManager CoroutineWorker with a network constraint (lesson 08). Wrap each pull batch in one Room transaction.">
+        import java.util.UUID
+
+        data class FieldValue(val value: String, val version: Long)              // version assigned by the server
+        data class NoteRow(val id: String, val fields: Map<String, FieldValue>, val deleted: Boolean = false)
+        data class Op(val opId: String = UUID.randomUUID().toString(), val noteId: String,
+                      val field: String, val value: String, val baseVersion: Long)
+
+        data class PullResult(val changes: List<NoteRow>, val cursor: String)
+
+        interface SyncApi {
+            suspend fun push(ops: List<Op>)                       // server dedupes by opId
+            suspend fun pull(since: String?): PullResult
+        }
+
+        interface SyncStore {                                     // Room DAOs in a real app
+            suspend fun pendingOps(): List<Op>
+            suspend fun removeOps(ids: List<String>)
+            suspend fun getNote(id: String): NoteRow?
+            suspend fun putNote(row: NoteRow)
+            suspend fun cursor(): String?
+            suspend fun setCursor(c: String)
+            suspend fun <T> transaction(block: suspend () -> T): T
+        }
+
+        class SyncEngine(private val api: SyncApi, private val store: SyncStore) {
+
+            suspend fun sync() {
+                // 1) Push: safe to retry because the server ignores opIds it has already applied.
+                val ops = store.pendingOps()
+                if (ops.isNotEmpty()) {
+                    api.push(ops)
+                    store.removeOps(ops.map { it.opId })
+                }
+                // 2) Pull the delta and merge it in one transaction.
+                val result = api.pull(store.cursor())
+                store.transaction {
+                    val stillPending = store.pendingOps().groupBy { it.noteId }
+                    for (remote in result.changes) {
+                        store.putNote(merge(store.getNote(remote.id), remote, stillPending[remote.id].orEmpty()))
+                    }
+                    store.setCursor(result.cursor)          // only after the batch is saved
+                }
+            }
+
+            // Field-level merge: take the server's newer fields, but never overwrite a field
+            // the user changed locally that hasn't been pushed yet.
+            private fun merge(local: NoteRow?, remote: NoteRow, pending: List<Op>): NoteRow {
+                if (local == null || remote.deleted) return remote
+                val pendingFields = pending.map { it.field }.toSet()
+                val merged = (local.fields.keys + remote.fields.keys).associateWith { f ->
+                    val l = local.fields[f]; val r = remote.fields[f]
+                    when {
+                        f in pendingFields -> l!!                       // keep the unsynced local edit
+                        r == null -> l!!
+                        l == null || r.version > l.version -> r
+                        else -> l
+                    }
+                }
+                return local.copy(fields = merged)
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="SyncEngine.swift" data-note="Call sync() from a BGAppRefreshTask, on app foreground and on connectivity regained.">
+        import Foundation
+
+        struct FieldValue: Codable, Sendable { var value: String; var version: Int64 }
+        struct NoteRow: Codable, Sendable { var id: String; var fields: [String: FieldValue]; var deleted = false }
+        struct Op: Codable, Sendable {
+            var opID = UUID()
+            var noteID: String
+            var field: String
+            var value: String
+            var baseVersion: Int64
+        }
+        struct PullResult: Decodable, Sendable { var changes: [NoteRow]; var cursor: String }
+
+        protocol SyncAPI: Sendable {
+            func push(_ ops: [Op]) async throws          // server dedupes by opID
+            func pull(since cursor: String?) async throws -> PullResult
+        }
+
+        protocol SyncStore: Sendable {                   // GRDB / SwiftData in a real app
+            func pendingOps() async throws -> [Op]
+            func removeOps(_ ids: [UUID]) async throws
+            func note(_ id: String) async throws -> NoteRow?
+            func save(_ row: NoteRow) async throws
+            func cursor() async throws -> String?
+            func setCursor(_ c: String) async throws
+        }
+
+        actor SyncEngine {                               // actor: never two syncs at once
+            private let api: SyncAPI
+            private let store: SyncStore
+            init(api: SyncAPI, store: SyncStore) { self.api = api; self.store = store }
+
+            func sync() async throws {
+                // 1) Push the outbox (idempotent by opID).
+                let ops = try await store.pendingOps()
+                if !ops.isEmpty {
+                    try await api.push(ops)
+                    try await store.removeOps(ops.map(\.opID))
+                }
+                // 2) Pull changes since the cursor and merge.
+                let result = try await api.pull(since: try await store.cursor())
+                let pending = Dictionary(grouping: try await store.pendingOps(), by: \.noteID)
+                for remote in result.changes {
+                    let local = try await store.note(remote.id)
+                    try await store.save(Self.merge(local: local, remote: remote, pending: pending[remote.id] ?? []))
+                }
+                try await store.setCursor(result.cursor)   // only after all changes are saved
+            }
+
+            // Newer server fields win, except fields with unsynced local edits.
+            static func merge(local: NoteRow?, remote: NoteRow, pending: [Op]) -> NoteRow {
+                guard var merged = local, !remote.deleted else { return remote }
+                let pendingFields = Set(pending.map(\.field))
+                for (field, r) in remote.fields where !pendingFields.contains(field) {
+                    if let l = merged.fields[field], l.version >= r.version { continue }
+                    merged.fields[field] = r
+                }
+                return merged
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="sync_engine.dart" data-note="Flutter: trigger sync() from the workmanager package, on AppLifecycleState.resumed and when connectivity_plus reports a connection.">
+        class FieldValue {
+          const FieldValue(this.value, this.version);
+          final String value;
+          final int version; // assigned by the server
+        }
+
+        class NoteRow {
+          const NoteRow(this.id, this.fields, {this.deleted = false});
+          final String id;
+          final Map<String, FieldValue> fields;
+          final bool deleted;
+        }
+
+        class Op {
+          Op(this.opId, this.noteId, this.field, this.value, this.baseVersion);
+          final String opId, noteId, field, value;
+          final int baseVersion;
+        }
+
+        abstract interface class SyncApi {
+          Future<void> push(List<Op> ops); // server dedupes by opId
+          Future<(List<NoteRow>, String)> pull(String? since);
+        }
+
+        abstract interface class SyncStore {
+          Future<List<Op>> pendingOps();
+          Future<void> removeOps(List<String> ids);
+          Future<NoteRow?> note(String id);
+          Future<void> save(NoteRow row);
+          Future<String?> cursor();
+          Future<void> setCursor(String c);
+        }
+
+        class SyncEngine {
+          SyncEngine(this._api, this._store);
+          final SyncApi _api;
+          final SyncStore _store;
+          Future<void>? _running;
+
+          // Coalesce: if a sync is already running, callers share it.
+          Future<void> sync() => _running ??= _doSync().whenComplete(() => _running = null);
+
+          Future<void> _doSync() async {
+            final ops = await _store.pendingOps();
+            if (ops.isNotEmpty) {
+              await _api.push(ops);
+              await _store.removeOps([for (final o in ops) o.opId]);
+            }
+            final (changes, cursor) = await _api.pull(await _store.cursor());
+            final pending = await _store.pendingOps();
+            for (final remote in changes) {
+              final fields = {for (final o in pending.where((o) => o.noteId == remote.id)) o.field};
+              await _store.save(merge(await _store.note(remote.id), remote, fields));
+            }
+            await _store.setCursor(cursor); // only after all changes are saved
+          }
+
+          // Newer server fields win, except fields with unsynced local edits.
+          static NoteRow merge(NoteRow? local, NoteRow remote, Set<String> pendingFields) {
+            if (local == null || remote.deleted) return remote;
+            final merged = Map<String, FieldValue>.of(local.fields);
+            remote.fields.forEach((field, r) {
+              if (pendingFields.contains(field)) return;
+              final l = merged[field];
+              if (l == null || r.version > l.version) merged[field] = r;
+            });
+            return NoteRow(local.id, merged);
+          }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="syncEngine.ts" data-note="React Native: call sync() on AppState 'active', on NetInfo reconnect and from background fetch. WatermelonDB and PowerSync ship full sync protocols.">
+        type FieldValue = { value: string; version: number };       // version assigned by the server
+        type NoteRow = { id: string; fields: Record<string, FieldValue>; deleted?: boolean };
+        type Op = { opId: string; noteId: string; field: string; value: string; baseVersion: number };
+
+        interface SyncApi {
+          push(ops: Op[]): Promise<void>;                            // server dedupes by opId
+          pull(since: string | null): Promise<{ changes: NoteRow[]; cursor: string }>;
+        }
+
+        interface SyncStore {
+          pendingOps(): Promise<Op[]>;
+          removeOps(ids: string[]): Promise<void>;
+          note(id: string): Promise<NoteRow | null>;
+          save(row: NoteRow): Promise<void>;
+          cursor(): Promise<string | null>;
+          setCursor(c: string): Promise<void>;
+        }
+
+        // Newer server fields win, except fields with unsynced local edits.
+        export function merge(local: NoteRow | null, remote: NoteRow, pendingFields: Set<string>): NoteRow {
+          if (!local || remote.deleted) return remote;
+          const fields = { ...local.fields };
+          for (const [f, r] of Object.entries(remote.fields)) {
+            if (pendingFields.has(f)) continue;
+            if (!fields[f] || r.version > fields[f].version) fields[f] = r;
+          }
+          return { ...local, fields };
+        }
+
+        export class SyncEngine {
+          private running: Promise<void> | null = null;
+          constructor(private api: SyncApi, private store: SyncStore) {}
+
+          // Coalesce concurrent calls into one sync.
+          sync(): Promise<void> {
+            this.running ??= this.doSync().finally(() => { this.running = null; });
+            return this.running;
+          }
+
+          private async doSync() {
+            const ops = await this.store.pendingOps();
+            if (ops.length) {
+              await this.api.push(ops);
+              await this.store.removeOps(ops.map((o) => o.opId));
+            }
+            const { changes, cursor } = await this.api.pull(await this.store.cursor());
+            const pending = await this.store.pendingOps();
+            for (const remote of changes) {
+              const fields = new Set(pending.filter((o) => o.noteId === remote.id).map((o) => o.field));
+              await this.store.save(merge(await this.store.note(remote.id), remote, fields));
+            }
+            await this.store.setCursor(cursor);   // only after all changes are saved
+          }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="strategies.js" data-run>
+        // The classic scenario under three strategies.
+        // Start: { title: 'Trip', body: 'Pack', tags: 'todo' }. Offline:
+        //   A edits title → 'Trip to Bali' at t=1
+        //   B edits body  → 'Pack sunscreen' at t=2, and title → 'Bali trip' at t=3
+        // A syncs first, then B.
+        const base = { title: 'Trip', body: 'Pack', tags: 'todo' };
+        const A = { edits: [{ f: 'title', v: 'Trip to Bali', t: 1 }] };
+        const B = { edits: [{ f: 'body', v: 'Pack sunscreen', t: 2 }, { f: 'title', v: 'Bali trip', t: 3 }] };
+        const apply = (rec, edits) => edits.reduce((r, e) => ({ ...r, [e.f]: e.v }), rec);
+
+        // Last write wins on the whole record: B's newer copy replaces everything.
+        const lwwRecord = apply(base, B.edits);
+        // Server rejects B's stale write (based on the old version): B's edits are dropped.
+        const reject = apply(base, A.edits);
+        // Field-level: every field takes its newest edit.
+        const field = { ...base };
+        for (const e of [...A.edits, ...B.edits].sort((x, y) => x.t - y.t)) field[e.f] = e.v;
+
+        console.log('LWW record :', JSON.stringify(lwwRecord), '← A\'s title edit lost (ok here, B\'s is newer)');
+        console.log('Reject     :', JSON.stringify(reject), '← B\'s body edit lost');
+        console.log('Field merge:', JSON.stringify(field), '← both body and newest title kept');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Offline-first</td><td>Notes, tasks, field-work apps, messaging, poor networks</td><td>Content that's useless when stale (live prices, stock levels)</td><td>Instant UI, works anywhere, fewer requests</td><td>Sync engine, conflicts, schema migrations on two sides</td></tr>
+          <tr><td>Online-only with cache</td><td>Browse/read apps, admin tools</td><td>Users editing data on the move</td><td>Simple; the server is always right</td><td>Writes fail offline; spinner-heavy</td></tr>
+          <tr><td>Record-level LWW</td><td>Small records edited by one person (settings, a like)</td><td>Multi-field records edited on several devices</td><td>Trivial to implement</td><td>Silently loses edits to other fields</td></tr>
+          <tr><td>Field-level merge</td><td>Forms, notes, profiles</td><td>Long text edited concurrently</td><td>Loses data only on true same-field conflicts</td><td>Per-field versions to store and send</td></tr>
+          <tr><td>Manual resolution</td><td>Valuable content where any loss is unacceptable</td><td>High-frequency, low-value data</td><td>Nothing lost</td><td>Users must resolve; more UI</td></tr>
+          <tr><td>CRDTs</td><td>Real-time collaboration, shared lists and text</td><td>Simple single-user data</td><td>Automatic, deterministic merges</td><td>Metadata overhead, harder to query and reason about</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How would you make a notes app work offline?</summary>
+      <div class="answer"><p>Local database as the single source of truth (the UI observes it). Writes go to the DB and an outbox with client-generated IDs. A sync engine runs on connectivity changes, app foreground and periodic background work: it pushes the outbox (idempotent), then pulls changes since a cursor and merges them. Deletions are tombstones. The UI shows "pending" status for unsynced items.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why use a sync cursor instead of downloading everything?</summary>
+      <div class="answer"><p>Full downloads waste data and battery and get slower as data grows. A cursor (opaque token for "the last change I've seen", often a monotonic change sequence) lets the server send only what changed, including tombstones for deletions, which a full download can't express without diffing.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Two devices edit the same note offline. How do you resolve it?</summary>
+      <div class="answer"><p>It depends on the data. Track versions per field; apply non-overlapping edits from both (field-level merge); for the same field, pick a rule: newest by <em>server-assigned</em> order, or keep both and ask the user. For long text or real-time collaboration, use a CRDT or operational transform. Avoid whole-record last-write-wins for multi-field data: it silently drops edits.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Why is "last write wins" with device timestamps dangerous?</summary>
+      <div class="answer"><p>Device clocks are unreliable: they drift, timezones get mishandled, users set them manually. A device with a slow clock loses every conflict even when its edit was actually later. Use server-assigned versions, Lamport/hybrid logical clocks, or version vectors to order events.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> How do you design the server side of sync for 10M users?</summary>
+      <div class="answer"><p>A per-user (or per-document) change log with a monotonic sequence: every write appends a change with its sequence number, which is the cursor. Push is an idempotent batch endpoint keyed by op IDs, which validates base versions and resolves conflicts on the server. Pull returns changes after the cursor, paginated. Partition by user ID; send a silent push to other devices when changes arrive so they sync promptly; compact old changes and tombstones after all devices have advanced past them (or force a full resync for devices that are too far behind).</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-07"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Offline-first: the UI reads the local DB; the network only synchronises it in the background.</li>
+      <li>Sync = push the outbox (idempotent, by op ID) + pull changes since a cursor, with tombstones for deletes.</li>
+      <li>Record-level last-write-wins silently loses edits; field-level merge loses only true same-field conflicts.</li>
+      <li>Never order events by device clocks. Use server versions or logical clocks.</li>
+      <li>Choose the conflict strategy per data type: LWW for flags, field merge for forms, CRDTs for collaboration, no offline writes for money.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Two devices, one note
+     ------------------------------------------------------------------------
+     Server: per field { v (value), ver (server version), ts (edit time), by }.
+     Device: local fields, base[field] = server version it last saw, an
+     outbox of edits { f, v, ts }, online flag, conflicts (manual mode).
+     Clock: a counter in "minutes"; device B can be 5 minutes slow.
+
+     push(device) applies the outbox according to the strategy, then
+     pull(device) copies server fields that have no pending local edit.
+     "Silently lost" counts edits that disappear without anyone being told.
+     ======================================================================== */
+  var FIELDS = ['title', 'body', 'tags'];
+  var INITIAL = { title: 'Trip plan', body: 'Book flights', tags: 'travel' };
+  var st, log;
+
+  function reset() {
+    st = { clock: 100, edits: 0, lost: 0, conflicts: 0, serverVer: 0, server: {}, devices: {} };
+    FIELDS.forEach(function (f) { st.server[f] = { v: INITIAL[f], ver: 0, ts: 0, by: 'init' }; });
+    ['A', 'B'].forEach(function (name) {
+      st.devices[name] = { name: name, online: true, fields: JSON.parse(JSON.stringify(INITIAL)), base: { title: 0, body: 0, tags: 0 }, baseRecord: 0, outbox: [], conflicts: [], n: 0 };
+    });
+    if (log) log.clear();
+    render();
+  }
+
+  function strategy() { return document.getElementById('sy-strategy').value; }
+  function now(dev) { st.clock += 1; return st.clock - (dev.name === 'B' && document.getElementById('sy-skew').checked ? 5 : 0); }
+
+  function edit(dev, f) {
+    dev.n++;
+    var value = { title: ['Bali trip', 'Trip to Bali', 'Bali 2026'], body: ['Book flights + hotel', 'Pack sunscreen', 'Get visa'], tags: ['travel, bali', 'holiday', 'family'] }[f][(dev.n + (dev.name === 'B' ? 1 : 0)) % 3] + ' (' + dev.name + ')';
+    dev.fields[f] = value;
+    dev.outbox = dev.outbox.filter(function (e) { return e.f !== f; });   // newer local edit replaces older pending one
+    dev.outbox.push({ f: f, v: value, ts: now(dev) });
+    st.edits++;
+    log.add('Phone ' + dev.name + ' edits ' + f + ' → "' + value + '"' + (dev.online ? '' : ' (offline, queued)'), '', st.clock);
+    if (dev.online && document.getElementById('sy-auto').checked) sync(dev); else render();
+  }
+
+  function push(dev) {
+    if (!dev.outbox.length) return;
+    var s = strategy(), srv = st.server;
+    if (s === 'lww') {
+      // Whole record: compare the device's latest edit time with the server's latest.
+      var devTs = Math.max.apply(null, dev.outbox.map(function (e) { return e.ts; }));
+      var srvTs = Math.max.apply(null, FIELDS.map(function (f) { return srv[f].ts; }));
+      if (devTs >= srvTs) {
+        FIELDS.forEach(function (f) {
+          var mine = dev.outbox.some(function (e) { return e.f === f; });
+          var changedByOther = srv[f].ver > dev.base[f] && srv[f].by !== dev.name;
+          if (!mine && changedByOther && srv[f].v !== dev.fields[f]) {
+            st.lost++;
+            log.add('LWW: phone ' + dev.name + '\'s whole copy overwrote ' + f + ' = "' + srv[f].v + '" (an edit from phone ' + srv[f].by + ') — lost silently', 'bad', st.clock);
+          }
+          st.serverVer++;
+          srv[f] = { v: dev.fields[f], ver: st.serverVer, ts: mine ? devTs : srv[f].ts, by: mine ? dev.name : srv[f].by };
+        });
+      } else {
+        st.lost += dev.outbox.length;
+        log.add('LWW: phone ' + dev.name + '\'s copy is older (by its clock) → its ' + dev.outbox.length + ' edit(s) discarded silently', 'bad', st.clock);
+      }
+    } else if (s === 'reject') {
+      var stale = FIELDS.some(function (f) { return srv[f].ver > dev.base[f]; });
+      if (stale) {
+        st.lost += dev.outbox.length;
+        log.add('Server rejected phone ' + dev.name + '\'s write (based on an old version): ' + dev.outbox.length + ' edit(s) dropped', 'bad', st.clock);
+      } else {
+        dev.outbox.forEach(function (e) { st.serverVer++; srv[e.f] = { v: e.v, ver: st.serverVer, ts: e.ts, by: dev.name }; });
+      }
+    } else {
+      dev.outbox.forEach(function (e) {
+        var cur = srv[e.f];
+        var conflict = cur.ver > dev.base[e.f] && cur.by !== dev.name;
+        if (!conflict) { st.serverVer++; srv[e.f] = { v: e.v, ver: st.serverVer, ts: e.ts, by: dev.name }; return; }
+        st.conflicts++;
+        if (s === 'manual') {
+          dev.conflicts.push({ f: e.f, mine: e.v, theirs: cur.v, ts: e.ts });
+          log.add('Conflict on ' + e.f + ': phone ' + dev.name + ' must choose between "' + e.v + '" and "' + cur.v + '"', 'warn', st.clock);
+          return;
+        }
+        if (e.ts >= cur.ts) {
+          log.add('Same-field conflict on ' + e.f + ': phone ' + dev.name + '\'s edit is newer → replaces "' + cur.v + '"', 'warn', st.clock);
+          st.serverVer++; srv[e.f] = { v: e.v, ver: st.serverVer, ts: e.ts, by: dev.name };
+        } else {
+          log.add('Same-field conflict on ' + e.f + ': phone ' + dev.name + '\'s edit is older' + (dev.name === 'B' && document.getElementById('sy-skew').checked ? ' (by its slow clock!)' : '') + ' → "' + e.v + '" dropped', 'warn', st.clock);
+        }
+      });
+    }
+    dev.outbox = [];
+  }
+
+  function pull(dev) {
+    FIELDS.forEach(function (f) {
+      var pendingConflict = dev.conflicts.some(function (c) { return c.f === f; });
+      if (pendingConflict) return;
+      dev.fields[f] = st.server[f].v;
+      dev.base[f] = st.server[f].ver;
+    });
+  }
+
+  function sync(dev) {
+    if (!dev.online) { log.add('Phone ' + dev.name + ' is offline: nothing to do yet', 'warn', st.clock); return render(); }
+    var pending = dev.outbox.length;
+    push(dev); pull(dev);
+    log.add('Phone ' + dev.name + ' synced (pushed ' + pending + ', pulled latest)', 'ok', st.clock);
+    // The other device gets a silent push and syncs too, if it's online.
+    var other = st.devices[dev.name === 'A' ? 'B' : 'A'];
+    if (other.online && document.getElementById('sy-auto').checked && !other._syncing) {
+      other._syncing = true; push(other); pull(other); other._syncing = false;
+    }
+    render();
+  }
+
+  function resolve(dev, idx, keepMine) {
+    var c = dev.conflicts.splice(idx, 1)[0];
+    if (keepMine) { st.serverVer++; st.server[c.f] = { v: c.mine, ver: st.serverVer, ts: now(dev), by: dev.name }; }
+    log.add('Phone ' + dev.name + ' resolved ' + c.f + ': kept "' + (keepMine ? c.mine : c.theirs) + '"', 'ok', st.clock);
+    pull(dev);
+    var other = st.devices[dev.name === 'A' ? 'B' : 'A'];
+    if (other.online) pull(other);
+    render();
+  }
+
+  /* ---- Rendering ----------------------------------------------------------- */
+  function fieldRows(fields, meta) {
+    return FIELDS.map(function (f) {
+      return SD.h('div', { class: 'field' }, [SD.h('span', { class: 'k', text: f }), SD.h('span', { class: 'v' }, [fields[f], meta && meta[f] ? SD.h('span', { class: 'meta', html: meta[f] }) : null])]);
+    });
+  }
+
+  function deviceCard(dev) {
+    var meta = {};
+    FIELDS.forEach(function (f) {
+      var p = dev.outbox.filter(function (e) { return e.f === f; })[0];
+      meta[f] = p ? '<span class="pend">pending · t=' + p.ts + '</span>' : 'synced v' + dev.base[f];
+    });
+    var card = SD.h('div', { class: 'party' + (dev.online ? '' : ' offline'), style: { '--c': 'var(--c-ui)' } }, [
+      SD.h('h4', {}, ['Phone ' + dev.name, SD.h('button', { type: 'button', class: 'btn btn-sm' + (dev.online ? '' : ' btn-danger'), text: dev.online ? 'Go offline' : 'Offline · go online', on: { click: function () {
+        dev.online = !dev.online;
+        log.add('Phone ' + dev.name + (dev.online ? ' back online' : ' went offline'), dev.online ? 'ok' : 'warn', st.clock);
+        if (dev.online && document.getElementById('sy-auto').checked) sync(dev); else render();
+      } } })])
+    ].concat(fieldRows(dev.fields, meta)));
+    card.appendChild(SD.h('div', { class: 'btn-row' }, FIELDS.map(function (f) {
+      return SD.h('button', { type: 'button', class: 'btn btn-sm', text: 'Edit ' + f, on: { click: function () { edit(dev, f); } } });
+    }).concat([SD.h('button', { type: 'button', class: 'btn btn-sm btn-primary', text: 'Sync', on: { click: function () { sync(dev); } } })])));
+    dev.conflicts.forEach(function (c, i) {
+      card.appendChild(SD.h('div', { class: 'conflict' }, [
+        'Conflict on ' + c.f + ': mine "' + c.mine + '" vs server "' + c.theirs + '"',
+        SD.h('div', { class: 'btn-row' }, [
+          SD.h('button', { type: 'button', class: 'btn btn-sm', text: 'Keep mine', on: { click: function () { resolve(dev, i, true); } } }),
+          SD.h('button', { type: 'button', class: 'btn btn-sm', text: 'Keep theirs', on: { click: function () { resolve(dev, i, false); } } })
+        ])
+      ]));
+    });
+    return card;
+  }
+
+  function render() {
+    var grid = document.getElementById('sy-grid');
+    grid.innerHTML = '';
+    grid.appendChild(deviceCard(st.devices.A));
+    var srvMeta = {};
+    FIELDS.forEach(function (f) { srvMeta[f] = 'v' + st.server[f].ver + ' · by ' + st.server[f].by; });
+    grid.appendChild(SD.h('div', { class: 'party', style: { '--c': 'var(--c-api)' } }, [SD.h('h4', { text: 'Server' })].concat(fieldRows(Object.fromEntries(FIELDS.map(function (f) { return [f, st.server[f].v]; })), srvMeta))));
+    grid.appendChild(deviceCard(st.devices.B));
+    SD.setStat('sy-edits', String(st.edits));
+    SD.setStat('sy-lost', String(st.lost), st.lost ? 'bad' : 'ok');
+    SD.setStat('sy-conf', String(st.conflicts), st.conflicts ? 'warn' : null);
+    var A = st.devices.A, B = st.devices.B;
+    var agree = FIELDS.every(function (f) { return A.fields[f] === B.fields[f] && A.fields[f] === st.server[f].v; });
+    SD.setStat('sy-agree', agree ? 'Yes' : 'Not yet', agree ? 'ok' : 'warn');
+  }
+
+  /* ---- Classic scenario ------------------------------------------------------ */
+  function classic() {
+    reset();
+    var A = st.devices.A, B = st.devices.B, auto = document.getElementById('sy-auto').checked;
+    A.online = false; B.online = false;
+    log.add('Both phones go offline', 'warn', st.clock);
+    // A: title, tags · B: body, then title (B's title edit is the latest).
+    edit(A, 'title');
+    edit(B, 'body');
+    edit(A, 'tags');
+    edit(B, 'title');
+    A.online = true; log.add('Phone A back online', 'ok', st.clock); sync(A);
+    B.online = true; log.add('Phone B back online', 'ok', st.clock); sync(B);
+    if (!auto) { sync(A); }
+    sync(A);
+  }
+
+  log = new SD.Log(document.getElementById('sy-log'), { max: 40 });
+  document.getElementById('sy-reset').addEventListener('click', reset);
+  document.getElementById('sy-classic').addEventListener('click', classic);
+  document.getElementById('sy-strategy').addEventListener('input', function () { reset(); log.add('Strategy: ' + document.getElementById('sy-strategy').selectedOptions[0].text, '', st.clock); });
+  reset();
+  log.add('Take a phone offline, edit on both, then bring them back online.', '', st.clock);
+
+  /* ========================================================================
+     Quiz
+     ======================================================================== */
+  SD.quiz('#quiz-07', {
+    questions: [
+      {
+        q: 'In an offline-first app, where does the UI read its data from?',
+        options: ['Directly from the API', 'From the local database, which sync keeps up to date', 'From an in-memory cache only', 'From push notifications'],
+        answer: 1,
+        explain: 'The local database is the single source of truth. Network responses are merged into it.'
+      },
+      {
+        q: 'Phone A edits the title and phone B edits the body, both offline. Record-level last-write-wins runs. What happens?',
+        options: ['Both edits are kept', 'One device\'s whole copy replaces the other, so one edit is silently lost', 'The server rejects both', 'The app crashes'],
+        answer: 1,
+        explain: 'The edits don\'t even touch the same field, yet whole-record LWW throws one away. Field-level merge keeps both.'
+      },
+      {
+        q: 'Why do sync protocols send deletions as tombstones?',
+        options: ['To save space', 'A delta pull can only report changes it knows about; a missing row looks the same as an unchanged one', 'Databases can\'t delete rows', 'For analytics'],
+        answer: 1,
+        explain: 'A "deleted: true" change is what tells other devices to remove their copy.'
+      },
+      {
+        q: 'Phone B\'s clock is 5 minutes slow. Under timestamp-based last write wins, what goes wrong?',
+        options: ['Nothing', 'B\'s genuinely later edits look older and lose conflicts', 'B can\'t sync', 'B\'s edits always win'],
+        answer: 1,
+        explain: 'Device clocks can\'t be trusted for ordering. Use server-assigned versions or logical clocks.'
+      },
+      {
+        q: 'Which data should NOT allow offline writes that sync later?',
+        options: ['Notes', 'Task checkboxes', 'Money transfers', 'Reading progress'],
+        answer: 2,
+        explain: 'You can queue the intent offline, but the server must validate funds and decide; never apply it locally as final.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

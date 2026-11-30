@@ -1,0 +1,785 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>02 · App Architecture — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .udf-grid { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: var(--s-5); margin-top: var(--s-4); }
+    .phone { border: 2px solid var(--text-3); border-radius: 28px; padding: 14px 12px 18px; background: var(--bg); min-height: 380px; position: relative; }
+    .phone .notch { width: 70px; height: 6px; border-radius: 6px; background: var(--border-strong); margin: 0 auto 10px; }
+    .phone .bar { font-size: var(--fs-xs); color: var(--text-3); display: flex; justify-content: space-between; margin-bottom: 6px; }
+    .phone h4 { margin: 0 0 8px; font-size: var(--fs-base); }
+    .banner { font-size: var(--fs-xs); padding: 6px 8px; border-radius: 8px; margin-bottom: 8px; }
+    .banner.err { background: var(--bad-soft); color: var(--bad); }
+    .banner.off { background: var(--warn-soft); color: var(--warn); }
+    .banner.ref { background: var(--accent-soft); color: var(--accent); }
+    .spinner { width: 26px; height: 26px; border-radius: 50%; border: 3px solid var(--border); border-top-color: var(--accent); margin: 40px auto; animation: spin 0.8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .post { border: 1px solid var(--border); border-radius: 12px; padding: 8px 10px; margin-bottom: 8px; background: var(--surface); font-size: var(--fs-sm); }
+    .post .row { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; }
+    .like { font: inherit; font-size: var(--fs-xs); border: 1px solid var(--border); border-radius: 99px; padding: 2px 10px; background: var(--surface); cursor: pointer; color: var(--text-2); }
+    .like.on { border-color: var(--c-push); color: var(--c-push); }
+    .pending { font-size: 10px; color: var(--warn); }
+    .state-json { font-family: var(--font-mono); font-size: 11.5px; line-height: 1.5; white-space: pre; overflow: auto; max-height: 230px; padding: var(--s-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--code-bg); margin: 0; }
+    .history { display: flex; flex-wrap: wrap; gap: 4px; margin-top: var(--s-2); }
+    .history button { font: inherit; font-size: 11px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); cursor: pointer; }
+    .history button.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+    .bug { color: var(--bad); font-weight: 600; }
+    @media (max-width: 760px) { .udf-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body data-root="../" data-lesson="02">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>App architecture decides <strong>where state lives and how it changes</strong>. Get it right and screens are predictable, testable and survive rotation and process death. Get it wrong and you chase bugs like "the spinner never stops" or "my like disappeared after refresh". These are not network bugs; they come from state being changed in many places.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">📋</span>
+      <div><span class="title">Analogy: a restaurant order board</span>
+        <p>In a bad kitchen, every cook keeps their own sticky notes about which orders are done, and they disagree. In a good kitchen there is <em>one order board</em>. Waiters don't change dishes; they pin new orders (events) to the board. The head chef updates the board (state), and everyone reads from the same board. That is unidirectional data flow.</p>
+      </div>
+    </div>
+
+    <h3>The layers</h3>
+    <ul>
+      <li><strong>UI layer</strong>: screens built with Compose, SwiftUI, Flutter widgets or React components. They <em>render state</em> and <em>send events</em>. No networking, no business logic.</li>
+      <li><strong>State holder</strong>: ViewModel (Android), an <code>@Observable</code> model (iOS), a Bloc/Notifier (Flutter), a reducer/store (React Native). It turns events into a new screen state and survives configuration changes.</li>
+      <li><strong>Domain layer (optional)</strong>: use cases that combine repositories when logic is shared between screens.</li>
+      <li><strong>Data layer</strong>: <em>repositories</em> expose data to the app and hide where it comes from: network, local database, cache. They are the single place that decides "cached or fresh?".</li>
+    </ul>
+
+    <h3>Unidirectional data flow (UDF)</h3>
+    <p><strong>Events flow up, state flows down.</strong> The UI sends an event (<code>LikeTapped(id)</code>); the state holder calls the repository and produces a new immutable state; the UI re-renders from it. This gives you:</p>
+    <ul>
+      <li><strong>UI = f(state)</strong>: the same state always draws the same screen. Declarative UI frameworks (Compose, SwiftUI, Flutter, React) are built for this.</li>
+      <li><strong>One writer</strong>: only the state holder changes state, so there are no races between callbacks.</li>
+      <li><strong>Impossible states made impossible</strong>: a <code>status</code> of Loading | Content | Error instead of separate <code>isLoading</code> and <code>error</code> flags that can both be true.</li>
+      <li><strong>Easy testing and debugging</strong>: feed events in, assert the state out; log every state for "time travel".</li>
+    </ul>
+    <p><strong>MVVM</strong> (one ViewModel exposing observable state) and <strong>MVI</strong> (state + explicit intents/actions reduced into new state, Redux-style) are both UDF in practice. MVI is stricter and great for complex screens; MVVM with a single state object is the common default.</p>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Same pattern on every platform</span>
+        <p>Android: <code>ViewModel</code> + <code>StateFlow&lt;UiState&gt;</code>. iOS: <code>@Observable</code> class + struct state. Flutter: <code>Notifier</code>/<code>Bloc</code> + immutable state with <code>copyWith</code>. React Native: <code>useReducer</code> or a store (Redux Toolkit, Zustand). The names differ, the shape is the same, as the code section shows.</p>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">Process death</span>
+        <p>The OS can kill your app in the background. A ViewModel does not survive that; persisted data (local DB) and small saved state (<code>SavedStateHandle</code>, <code>@SceneStorage</code>, restoration IDs) do. Design screens to rebuild from the repository on cold start.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 300" role="img" aria-label="Layered architecture: UI sends events to the state holder, which calls a repository. The repository reads and writes the local database and the network. New state flows back down to the UI.">
+        <rect class="device" x="8" y="8" width="520" height="284"/>
+        <text class="device-label" x="26" y="30">App</text>
+        <text class="zone-label" x="40" y="58">UI layer</text>
+        <g class="node ui" transform="translate(40,66)"><rect width="200" height="50" rx="10"/><text x="100" y="17">FeedScreen</text><text class="sub" x="100" y="35">render(state) · send(event)</text></g>
+        <text class="zone-label" x="290" y="58">State holder</text>
+        <g class="node state" transform="translate(290,66)"><rect width="210" height="50" rx="10"/><text x="105" y="17">FeedViewModel</text><text class="sub" x="105" y="35">state: StateFlow&lt;FeedUiState&gt;</text></g>
+        <path class="edge accent" d="M240 82 H288" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="264" y="76">events ↑</text>
+        <path class="edge" d="M288 102 H242" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="264" y="120">state ↓</text>
+
+        <text class="zone-label" x="290" y="150">Data layer</text>
+        <g class="node repo" transform="translate(290,158)"><rect width="210" height="44" rx="10"/><text x="105" y="15">FeedRepository</text><text class="sub" x="105" y="31">Flow&lt;List&lt;Post&gt;&gt; · refresh() · like()</text></g>
+        <path class="edge" d="M395 116 V156" marker-end="url(#sd-arrow)"/>
+        <g class="node localdb" transform="translate(290,228)"><rect width="96" height="44" rx="10"/><text x="48" y="15">Local DB</text><text class="sub" x="48" y="31">source of truth</text></g>
+        <g class="node cache" transform="translate(404,228)"><rect width="96" height="44" rx="10"/><text x="48" y="22">Memory</text></g>
+        <path class="edge" d="M350 202 V226" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M450 202 V226" marker-end="url(#sd-arrow)"/>
+
+        <g class="node api" transform="translate(570,158)"><rect width="140" height="44" rx="10"/><text x="70" y="15">Feed API</text><text class="sub" x="70" y="31">remote data source</text></g>
+        <path class="edge" d="M500 180 H568" marker-end="url(#sd-arrow)"/>
+
+        <text class="label muted" x="40" y="160">UI never talks to the network,</text>
+        <text class="label muted" x="40" y="178">never mutates data directly.</text>
+        <text class="label muted" x="40" y="206">One writer of state:</text>
+        <text class="label muted" x="40" y="224">the state holder.</text>
+      </svg>
+      <div class="legend" data-items="ui state repo localdb cache api"></div>
+      <figcaption>Figure 1 — Events go up, state comes down. The repository is the only place that decides between the database, the cache and the network.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>A feed screen. Dispatch events and watch the single state object change, then click any past state to see that <strong>UI = f(state)</strong>. Then switch to <strong>scattered mutable state</strong> and try the same steps (like a post, then refresh quickly, or load while offline) to reproduce the classic bugs.</p>
+
+    <div class="sim" id="udf-sim">
+      <div class="sim-head">
+        <h3>Event → state → UI</h3>
+        <span class="spacer"></span>
+        <div class="seg" id="udf-mode" role="group" aria-label="Architecture">
+          <button type="button" data-v="udf" aria-pressed="true">UDF (single state)</button>
+          <button type="button" data-v="messy" aria-pressed="false">Scattered state</button>
+        </div>
+        <button type="button" class="btn btn-sm" id="udf-reset">Reset</button>
+      </div>
+      <div class="sim-body">
+        <div class="btn-row">
+          <button type="button" class="btn btn-sm btn-primary" data-ev="load">Open screen</button>
+          <button type="button" class="btn btn-sm" data-ev="refresh">Pull to refresh</button>
+          <button type="button" class="btn btn-sm" data-ev="like2">Like post 2</button>
+          <button type="button" class="btn btn-sm" data-ev="likeRefresh">Like, then refresh fast</button>
+          <button type="button" class="btn btn-sm" data-ev="offline">Toggle offline</button>
+        </div>
+        <div class="udf-grid">
+          <div class="phone" id="udf-phone" aria-live="polite"></div>
+          <div>
+            <div class="sim-stage" style="min-height: 0">
+              <svg id="udf-svg" class="diagram" viewBox="0 0 520 120" role="img" aria-label="Events travelling from the UI to the state holder and repository, and state coming back"></svg>
+            </div>
+            <h4 style="margin: var(--s-3) 0 var(--s-2)">Current state <span class="muted" id="udf-state-label" style="font-weight: 400; font-size: var(--fs-sm)"></span></h4>
+            <pre class="state-json" id="udf-json"></pre>
+            <div class="muted" style="font-size: var(--fs-xs); margin-top: var(--s-2)">State history (click to time-travel; the phone re-renders from that state):</div>
+            <div class="history" id="udf-history"></div>
+          </div>
+        </div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Events</span><span class="stat-value" id="udf-events">0</span></div>
+          <div class="stat"><span class="stat-label">State versions</span><span class="stat-value" id="udf-versions">0</span></div>
+          <div class="stat"><span class="stat-label">Inconsistent UI moments</span><span class="stat-value" id="udf-bugs">0</span></div>
+        </div>
+        <ul id="udf-log"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The same feed screen state holder on four platforms: an immutable state with a single <code>status</code>, events in, new state out, and optimistic likes that survive a refresh because pending likes are kept in state and re-applied.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="FeedViewModel.kt" data-note="Jetpack ViewModel + StateFlow. Collect in Compose with collectAsStateWithLifecycle().">
+        import androidx.lifecycle.ViewModel
+        import androidx.lifecycle.viewModelScope
+        import kotlinx.coroutines.flow.*
+        import kotlinx.coroutines.launch
+
+        data class Post(val id: String, val title: String, val likes: Int, val likedByMe: Boolean)
+
+        sealed interface Status { data object Loading : Status; data object Content : Status; data class Error(val message: String) : Status }
+
+        data class FeedUiState(
+            val status: Status = Status.Loading,
+            val posts: List<Post> = emptyList(),
+            val pendingLikes: Set<String> = emptySet(),   // optimistic, not yet confirmed
+            val refreshing: Boolean = false,
+        )
+
+        sealed interface FeedEvent { data object Refresh : FeedEvent; data class LikeTapped(val id: String) : FeedEvent }
+
+        interface FeedRepository { suspend fun fetchFeed(): List<Post>; suspend fun like(id: String) }
+
+        class FeedViewModel(private val repo: FeedRepository) : ViewModel() {
+            private val _state = MutableStateFlow(FeedUiState())
+            val state: StateFlow<FeedUiState> = _state.asStateFlow()   // UI reads, never writes
+
+            init { onEvent(FeedEvent.Refresh) }
+
+            fun onEvent(event: FeedEvent) {
+                when (event) {
+                    FeedEvent.Refresh -> refresh()
+                    is FeedEvent.LikeTapped -> like(event.id)
+                }
+            }
+
+            private fun refresh() = viewModelScope.launch {
+                _state.update { it.copy(refreshing = true) }
+                runCatching { repo.fetchFeed() }
+                    .onSuccess { fresh -> _state.update { s ->
+                        // Re-apply likes the server hasn't confirmed yet, so they don't vanish.
+                        s.copy(status = Status.Content, refreshing = false, posts = fresh.map { p ->
+                            if (p.id in s.pendingLikes && !p.likedByMe) p.copy(likes = p.likes + 1, likedByMe = true) else p
+                        })
+                    } }
+                    .onFailure { e -> _state.update { it.copy(status = Status.Error(e.message ?: "Error"), refreshing = false) } }
+            }
+
+            private fun like(id: String) = viewModelScope.launch {
+                _state.update { s -> s.copy(
+                    pendingLikes = s.pendingLikes + id,
+                    posts = s.posts.map { if (it.id == id && !it.likedByMe) it.copy(likes = it.likes + 1, likedByMe = true) else it },
+                ) }
+                runCatching { repo.like(id) }   // in production: an outbox (lesson 07)
+                    .onSuccess { _state.update { s -> s.copy(pendingLikes = s.pendingLikes - id) } }
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="FeedViewModel.swift" data-note="iOS 17+ Observation. SwiftUI views read viewModel.state and call send(_:).">
+        import Foundation
+        import Observation
+
+        struct Post: Identifiable, Equatable { let id: String; let title: String; var likes: Int; var likedByMe: Bool }
+
+        enum Status: Equatable { case loading, content, error(String) }
+
+        struct FeedUIState: Equatable {
+            var status: Status = .loading
+            var posts: [Post] = []
+            var pendingLikes: Set<String> = []     // optimistic, not yet confirmed
+            var refreshing = false
+        }
+
+        enum FeedEvent { case refresh, likeTapped(String) }
+
+        protocol FeedRepository: Sendable {
+            func fetchFeed() async throws -> [Post]
+            func like(_ id: String) async throws
+        }
+
+        @MainActor @Observable
+        final class FeedViewModel {
+            private(set) var state = FeedUIState()   // only this class writes it
+            private let repo: FeedRepository
+
+            init(repo: FeedRepository) { self.repo = repo }
+
+            func send(_ event: FeedEvent) {
+                switch event {
+                case .refresh: Task { await refresh() }
+                case .likeTapped(let id): Task { await like(id) }
+                }
+            }
+
+            private func refresh() async {
+                state.refreshing = true
+                do {
+                    let fresh = try await repo.fetchFeed()
+                    // Re-apply likes the server hasn't confirmed yet.
+                    state.posts = fresh.map { p in
+                        guard state.pendingLikes.contains(p.id), !p.likedByMe else { return p }
+                        var p = p; p.likes += 1; p.likedByMe = true; return p
+                    }
+                    state.status = .content
+                } catch {
+                    state.status = .error(error.localizedDescription)
+                }
+                state.refreshing = false
+            }
+
+            private func like(_ id: String) async {
+                state.pendingLikes.insert(id)
+                if let i = state.posts.firstIndex(where: { $0.id == id }), !state.posts[i].likedByMe {
+                    state.posts[i].likes += 1
+                    state.posts[i].likedByMe = true
+                }
+                if (try? await repo.like(id)) != nil { state.pendingLikes.remove(id) }  // outbox in production
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="feed_controller.dart" data-note="Flutter with plain ValueNotifier (no package). Riverpod Notifier and Bloc follow the same shape. Rebuild with ValueListenableBuilder.">
+        import 'package:flutter/foundation.dart';
+
+        @immutable
+        class Post {
+          const Post(this.id, this.title, this.likes, this.likedByMe);
+          final String id, title;
+          final int likes;
+          final bool likedByMe;
+          Post liked() => likedByMe ? this : Post(id, title, likes + 1, true);
+        }
+
+        sealed class Status { const Status(); }
+        class Loading extends Status { const Loading(); }
+        class Content extends Status { const Content(); }
+        class Failure extends Status { const Failure(this.message); final String message; }
+
+        @immutable
+        class FeedState {
+          const FeedState({this.status = const Loading(), this.posts = const [], this.pendingLikes = const {}, this.refreshing = false});
+          final Status status;
+          final List<Post> posts;
+          final Set<String> pendingLikes; // optimistic, not yet confirmed
+          final bool refreshing;
+
+          FeedState copyWith({Status? status, List<Post>? posts, Set<String>? pendingLikes, bool? refreshing}) => FeedState(
+                status: status ?? this.status,
+                posts: posts ?? this.posts,
+                pendingLikes: pendingLikes ?? this.pendingLikes,
+                refreshing: refreshing ?? this.refreshing,
+              );
+        }
+
+        abstract interface class FeedRepository {
+          Future<List<Post>> fetchFeed();
+          Future<void> like(String id);
+        }
+
+        class FeedController extends ValueNotifier<FeedState> {
+          FeedController(this._repo) : super(const FeedState()) { refresh(); }
+          final FeedRepository _repo;
+
+          Future<void> refresh() async {
+            value = value.copyWith(refreshing: true);
+            try {
+              final fresh = await _repo.fetchFeed();
+              // Re-apply likes the server hasn't confirmed yet.
+              final posts = [for (final p in fresh) value.pendingLikes.contains(p.id) ? p.liked() : p];
+              value = value.copyWith(status: const Content(), posts: posts, refreshing: false);
+            } catch (e) {
+              value = value.copyWith(status: Failure('$e'), refreshing: false);
+            }
+          }
+
+          Future<void> likeTapped(String id) async {
+            value = value.copyWith(
+              pendingLikes: {...value.pendingLikes, id},
+              posts: [for (final p in value.posts) p.id == id ? p.liked() : p],
+            );
+            try {
+              await _repo.like(id); // outbox in production (lesson 07)
+              value = value.copyWith(pendingLikes: {...value.pendingLikes}..remove(id));
+            } catch (_) {/* stays pending; retried later */}
+          }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="useFeed.ts" data-note="React Native with useReducer. The same reducer works in Redux Toolkit or Zustand.">
+        import { useCallback, useEffect, useReducer } from 'react';
+
+        type Post = { id: string; title: string; likes: number; likedByMe: boolean };
+        type Status = { kind: 'loading' } | { kind: 'content' } | { kind: 'error'; message: string };
+        type FeedState = { status: Status; posts: Post[]; pendingLikes: string[]; refreshing: boolean };
+
+        type Action =
+          | { type: 'refreshStarted' }
+          | { type: 'refreshSucceeded'; posts: Post[] }
+          | { type: 'refreshFailed'; message: string }
+          | { type: 'liked'; id: string }
+          | { type: 'likeConfirmed'; id: string };
+
+        const initial: FeedState = { status: { kind: 'loading' }, posts: [], pendingLikes: [], refreshing: false };
+        const like = (p: Post): Post => (p.likedByMe ? p : { ...p, likes: p.likes + 1, likedByMe: true });
+
+        // Pure reducer: (state, action) → new state. Easy to unit test.
+        export function reducer(s: FeedState, a: Action): FeedState {
+          switch (a.type) {
+            case 'refreshStarted': return { ...s, refreshing: true };
+            case 'refreshSucceeded': // re-apply likes the server hasn't confirmed yet
+              return { ...s, refreshing: false, status: { kind: 'content' },
+                       posts: a.posts.map((p) => (s.pendingLikes.includes(p.id) ? like(p) : p)) };
+            case 'refreshFailed': return { ...s, refreshing: false, status: { kind: 'error', message: a.message } };
+            case 'liked': return { ...s, pendingLikes: [...s.pendingLikes, a.id], posts: s.posts.map((p) => (p.id === a.id ? like(p) : p)) };
+            case 'likeConfirmed': return { ...s, pendingLikes: s.pendingLikes.filter((id) => id !== a.id) };
+          }
+        }
+
+        type Api = { fetchFeed(): Promise<Post[]>; like(id: string): Promise<void> };
+
+        export function useFeed(api: Api) {
+          const [state, dispatch] = useReducer(reducer, initial);
+
+          const refresh = useCallback(async () => {
+            dispatch({ type: 'refreshStarted' });
+            try { dispatch({ type: 'refreshSucceeded', posts: await api.fetchFeed() }); }
+            catch (e) { dispatch({ type: 'refreshFailed', message: String(e) }); }
+          }, [api]);
+
+          const likeTapped = useCallback(async (id: string) => {
+            dispatch({ type: 'liked', id });
+            try { await api.like(id); dispatch({ type: 'likeConfirmed', id }); } catch { /* stays pending */ }
+          }, [api]);
+
+          useEffect(() => { refresh(); }, [refresh]);
+          return { state, refresh, likeTapped };
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="reducer.js" data-run>
+        // UDF in miniature: a pure reducer, a log of actions, and time travel.
+        const like = (p) => (p.likedByMe ? p : { ...p, likes: p.likes + 1, likedByMe: true });
+        function reducer(s, a) {
+          switch (a.type) {
+            case 'refreshSucceeded': return { ...s, status: 'content', posts: a.posts.map((p) => (s.pending.includes(p.id) ? like(p) : p)) };
+            case 'liked': return { ...s, pending: [...s.pending, a.id], posts: s.posts.map((p) => (p.id === a.id ? like(p) : p)) };
+            case 'likeConfirmed': return { ...s, pending: s.pending.filter((x) => x !== a.id) };
+            default: return s;
+          }
+        }
+
+        const server = [{ id: 'p1', likes: 3, likedByMe: false }, { id: 'p2', likes: 7, likedByMe: false }];
+        const actions = [
+          { type: 'refreshSucceeded', posts: server },
+          { type: 'liked', id: 'p2' },
+          { type: 'refreshSucceeded', posts: server },   // server hasn't seen the like yet
+          { type: 'likeConfirmed', id: 'p2' },
+        ];
+
+        const history = [{ status: 'loading', posts: [], pending: [] }];
+        for (const a of actions) history.push(reducer(history.at(-1), a));
+        history.forEach((s, i) => console.log(`v${i}`, s.status.padEnd(8), 'p2 likes =', s.posts.find((p) => p.id === 'p2')?.likes ?? '-', 'pending =', JSON.stringify(s.pending)));
+        console.log('Replaying the same actions always gives the same state → reproducible bugs.');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Pattern</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>MVVM + single state object</td><td>Default for most screens</td><td>—</td><td>Simple, idiomatic on all platforms, testable</td><td>Can grow into a "god ViewModel" without discipline</td></tr>
+          <tr><td>MVI / reducer</td><td>Complex screens with many interacting events (chat, editors, checkout)</td><td>Trivial screens</td><td>Every change is explicit and replayable; great debugging</td><td>More boilerplate (actions, reducer)</td></tr>
+          <tr><td>Domain layer / use cases</td><td>Logic shared across screens, or complex business rules</td><td>Small apps where it only forwards calls</td><td>Reuse, clear business rules, testable without UI</td><td>Extra indirection</td></tr>
+          <tr><td>Repository as single access point</td><td>Always for real apps</td><td>Throwaway prototypes</td><td>One place for caching and source-of-truth decisions</td><td>A layer to maintain</td></tr>
+          <tr><td>Mutable state in views (setState everywhere, two-way binding)</td><td>Tiny local UI state (text field focus, toggle)</td><td>Shared or async data</td><td>Quick to write</td><td>Race conditions, impossible states, hard to test</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Describe the architecture you would use for a feed screen.</summary>
+      <div class="answer"><p>UI (Compose/SwiftUI/Flutter/RN) renders a single immutable state and sends events to a state holder (ViewModel/store). The state holder calls a repository and emits new state. The repository combines a local database (source of truth) with the remote API and exposes a stream the state holder observes. Events up, state down; only the state holder writes state.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why model status as one sealed type instead of isLoading / error flags?</summary>
+      <div class="answer"><p>Separate booleans allow impossible combinations (loading and error both true, content with an error) that produce confusing UIs. A sealed type (Loading | Content | Error) makes the valid states explicit, and the compiler forces every screen to handle each one.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> A user likes a post and pulls to refresh; the like disappears. Why, and how do you fix it?</summary>
+      <div class="answer"><p>The refresh response was produced before the server processed the like, and the code replaced local state with it. Fix: keep pending (unconfirmed) changes in state or in the local database/outbox, and re-apply them when merging server data; or make the local DB the source of truth so the server response is merged rather than overwriting.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What survives rotation, backgrounding and process death?</summary>
+      <div class="answer"><p>Rotation/configuration change: the ViewModel/state holder survives (on Android; SwiftUI views are re-created but the model persists). Process death: nothing in memory survives. Persist important data in a local DB and small UI state via SavedStateHandle (Android), SceneStorage/state restoration (iOS), restorationId (Flutter), or persisted store state (RN).</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> How would you structure a large app with 30+ features and several teams?</summary>
+      <div class="answer"><p>Feature modules (each with its own UI, state holders and repository interfaces), shared core modules (networking, database, design system, analytics), and dependency injection to wire implementations. Features depend on core APIs, not on each other; navigation goes through routes/deep links. This enables parallel work, faster builds and clear ownership (lesson 16).</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-02"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Separate UI, state holder and data layers. The UI renders state and sends events, nothing more.</li>
+      <li>Unidirectional data flow: events up, state down, one writer of state.</li>
+      <li>Model screen status as one sealed type to make impossible states impossible.</li>
+      <li>Repositories hide where data comes from and own the cache/source-of-truth decision.</li>
+      <li>Keep pending optimistic changes in state or storage so refreshes don't wipe them, and persist what must survive process death.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     UDF vs scattered state
+     ------------------------------------------------------------------------
+     A fake server keeps the "real" like counts and takes 700 ms to answer a
+     feed request and 900 ms to confirm a like.
+
+     UDF mode: one state object, changed only by reduce(state, action).
+       Pending likes are kept in state and re-applied on refresh.
+     Scattered mode: separate mutable variables changed by callbacks:
+       - isLoading / errorMsg are independent flags (can both be true)
+       - refresh overwrites items with the server copy (pending likes lost)
+     We count "inconsistent UI moments": loading + error shown together, or
+     a like the user made disappearing.
+     ======================================================================== */
+  var server, timers = [], mode = 'udf';
+  var state, history, events, bugs, offline;
+  var messy; // scattered-mode variables
+
+  function serverReset() {
+    server = { posts: [{ id: 'p1', title: 'Sunset at the beach', likes: 12 }, { id: 'p2', title: 'New cafe downtown', likes: 7 }, { id: 'p3', title: 'Weekend hike', likes: 31 }] };
+  }
+  function fromServer(likedIds) {
+    return server.posts.map(function (p) { return { id: p.id, title: p.title, likes: p.likes, likedByMe: likedIds.indexOf(p.id) >= 0 }; });
+  }
+  var confirmedLikes = [];
+
+  function later(ms, fn) { timers.push(setTimeout(fn, SD.reducedMotion() ? Math.min(ms, 150) : ms)); }
+
+  /* ---- UDF: the reducer --------------------------------------------------- */
+  function likePost(p) { return p.likedByMe ? p : Object.assign({}, p, { likes: p.likes + 1, likedByMe: true }); }
+  function reduce(s, a) {
+    switch (a.type) {
+      case 'loadStarted': return Object.assign({}, s, { status: s.posts.length ? s.status : 'loading', refreshing: s.posts.length > 0, error: null });
+      case 'loadSucceeded': return Object.assign({}, s, { status: 'content', refreshing: false, error: null,
+        posts: a.posts.map(function (p) { return s.pendingLikes.indexOf(p.id) >= 0 ? likePost(p) : p; }) });
+      case 'loadFailed': return Object.assign({}, s, { status: s.posts.length ? 'content' : 'error', refreshing: false, error: a.message });
+      case 'liked': return Object.assign({}, s, { pendingLikes: s.pendingLikes.concat([a.id]),
+        posts: s.posts.map(function (p) { return p.id === a.id ? likePost(p) : p; }) });
+      case 'likeConfirmed': return Object.assign({}, s, { pendingLikes: s.pendingLikes.filter(function (x) { return x !== a.id; }) });
+      case 'offlineChanged': return Object.assign({}, s, { offline: a.offline });
+    }
+    return s;
+  }
+  function dispatch(a) {
+    events++;
+    state = reduce(state, a);
+    history.push({ label: a.type, state: state });
+    flow(a.type);
+    renderAll(state);
+  }
+
+  /* ---- Scattered mode: separate variables and callbacks ------------------- */
+  function messyRender() {
+    // Build a "view" of the scattered variables in the same shape for display.
+    var view = {
+      status: messy.errorMsg && !messy.items.length ? 'error' : messy.isLoading && !messy.items.length ? 'loading' : 'content',
+      posts: messy.items, refreshing: messy.isLoading && messy.items.length > 0, error: messy.errorMsg,
+      pendingLikes: [], offline: offline,
+      _flags: { isLoading: messy.isLoading, errorMsg: messy.errorMsg }
+    };
+    // Detect inconsistencies the user would see.
+    var both = messy.isLoading && messy.errorMsg;
+    if (both && !messy.reported) bug('Spinner and error are visible at the same time (two flags out of sync)');
+    messy.reported = !!both; // count each occurrence once, not on every re-render
+    history.push({ label: messy.lastEvent, state: JSON.parse(JSON.stringify(view)) });
+    renderAll(view);
+  }
+  function bug(msg) { bugs++; log.add('Bug: ' + msg, 'bad'); }
+
+  /* ---- Event handlers (both modes) ---------------------------------------- */
+  function load() {
+    if (mode === 'udf') {
+      dispatch({ type: 'loadStarted' });
+      later(700, function () {
+        if (offline) dispatch({ type: 'loadFailed', message: 'No connection' });
+        else dispatch({ type: 'loadSucceeded', posts: fromServer(confirmedLikes) });
+      });
+    } else {
+      events++; messy.lastEvent = 'load';
+      messy.isLoading = true; flow('load'); messyRender();
+      later(700, function () {
+        if (offline) {
+          messy.errorMsg = 'No connection';  // BUG: forgets to set isLoading = false
+          messy.lastEvent = 'loadFailed';
+        } else {
+          var hadLike = messy.items.some(function (p) { return p.likedByMe; });
+          var fresh = fromServer(confirmedLikes);
+          var lost = messy.items.filter(function (p) { return p.likedByMe; }).filter(function (p) {
+            return !fresh.filter(function (f) { return f.id === p.id; })[0].likedByMe;
+          });
+          messy.items = fresh;                // BUG: overwrites unconfirmed likes
+          messy.isLoading = false;
+          messy.errorMsg = null;
+          messy.lastEvent = 'loadSucceeded';
+          if (hadLike && lost.length) bug('Your like on "' + lost[0].title + '" disappeared after refresh');
+        }
+        flow('loadDone'); messyRender();
+      });
+    }
+  }
+
+  function like(id) {
+    if (mode === 'udf') {
+      if (!state.posts.length) return log.add('Open the screen first', 'warn');
+      dispatch({ type: 'liked', id: id });
+      later(900, function () {
+        if (offline) return log.add('Like for ' + id + ' still pending (offline); kept in state', 'warn');
+        if (confirmedLikes.indexOf(id) < 0) { confirmedLikes.push(id); server.posts.filter(function (p) { return p.id === id; })[0].likes++; }
+        dispatch({ type: 'likeConfirmed', id: id });
+      });
+    } else {
+      if (!messy.items.length) return log.add('Open the screen first', 'warn');
+      events++; messy.lastEvent = 'liked';
+      messy.items = messy.items.map(function (p) { return p.id === id ? likePost(p) : p; });
+      flow('liked'); messyRender();
+      later(900, function () {
+        if (offline) return;
+        if (confirmedLikes.indexOf(id) < 0) { confirmedLikes.push(id); server.posts.filter(function (p) { return p.id === id; })[0].likes++; }
+      });
+    }
+  }
+
+  /* ---- Rendering ---------------------------------------------------------- */
+  var phone = document.getElementById('udf-phone');
+  function renderPhone(s) {
+    var html = '<div class="notch"></div><div class="bar"><span>9:41</span><span>' + (s.offline ? 'offline' : '4G') + '</span></div><h4>Feed</h4>';
+    if (s.offline) html += '<div class="banner off">You are offline</div>';
+    if (s.refreshing) html += '<div class="banner ref">Refreshing…</div>';
+    var showSpinner = s._flags ? s._flags.isLoading : s.status === 'loading';
+    var showError = s._flags ? !!s._flags.errorMsg : (s.status === 'error' || !!s.error);
+    if (showError) html += '<div class="banner err">' + SD.esc(s.error || 'Something went wrong') + (s.status === 'content' ? ' — showing saved posts' : '') + '</div>';
+    if (showSpinner && !s.posts.length) html += '<div class="spinner" aria-label="Loading"></div>';
+    if (!s.posts.length && !showSpinner && !showError) html += '<p class="muted" style="font-size: var(--fs-sm)">Tap "Open screen" to load.</p>';
+    s.posts.forEach(function (p) {
+      var pending = s.pendingLikes && s.pendingLikes.indexOf(p.id) >= 0;
+      html += '<div class="post"><div>' + SD.esc(p.title) + '</div><div class="row"><button type="button" class="like' + (p.likedByMe ? ' on' : '') + '" data-like="' + p.id + '">♥ ' + p.likes + '</button>' + (pending ? '<span class="pending">pending</span>' : '') + '</div></div>';
+    });
+    phone.innerHTML = html;
+  }
+
+  function renderJSON(s) {
+    var copy = Object.assign({}, s);
+    var txt = JSON.stringify(copy, function (k, v) { return k === 'title' ? undefined : v; }, 2);
+    document.getElementById('udf-json').textContent = txt;
+  }
+
+  var selected = -1;
+  function renderHistory() {
+    var el = document.getElementById('udf-history');
+    el.innerHTML = '';
+    history.slice(-14).forEach(function (h, i, arr) {
+      var idx = history.length - arr.length + i;
+      el.appendChild(SD.h('button', { type: 'button', class: idx === (selected < 0 ? history.length - 1 : selected) ? 'on' : '', text: 'v' + idx + ' ' + h.label,
+        on: { click: function () { selected = idx; renderPhone(history[idx].state); renderJSON(history[idx].state); document.getElementById('udf-state-label').textContent = '(viewing v' + idx + ')'; renderHistory(); } } }));
+    });
+  }
+
+  function renderAll(s) {
+    selected = -1;
+    renderPhone(s);
+    renderJSON(s);
+    document.getElementById('udf-state-label').textContent = mode === 'udf' ? '(one immutable object)' : '(assembled from separate variables)';
+    renderHistory();
+    SD.setStat('udf-events', String(events));
+    SD.setStat('udf-versions', String(history.length));
+    SD.setStat('udf-bugs', String(bugs), bugs ? 'bad' : 'ok');
+  }
+
+  /* ---- Flow animation: UI → state holder → repository → back -------------- */
+  var svg = document.getElementById('udf-svg'), n = {};
+  function buildFlow() {
+    svg.innerHTML = '';
+    n.ui = SD.svgNode({ type: 'ui', x: 10, y: 38, w: 110, h: 44, label: 'Screen' });
+    n.vm = SD.svgNode({ type: 'state', x: 160, y: 38, w: 130, h: 44, label: mode === 'udf' ? 'ViewModel' : 'Callbacks', sub: mode === 'udf' ? 'reduce()' : 'mutate vars' });
+    n.repo = SD.svgNode({ type: 'repo', x: 330, y: 38, w: 80, h: 44, label: 'Repo' });
+    n.api = SD.svgNode({ type: 'api', x: 440, y: 38, w: 70, h: 44, label: 'API' });
+    [['M120 52 H158'], ['M290 52 H328'], ['M410 60 H438']].forEach(function (d) { svg.appendChild(SD.s('path', { class: 'edge', d: d[0], 'marker-end': 'url(#sd-arrow)' })); });
+    svg.appendChild(SD.s('path', { class: 'edge accent', d: 'M160 72 H122', 'marker-end': 'url(#sd-arrow-accent)' }));
+    svg.appendChild(SD.s('text', { class: 'edge-label', x: 140, y: 100, text: 'state' }));
+    svg.appendChild(SD.s('text', { class: 'edge-label', x: 140, y: 30, text: 'event' }));
+    [n.ui, n.vm, n.repo, n.api].forEach(function (x) { svg.appendChild(x); });
+  }
+  function flow(type) {
+    var up = type === 'loadStarted' || type === 'liked' || type === 'load';
+    if (up) SD.packet(svg, [n.ui.right, n.vm.left, n.vm.right, n.repo.left, n.repo.right, n.api.left], { className: 'packet', r: 4, duration: 700 });
+    else SD.packet(svg, [n.api.left, n.repo.right, n.repo.left, n.vm.right, { x: 160, y: 72 }, { x: 122, y: 72 }], { className: 'packet repo', r: 4, duration: 600 });
+  }
+
+  /* ---- Wiring ------------------------------------------------------------- */
+  var log = new SD.Log(document.getElementById('udf-log'), { max: 30 });
+  function reset() {
+    timers.forEach(clearTimeout); timers = [];
+    serverReset(); confirmedLikes = [];
+    offline = false; events = 0; bugs = 0;
+    state = { status: 'idle', posts: [], pendingLikes: [], refreshing: false, error: null, offline: false };
+    messy = { items: [], isLoading: false, errorMsg: null, lastEvent: 'start' };
+    history = [{ label: 'initial', state: mode === 'udf' ? state : { status: 'idle', posts: [], _flags: { isLoading: false, errorMsg: null } } }];
+    buildFlow();
+    renderAll(history[0].state);
+    log.clear();
+    log.add(mode === 'udf' ? 'UDF: one state object, changed only by the reducer.' : 'Scattered: isLoading, errorMsg and items are separate variables changed by callbacks.', '');
+  }
+
+  document.getElementById('udf-sim').addEventListener('click', function (e) {
+    var ev = e.target.closest('[data-ev]');
+    var lk = e.target.closest('[data-like]');
+    if (lk) return like(lk.getAttribute('data-like'));
+    if (!ev) return;
+    var k = ev.getAttribute('data-ev');
+    if (k === 'load' || k === 'refresh') load();
+    else if (k === 'like2') like('p2');
+    else if (k === 'likeRefresh') { like('p2'); setTimeout(load, 150); }
+    else if (k === 'offline') {
+      offline = !offline;
+      log.add(offline ? 'Network off' : 'Network back', offline ? 'warn' : 'ok');
+      if (mode === 'udf') {
+        dispatch({ type: 'offlineChanged', offline: offline });
+        // Coming back online: flush pending likes.
+        if (!offline) state.pendingLikes.slice().forEach(function (id) {
+          later(600, function () {
+            if (confirmedLikes.indexOf(id) < 0) { confirmedLikes.push(id); server.posts.filter(function (p) { return p.id === id; })[0].likes++; }
+            dispatch({ type: 'likeConfirmed', id: id });
+          });
+        });
+      } else { events++; messy.lastEvent = 'offline'; messyRender(); }
+    }
+  });
+  document.getElementById('udf-mode').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    SD.$$('#udf-mode button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+    mode = b.getAttribute('data-v');
+    reset();
+  });
+  document.getElementById('udf-reset').addEventListener('click', reset);
+  reset();
+
+  /* ========================================================================
+     Quiz
+     ======================================================================== */
+  SD.quiz('#quiz-02', {
+    questions: [
+      {
+        q: 'In unidirectional data flow, what may the UI layer do?',
+        options: ['Call the API directly', 'Render the state it receives and send events to the state holder', 'Modify the shared state object', 'Write to the local database'],
+        answer: 1,
+        explain: 'Events go up, state comes down. Only the state holder produces new state; the repository talks to data sources.'
+      },
+      {
+        q: 'Why is a single status (Loading | Content | Error) better than separate isLoading and error booleans?',
+        options: ['It uses less memory', 'Separate flags allow impossible combinations like a spinner and an error at the same time', 'Booleans are slower', 'It is required by Compose and SwiftUI'],
+        answer: 1,
+        explain: 'Two independent flags can get out of sync, as the scattered-state mode showed. A sealed type only allows valid states.'
+      },
+      {
+        q: 'A like disappears after a quick refresh. What is the best fix?',
+        options: ['Disable refresh after liking', 'Keep pending likes in state (or an outbox) and re-apply them when merging fresh server data', 'Refresh twice', 'Store likes only on the server'],
+        answer: 1,
+        explain: 'The server response may predate the like. Merging with known pending changes keeps the UI truthful.'
+      },
+      {
+        q: 'Which component should decide whether data comes from the cache, the local DB or the network?',
+        options: ['The screen', 'The repository', 'The navigation graph', 'The app\'s main activity / app delegate'],
+        answer: 1,
+        explain: 'Repositories hide data sources so screens and state holders don\'t care where data comes from.'
+      },
+      {
+        q: 'What survives Android process death or iOS app termination in the background?',
+        options: ['The ViewModel', 'In-memory caches', 'Data in the local database and small saved state (SavedStateHandle / SceneStorage)', 'Running coroutines / Tasks'],
+        answer: 2,
+        explain: 'The process is gone, so memory is gone. Persist what the user should get back.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

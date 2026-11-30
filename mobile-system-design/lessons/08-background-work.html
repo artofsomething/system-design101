@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>08 · Background Work — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .day { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); margin-top: var(--s-4); }
+    .job-table td { font-size: var(--fs-sm); vertical-align: top; }
+    .job-table td:first-child { font-weight: 650; }
+  </style>
+</head>
+<body data-root="../" data-lesson="08">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Sync, uploads, backups and cleanup often need to happen when the app isn't on screen. On a server you'd run a cron job. On a phone, <strong>the operating system decides when (and whether) your background code runs</strong>, because it is protecting the user's battery and data. Good mobile design asks for background time correctly, expects it to be delayed, batched or skipped, and never depends on exact timing.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🚌</span>
+      <div><span class="title">Analogy: the night bus</span>
+        <p>You can't call a taxi whenever you want; you get on the bus that comes by on its schedule, together with everyone else. The OS is the bus company: it groups background jobs from all apps into a few trips (maintenance windows) so the phone wakes up rarely. Ask for "Wi-Fi and charging" and you get the very comfortable night bus, but only at night.</p>
+      </div>
+    </div>
+
+    <h3>Android</h3>
+    <ul>
+      <li><strong>WorkManager</strong> is the standard API for deferrable, guaranteed work: one-time or periodic (minimum 15 minutes), with <em>constraints</em> (network type, charging, battery not low, storage not low), backoff on failure, chaining, and persistence across reboots.</li>
+      <li><strong>Doze</strong>: when the screen is off and the phone is still and unplugged, the OS defers jobs, alarms and network access to <em>maintenance windows</em> that get further apart (roughly 1 h, 2 h, 4 h…).</li>
+      <li><strong>App Standby Buckets</strong>: apps the user rarely opens get fewer job runs (active, working set, frequent, rare, restricted).</li>
+      <li><strong>Expedited work</strong> and <strong>foreground services</strong> (with a visible notification) cover urgent or long user-initiated tasks, such as sending a message or a running workout.</li>
+    </ul>
+
+    <h3>iOS</h3>
+    <ul>
+      <li><strong>BGTaskScheduler</strong>: <code>BGAppRefreshTask</code> (short, ~30 s, to fetch fresh content) and <code>BGProcessingTask</code> (minutes, can require power and network, typically at night). You request an <em>earliest</em> begin date; the system picks the actual time based on how often the user opens your app, battery and conditions.</li>
+      <li><strong>Background URLSession</strong>: uploads and downloads that the system completes even if your app is suspended or terminated.</li>
+      <li><strong><code>beginBackgroundTask</code></strong>: a few extra seconds to finish work when the user leaves the app.</li>
+      <li>If the user <strong>force-quits</strong> the app from the app switcher, or Low Power Mode is on, background refresh stops until the app is opened again.</li>
+    </ul>
+
+    <h3>Cross-platform</h3>
+    <p>Flutter's <code>workmanager</code> plugin and React Native's <code>react-native-background-fetch</code> wrap these native APIs, and inherit all their limits: there is no cross-platform way around the OS. Background Dart/JS also needs its own engine instance, so keep background entry points small and self-contained.</p>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">Don't design around exact timing</span>
+        <p>"Sync every 15 minutes" means "at most every 15 minutes, when the OS agrees". On iOS it may be a few times a day; on a rarely used Android app, once a day. If something must reach the device promptly, use a <strong>push notification</strong> to trigger the sync (lesson 09). Work also gets killed: make every job idempotent and resumable.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 260" role="img" aria-label="Three apps request background jobs at different times. The operating system's scheduler collects them and runs them together in maintenance windows, which get further apart while the phone is idle.">
+        <rect class="device" x="8" y="8" width="704" height="244"/>
+        <text class="device-label" x="26" y="30">Phone OS</text>
+        <g class="node ui" transform="translate(30,50)"><rect width="110" height="34" rx="8"/><text x="55" y="17">Your app</text></g>
+        <g class="node ui ghost" transform="translate(30,96)"><rect width="110" height="34" rx="8"/><text x="55" y="17">Mail app</text></g>
+        <g class="node ui ghost" transform="translate(30,142)"><rect width="110" height="34" rx="8"/><text x="55" y="17">News app</text></g>
+        <g class="node queue" transform="translate(190,86)"><rect width="150" height="56" rx="9"/><text x="75" y="18">OS job scheduler</text><text class="sub" x="75" y="36">constraints · buckets · Doze</text></g>
+        <path class="edge" d="M140 67 L188 100" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M140 113 H188" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M140 159 L188 128" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="164" y="200">"run me every 15 min, Wi-Fi only"</text>
+
+        <line x1="380" y1="210" x2="700" y2="210" stroke="var(--border-strong)"/>
+        <text class="label muted" x="380" y="230">screen off →</text>
+        <g fill="color-mix(in srgb, var(--c-queue) 40%, var(--surface))" stroke="var(--c-queue)">
+          <rect x="420" y="150" width="14" height="60" rx="3"/>
+          <rect x="490" y="150" width="14" height="60" rx="3"/>
+          <rect x="590" y="150" width="14" height="60" rx="3"/>
+          <rect x="690" y="150" width="10" height="60" rx="3"/>
+        </g>
+        <text class="label" x="427" y="140" text-anchor="middle">+1 h</text>
+        <text class="label" x="497" y="140" text-anchor="middle">+2 h</text>
+        <text class="label" x="597" y="140" text-anchor="middle">+4 h</text>
+        <text class="label" x="540" y="104" text-anchor="middle">maintenance windows: all apps' jobs run together</text>
+        <path class="edge accent" d="M340 114 C 380 114, 400 150, 420 160" marker-end="url(#sd-arrow-accent)"/>
+      </svg>
+      <div class="legend" data-items="ui queue"></div>
+      <figcaption>Figure 1 — Apps request work; the OS batches it into windows that spread out while the phone sleeps.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>One day in the life of a phone, from 07:00 to 07:00. Your app schedules three kinds of work. Change the platform and the user's habits, and see when the work <em>actually</em> runs.</p>
+
+    <div class="sim" id="bg-sim">
+      <div class="sim-head">
+        <h3>What the OS does with your background jobs</h3>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <div class="ctl"><span class="ctl-label">Platform</span>
+            <div class="seg" id="bg-os" role="group" aria-label="Platform">
+              <button type="button" data-v="android" aria-pressed="true">Android</button>
+              <button type="button" data-v="ios" aria-pressed="false">iOS</button>
+            </div>
+          </div>
+          <label class="ctl"><span class="ctl-label">How often the user opens your app</span>
+            <select id="bg-usage">
+              <option value="daily" selected>Several times a day</option>
+              <option value="weekly">A few times a week</option>
+              <option value="rare">Rarely (once a month)</option>
+            </select>
+          </label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="bg-charge" checked> Charges overnight (23:00–07:00)</label>
+            <label class="check"><input type="checkbox" id="bg-saver"> Battery saver / Low Power Mode on</label>
+            <label class="check"><input type="checkbox" id="bg-swipe"> User force-quits the app at 22:00</label>
+          </div>
+        </div>
+        <svg class="day" id="bg-svg" viewBox="0 0 720 280" role="img" aria-label="24-hour timeline of device state and when each job ran"></svg>
+        <div class="table-wrap">
+          <table class="job-table">
+            <thead><tr><th>Job</th><th>Asked for</th><th>Actually happened</th></tr></thead>
+            <tbody id="bg-rows"></tbody>
+          </table>
+        </div>
+        <p class="muted" style="font-size: var(--fs-sm); margin: 0">A simplified model of documented behaviour (Doze windows, standby buckets, iOS scheduling by usage). Real timings vary by device, OS version and manufacturer; some Android vendors are much more aggressive.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Scheduling a periodic sync and a constrained photo backup, plus handling expiry: the OS can stop your work at any time, so each job checks for cancellation and leaves things resumable.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="BackgroundWork.kt" data-note="androidx.work:work-runtime-ktx. Enqueue in Application.onCreate; unique names prevent duplicates.">
+        import android.content.Context
+        import androidx.work.*
+        import java.util.concurrent.TimeUnit
+
+        class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+            override suspend fun doWork(): Result = try {
+                SyncEngine.get(applicationContext).sync()    // idempotent: safe to run twice
+                Result.success()
+            } catch (e: java.io.IOException) {
+                Result.retry()                               // WorkManager backs off for us
+            }
+        }
+
+        class PhotoBackupWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+            override suspend fun doWork(): Result {
+                for (photo in PhotoQueue.get(applicationContext).pending()) {
+                    if (isStopped) return Result.retry()      // constraints lost (unplugged): resume later
+                    Uploader.upload(photo)                     // resumable upload, marks photo done
+                }
+                return Result.success()
+            }
+        }
+
+        fun scheduleBackgroundWork(context: Context) {
+            val wm = WorkManager.getInstance(context)
+
+            // "Every 15 minutes" is a minimum; Doze and standby buckets decide the real timing.
+            val sync = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES)
+                .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .build()
+            wm.enqueueUniquePeriodicWork("sync", ExistingPeriodicWorkPolicy.KEEP, sync)
+
+            // Heavy work only on unmetered Wi-Fi while charging: typically overnight.
+            val backup = PeriodicWorkRequestBuilder<PhotoBackupWorker>(12, TimeUnit.HOURS)
+                .setConstraints(Constraints(requiredNetworkType = NetworkType.UNMETERED, requiresCharging = true))
+                .build()
+            wm.enqueueUniquePeriodicWork("photo-backup", ExistingPeriodicWorkPolicy.KEEP, backup)
+        }
+
+        // User tapped "send": run as soon as there's a network, even in the background.
+        fun sendNow(context: Context) {
+            val send = OneTimeWorkRequestBuilder<SyncWorker>()
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork("send", ExistingWorkPolicy.APPEND_OR_REPLACE, send)
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="BackgroundWork.swift" data-note="Add the identifiers to Info.plist (BGTaskSchedulerPermittedIdentifiers) and enable Background Modes: fetch and processing. Register before launch finishes.">
+        import BackgroundTasks
+        import Foundation
+
+        enum BackgroundWork {
+            static let refreshID = "com.example.app.refresh"
+            static let backupID = "com.example.app.photo-backup"
+
+            // Call from application(_:didFinishLaunchingWithOptions:) — before it returns.
+            static func register() {
+                BGTaskScheduler.shared.register(forTaskWithIdentifier: refreshID, using: nil) { task in
+                    handleRefresh(task as! BGAppRefreshTask)
+                }
+                BGTaskScheduler.shared.register(forTaskWithIdentifier: backupID, using: nil) { task in
+                    handleBackup(task as! BGProcessingTask)
+                }
+            }
+
+            static func scheduleRefresh() {
+                let request = BGAppRefreshTaskRequest(identifier: refreshID)
+                request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)   // earliest, not exact
+                try? BGTaskScheduler.shared.submit(request)
+            }
+
+            static func scheduleBackup() {
+                let request = BGProcessingTaskRequest(identifier: backupID)
+                request.requiresExternalPower = true       // typically runs overnight
+                request.requiresNetworkConnectivity = true
+                try? BGTaskScheduler.shared.submit(request)
+            }
+
+            private static func handleRefresh(_ task: BGAppRefreshTask) {
+                scheduleRefresh()                          // ask for the next one first
+                let work = Task {
+                    do { try await SyncEngine.shared.sync(); task.setTaskCompleted(success: true) }
+                    catch { task.setTaskCompleted(success: false) }
+                }
+                task.expirationHandler = { work.cancel() }  // ~30 s budget: the OS will stop us
+            }
+
+            private static func handleBackup(_ task: BGProcessingTask) {
+                let work = Task {
+                    for photo in await PhotoQueue.shared.pending() {
+                        if Task.isCancelled { break }          // resume next time
+                        try? await Uploader.upload(photo)
+                    }
+                    task.setTaskCompleted(success: !Task.isCancelled)
+                    scheduleBackup()
+                }
+                task.expirationHandler = { work.cancel() }
+            }
+        }
+
+        // Uploads that finish even if the app is suspended or killed.
+        let backgroundSession: URLSession = {
+            let config = URLSessionConfiguration.background(withIdentifier: "com.example.app.uploads")
+            config.isDiscretionary = false               // user-initiated: don't wait for ideal conditions
+            config.sessionSendsLaunchEvents = true
+            return URLSession(configuration: config, delegate: UploadDelegate.shared, delegateQueue: nil)
+        }()
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="background_work.dart" data-note="Flutter workmanager plugin. On iOS, periodic tasks map to BGAppRefresh with the same OS limits; add the identifiers to Info.plist.">
+        import 'package:flutter/widgets.dart';
+        import 'package:workmanager/workmanager.dart';
+
+        const syncTask = 'sync';
+        const backupTask = 'photo-backup';
+
+        // Runs in a separate background isolate: no access to your widget tree or
+        // in-memory state, so open the DB and HTTP client here.
+        @pragma('vm:entry-point')
+        void callbackDispatcher() {
+          Workmanager().executeTask((task, input) async {
+            try {
+              switch (task) {
+                case syncTask:
+                  await SyncEngine.open().then((e) => e.sync());   // idempotent
+                case backupTask:
+                  await PhotoBackup.open().then((b) => b.uploadPending()); // resumable
+              }
+              return true;   // success
+            } catch (_) {
+              return false;  // failure → the OS retries with backoff
+            }
+          });
+        }
+
+        Future<void> scheduleBackgroundWork() async {
+          WidgetsFlutterBinding.ensureInitialized();
+          await Workmanager().initialize(callbackDispatcher);
+
+          await Workmanager().registerPeriodicTask(
+            syncTask, syncTask,
+            frequency: const Duration(minutes: 15),            // a minimum, not a promise
+            constraints: Constraints(networkType: NetworkType.connected),
+            existingWorkPolicy: ExistingWorkPolicy.keep,
+            backoffPolicy: BackoffPolicy.exponential,
+          );
+
+          await Workmanager().registerPeriodicTask(
+            backupTask, backupTask,
+            frequency: const Duration(hours: 12),
+            constraints: Constraints(networkType: NetworkType.unmetered, requiresCharging: true),
+            existingWorkPolicy: ExistingWorkPolicy.keep,
+          );
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="backgroundWork.ts" data-note="React Native with react-native-background-fetch (wraps WorkManager-like JobScheduler on Android and BGTaskScheduler on iOS).">
+        import BackgroundFetch from 'react-native-background-fetch';
+
+        async function runSync(): Promise<void> {
+          // Open the DB / HTTP client here: in headless mode your React tree isn't running.
+          // Must be idempotent and finish quickly (~30 s on iOS).
+        }
+
+        export async function scheduleBackgroundWork() {
+          await BackgroundFetch.configure(
+            {
+              minimumFetchInterval: 15,                                   // minutes; the OS decides
+              requiredNetworkType: BackgroundFetch.NETWORK_TYPE_ANY,
+              stopOnTerminate: false,                                     // Android: keep after app is swiped
+              startOnBoot: true,                                          // Android
+              enableHeadless: true,                                       // Android: run without UI
+            },
+            async (taskId) => {                                           // event: time to work
+              try { await runSync(); } finally { BackgroundFetch.finish(taskId); }
+            },
+            async (taskId) => {                                           // timeout: the OS wants us to stop
+              BackgroundFetch.finish(taskId);
+            },
+          );
+
+          // A heavier one-off task with constraints, e.g. photo backup.
+          await BackgroundFetch.scheduleTask({
+            taskId: 'com.example.photo-backup',
+            delay: 60 * 60 * 1000,                                        // earliest: 1 hour from now
+            periodic: true,
+            requiresCharging: true,
+            requiredNetworkType: BackgroundFetch.NETWORK_TYPE_UNMETERED,
+            forceAlarmManager: false,                                     // let the OS batch it
+          });
+        }
+
+        // Android headless entry point (index.js):
+        // BackgroundFetch.registerHeadlessTask(async ({ taskId }) => { await runSync(); BackgroundFetch.finish(taskId); });
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="doze.js" data-run>
+        // Why "every 15 minutes" isn't: jobs requested on a schedule, run in Doze windows.
+        const requested = [];
+        for (let m = 0; m < 8 * 60; m += 15) requested.push(m);           // 8 h of screen-off time
+
+        // Deep Doze maintenance windows after 60, then 120, 240… minutes (capped at 6 h apart).
+        const windows = [];
+        for (let t = 60, gap = 60; t < 8 * 60; gap = Math.min(gap * 2, 360), t += gap) windows.push(t);
+
+        const ran = windows.map((w) => ({ at: w, batched: requested.filter((r) => r <= w).length }));
+        let done = 0;
+        for (const r of ran) { const n = r.batched - done; done = r.batched; r.batched = n; }
+
+        console.log(`requested ${requested.length} runs over 8 hours of Doze`);
+        ran.forEach((r) => console.log(`window at +${String(r.at / 60).padStart(2)} h: 1 run (covering ${r.batched} missed slots)`));
+        console.log(`actual runs: ${ran.length} — design for this, and use push for anything urgent.`);
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Mechanism</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Periodic background job</td><td>Opportunistic freshness (prefetch feed, refresh widgets)</td><td>Anything that must happen at a precise time</td><td>No server needed; OS-friendly</td><td>Timing unpredictable; may barely run on iOS or for rarely used apps</td></tr>
+          <tr><td>Constrained job (Wi-Fi + charging)</td><td>Backups, large downloads, cleanup, ML model updates</td><td>User is waiting for the result</td><td>No data or battery cost for the user</td><td>Often only runs overnight</td></tr>
+          <tr><td>Expedited work / background URLSession</td><td>User-initiated actions (send message, upload a post)</td><td>Routine background sync</td><td>Runs promptly, survives backgrounding</td><td>Quotas; misuse gets throttled</td></tr>
+          <tr><td>Push-triggered sync</td><td>New messages, changed data the user should see soon</td><td>Very frequent updates (prefer an open socket while in foreground)</td><td>Timely, battery-efficient</td><td>Needs a backend + push infra; silent push is rate-limited on iOS</td></tr>
+          <tr><td>Foreground service (Android) / live activity</td><td>Ongoing user-visible tasks: navigation, workouts, calls</td><td>Hiding background work from the OS</td><td>Not killed while running</td><td>Visible notification; Play policy restrictions</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How would you upload photos in the background reliably?</summary>
+      <div class="answer"><p>Persist the upload queue in the local DB. On Android, a WorkManager job with network (and optionally unmetered + charging) constraints, using resumable uploads and returning retry on failure. On iOS, a background URLSession upload task (completes even if the app is suspended) or a BGProcessingTask for bulk backup. Mark each photo done only after the server confirms, so restarts resume where they stopped.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why doesn't my "every 15 minutes" job run every 15 minutes?</summary>
+      <div class="answer"><p>15 minutes is a minimum. Android defers work during Doze into maintenance windows and limits rarely used apps through standby buckets; iOS schedules BGAppRefresh based on how often the user opens the app, and stops entirely if the user force-quits it or Low Power Mode is on. The OS protects battery across all apps, so background timing is a request, not a contract.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> A chat message must arrive within seconds even if the app is closed. How?</summary>
+      <div class="answer"><p>Not with periodic background work. The server sends a push notification through FCM/APNs; a visible notification shows the message, or a high-priority data/silent push wakes the app briefly to sync it into the local DB. While the app is open, a WebSocket delivers in real time (lessons 09–10).</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What must every background job be designed to handle?</summary>
+      <div class="answer"><p>Being killed at any time (expiration, constraints lost, process death): so it must be idempotent, resumable, and record progress persistently. Running twice (retries, overlapping triggers): idempotent server APIs and unique work names. Not running for hours or days: the foreground path must catch up on open.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Your sync runs fine on Pixels but users on some Android brands report it never runs. Why, and what do you do?</summary>
+      <div class="answer"><p>Several manufacturers add aggressive battery optimisations that kill background work and ignore WorkManager schedules unless the user whitelists the app. Mitigate: sync on app open and on push (don't rely solely on background jobs), use high-priority FCM messages for important updates, show in-app guidance to disable battery optimisation only where it's truly needed, and monitor background job success rates per manufacturer in analytics.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-08"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>The OS, not your app, decides when background work runs: Doze, standby buckets and iOS usage-based scheduling.</li>
+      <li>Use WorkManager / BGTaskScheduler with constraints; Flutter and React Native plugins wrap the same limits.</li>
+      <li>"Every 15 minutes" is a minimum. Design for hours of delay, and use push for anything timely.</li>
+      <li>Heavy work: ask for Wi-Fi + charging and accept that it runs overnight.</li>
+      <li>Every job must be idempotent, resumable and safe to kill. Also catch up when the app opens.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     A day of background work (07:00 → 07:00, minutes 0..1440)
+     ------------------------------------------------------------------------
+     Context (fixed): screen-on sessions, commute on cellular 60–120,
+     Wi-Fi otherwise, flaky network 80–85, optional charging 960–1440.
+
+     Android model (simplified):
+       - screen on or charging: jobs run on their schedule
+       - screen off in daytime: light Doze → windows every 30 min
+       - screen off at night, unplugged: deep Doze → windows at +60, +120, +240 …
+       - standby bucket from usage: daily → 15 min, weekly → 2 h, rare → 24 h
+       - battery saver: at most hourly
+     iOS model (simplified):
+       - BGAppRefresh a few times a day, depending on usage; none after a
+         force-quit; none with Low Power Mode
+       - BGProcessing (backup) once at night if charging
+     Message send: user taps send at 08:20 on a flaky network that recovers
+     at 08:25 → delivered at 08:25 (expedited / background URLSession).
+     ======================================================================== */
+  var SESSIONS = [[30, 40], [75, 85], [330, 345], [690, 705], [840, 855]]; // minutes after 07:00
+  var DAY = 1440;
+  function seg(id) { return SD.$('#' + id + ' button[aria-pressed="true"]').getAttribute('data-v'); }
+  function chk(id) { return document.getElementById(id).checked; }
+
+  function screenOn(m) { return SESSIONS.some(function (s) { return m >= s[0] && m < s[1]; }); }
+  function charging(m) { return chk('bg-charge') && m >= 960; }
+  function night(m) { return m >= 960; }       // 23:00 onward
+  function hhmm(m) { var t = (m + 7 * 60) % 1440; return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0'); }
+
+  function simulate() {
+    var os = seg('bg-os'), usage = document.getElementById('bg-usage').value, saver = chk('bg-saver'), swiped = chk('bg-swipe');
+    var res = { sync: [], backup: [], requested: [], message: 85, notes: [] };
+    for (var r = 0; r < DAY; r += 15) res.requested.push(r);
+
+    if (os === 'android') {
+      var bucketMin = { daily: 15, weekly: 120, rare: 1440 }[usage];
+      if (saver) bucketMin = Math.max(bucketMin, 60);
+      var last = -Infinity, offSince = null, nextWindow = null, deepGap = 60;
+      for (var m = 0; m < DAY; m++) {
+        var awake = screenOn(m) || charging(m);
+        if (awake) { offSince = null; nextWindow = null; deepGap = 60; }
+        else if (offSince === null) { offSince = m; nextWindow = m + (night(m) ? 60 : 30); deepGap = 60; }
+        var due = m - last >= bucketMin;
+        if (!due) continue;
+        if (awake) { res.sync.push(m); last = m; }
+        else if (m >= nextWindow) {
+          res.sync.push(m); last = m;
+          if (night(m)) { deepGap = Math.min(deepGap * 2, 360); nextWindow = m + deepGap; } else nextWindow = m + 30;
+        }
+      }
+      // Backup: needs Wi-Fi + charging. Runs shortly after plugging in (no Doze while charging).
+      if (chk('bg-charge')) res.backup.push(975);
+      if (usage === 'rare') res.notes.push('Rare standby bucket: jobs run about once a day.');
+      if (!chk('bg-charge')) res.notes.push('Never charging on Wi-Fi: the backup constraint is never met.');
+      if (swiped) res.notes.push('Swiping the app away doesn\'t stop WorkManager on stock Android (some manufacturers do kill it).');
+    } else {
+      // iOS: the system budgets refreshes by usage; none after force-quit or in Low Power Mode.
+      var slots = { daily: [95, 300, 560, 760, 900, 1080, 1320], weekly: [300, 900], rare: [] }[usage];
+      slots.forEach(function (s) {
+        if (saver) return;
+        if (swiped && s >= 900) return;
+        res.sync.push(s);
+      });
+      if (chk('bg-charge') && !swiped && !saver) res.backup.push(1150);   // ~02:10, idle and charging
+      if (saver) res.notes.push('Low Power Mode: background app refresh is paused completely.');
+      if (swiped) res.notes.push('Force-quit at 22:00: no background tasks until the user opens the app again.');
+      if (usage === 'rare') res.notes.push('Rarely used apps get almost no background refresh time on iOS.');
+    }
+    // Foreground opens also sync (on app open), so add them as "catch-up" syncs.
+    res.foreground = SESSIONS.map(function (s) { return s[0]; });
+    return res;
+  }
+
+  function render() {
+    var res = simulate(), svg = document.getElementById('bg-svg');
+    svg.innerHTML = '';
+    var L = 120, W = 720 - L - 14;
+    var x = function (m) { return L + m / DAY * W; };
+    for (var h = 0; h <= 24; h += 3) {
+      svg.appendChild(SD.s('line', { x1: x(h * 60), x2: x(h * 60), y1: 22, y2: 270, stroke: 'var(--border)', 'stroke-dasharray': '2 3' }));
+      svg.appendChild(SD.s('text', { x: x(h * 60), y: 14, 'text-anchor': 'middle', 'font-size': 10, fill: 'var(--text-3)', text: hhmm(h * 60) }));
+    }
+    var lane = function (y, label) { svg.appendChild(SD.s('text', { x: 6, y: y + 12, 'font-size': 11, fill: 'var(--text-2)', 'font-weight': 600, text: label })); };
+    var block = function (y, a, b, color, op) { svg.appendChild(SD.s('rect', { x: x(a), y: y, width: Math.max(1.5, x(b) - x(a)), height: 16, rx: 3, fill: color, opacity: op || 0.8 })); };
+    var tick = function (y, m, color, h2) { svg.appendChild(SD.s('rect', { x: x(m) - 1.5, y: y, width: 3, height: h2 || 16, rx: 1, fill: color })); };
+
+    lane(30, 'Screen on');
+    SESSIONS.forEach(function (s) { block(30, s[0], s[1], 'var(--c-ui)'); });
+    lane(54, 'Network');
+    block(54, 0, 60, 'var(--c-repo)', 0.35); block(54, 60, 120, 'var(--c-queue)', 0.45); block(54, 120, DAY, 'var(--c-repo)', 0.35); block(54, 80, 85, 'var(--bad)', 0.8);
+    svg.appendChild(SD.s('text', { x: x(90), y: 82, 'font-size': 9.5, fill: 'var(--text-3)', text: 'cellular' }));
+    lane(90, 'Charging');
+    if (chk('bg-charge')) block(90, 960, DAY, 'var(--ok)', 0.5);
+    if (chk('bg-swipe')) { svg.appendChild(SD.s('line', { x1: x(900), x2: x(900), y1: 22, y2: 270, stroke: 'var(--bad)', 'stroke-width': 1.5 })); svg.appendChild(SD.s('text', { x: x(900) + 3, y: 112, 'font-size': 10, fill: 'var(--bad)', text: 'force-quit' })); }
+
+    lane(130, 'Sync asked');
+    res.requested.forEach(function (m) { tick(130, m, 'var(--text-3)', 10); });
+    lane(156, 'Sync ran (bg)');
+    res.sync.forEach(function (m) { tick(156, m, 'var(--c-queue)'); });
+    lane(182, 'Sync on open');
+    res.foreground.forEach(function (m) { tick(182, m, 'var(--c-ui)'); });
+    lane(214, 'Photo backup');
+    res.backup.forEach(function (m) { block(214, m, m + 45, 'var(--c-storage)'); });
+    if (!res.backup.length) svg.appendChild(SD.s('text', { x: L + 4, y: 226, 'font-size': 10.5, fill: 'var(--bad)', text: 'never ran today' }));
+    lane(244, 'Send message');
+    tick(244, 80, 'var(--text-3)'); tick(244, res.message, 'var(--ok)');
+    svg.appendChild(SD.s('text', { x: x(res.message) + 5, y: 256, 'font-size': 10, fill: 'var(--text-3)', text: 'tapped 08:20 · delivered ' + hhmm(res.message) }));
+
+    // Gaps between background syncs (including foreground opens).
+    var all = res.sync.concat(res.foreground).sort(function (a, b) { return a - b; });
+    var maxGap = 0, prev = 0;
+    all.concat([DAY]).forEach(function (m) { maxGap = Math.max(maxGap, m - prev); prev = m; });
+
+    var rows = document.getElementById('bg-rows');
+    rows.innerHTML = '';
+    var row = function (a, b, c) { rows.appendChild(SD.h('tr', {}, [SD.h('td', { text: a }), SD.h('td', { text: b }), SD.h('td', { html: c })])); };
+    row('Periodic sync', 'every 15 min (96 runs)', res.sync.length + ' background run' + (res.sync.length === 1 ? '' : 's') + ' + ' + res.foreground.length + ' on app open · longest gap <strong>' + (maxGap / 60).toFixed(1) + ' h</strong>');
+    row('Photo backup', 'Wi-Fi + charging', res.backup.length ? 'ran at ' + hhmm(res.backup[0]) : '<span style="color: var(--bad)">did not run</span>');
+    row('Send message', 'as soon as possible', 'delivered ' + hhmm(res.message) + ' when the network recovered (expedited work / background URLSession)');
+    if (res.notes.length) row('Why', '', res.notes.map(SD.esc).join('<br>'));
+  }
+
+  ['bg-os'].forEach(function (id) {
+    document.getElementById(id).addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      SD.$$('#' + id + ' button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+      render();
+    });
+  });
+  SD.$$('#bg-sim input, #bg-sim select').forEach(function (e) { e.addEventListener('input', render); });
+  render();
+
+  /* ========================================================================
+     Quiz
+     ======================================================================== */
+  SD.quiz('#quiz-08', {
+    questions: [
+      {
+        q: 'You schedule a periodic WorkManager job every 15 minutes. The phone sits on a desk overnight, unplugged. What happens?',
+        options: ['It runs 32 times', 'It runs in Doze maintenance windows that get further apart, only a handful of times', 'It never runs', 'It runs once at 3 AM exactly'],
+        answer: 1,
+        explain: 'Deep Doze batches background work into windows at roughly 1 h, 2 h, 4 h… intervals.'
+      },
+      {
+        q: 'What stops BGAppRefreshTask from running on iOS until the app is opened again?',
+        options: ['The user switching to another app', 'The user force-quitting the app from the app switcher', 'The phone being on Wi-Fi', 'The app having notifications enabled'],
+        answer: 1,
+        explain: 'iOS treats a force-quit as "the user doesn\'t want this running". Low Power Mode also pauses background refresh.'
+      },
+      {
+        q: 'A new chat message must show up within seconds when the app is closed. What do you use?',
+        options: ['A periodic background job every 15 minutes', 'A push notification (FCM/APNs) that shows it or triggers a sync', 'A foreground service polling every second', 'A longer timeout'],
+        answer: 1,
+        explain: 'Push is the only reliable, battery-friendly way to reach a closed app promptly.'
+      },
+      {
+        q: 'Which constraint makes a large photo backup cheapest for the user?',
+        options: ['Any network', 'Unmetered Wi-Fi and charging', 'Cellular only', 'Screen on'],
+        answer: 1,
+        explain: 'No data cost and no battery cost: usually satisfied overnight.'
+      },
+      {
+        q: 'Why must background jobs be idempotent and resumable?',
+        options: ['To make them faster', 'They can be killed at any time and may run more than once', 'App stores require it', 'So they can run on the main thread'],
+        answer: 1,
+        explain: 'Expiration handlers, lost constraints and retries mean partial and repeated runs are normal.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

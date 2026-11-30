@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>05 · Local Persistence — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .pick-table td { vertical-align: top; font-size: var(--fs-sm); }
+    .pick-table td:first-child { font-weight: 650; white-space: nowrap; }
+    .pick-table .why { color: var(--text-3); font-size: var(--fs-xs); display: block; margin-top: 2px; }
+    .mig-rows { display: grid; gap: var(--s-2); margin-top: var(--s-4); }
+    .mig-row { display: grid; grid-template-columns: 150px 1fr 120px; gap: var(--s-3); align-items: center; font-size: var(--fs-sm); }
+    .mig-path { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+    .mig-step { padding: 2px 8px; border-radius: 6px; font-family: var(--font-mono); font-size: 11px; border: 1px solid var(--border); background: var(--surface); }
+    .mig-step.ok { border-color: var(--ok); color: var(--ok); }
+    .mig-step.miss { border-color: var(--bad); color: var(--bad); background: var(--bad-soft); }
+    .mig-step.skip { opacity: 0.35; }
+    .mig-outcome { font-weight: 650; text-align: right; }
+    .outcome { display: flex; height: 22px; border-radius: 6px; overflow: hidden; margin-top: var(--s-4); border: 1px solid var(--border); font-size: 11px; font-weight: 600; }
+    .outcome span { display: grid; place-items: center; color: var(--surface); white-space: nowrap; overflow: hidden; }
+    @media (max-width: 700px) { .mig-row { grid-template-columns: 1fr; } .mig-outcome { text-align: left; } }
+  </style>
+</head>
+<body data-root="../" data-lesson="05">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Almost every serious app stores data on the device: settings, a cache of the feed, drafts, a full offline database, auth tokens. Picking the right store for each kind of data, and evolving its schema safely across app versions, is a core mobile design skill. Unlike a server database, you can't run a migration once and watch it: <strong>every phone runs it on its own</strong>, starting from whatever version the user had installed.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🗄️</span>
+      <div><span class="title">Analogy: a home office</span>
+        <p>Sticky notes on the monitor for small settings (key-value). A filing cabinet with labelled folders you can search for records (a database). Boxes in the garage for big things you rarely open (files). A safe for passports and keys (secure storage). You wouldn't put your passport on a sticky note, or try to search 10,000 receipts in a shoebox.</p>
+      </div>
+    </div>
+
+    <h3>The four kinds of storage</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Kind</th><th>For</th><th>Android</th><th>iOS</th><th>Flutter</th><th>React Native</th></tr></thead>
+        <tbody>
+          <tr><td>Key-value</td><td>Small settings, flags, last-opened tab</td><td>DataStore</td><td>UserDefaults / @AppStorage</td><td>shared_preferences</td><td>MMKV, AsyncStorage</td></tr>
+          <tr><td>Database</td><td>Structured records you query, sort, page and observe</td><td>Room, SQLDelight</td><td>SwiftData, GRDB, Core Data</td><td>drift, sqflite</td><td>op-sqlite, expo-sqlite, WatermelonDB</td></tr>
+          <tr><td>Files</td><td>Images, video, downloads, exports</td><td>filesDir / cacheDir</td><td>Application Support / Caches</td><td>path_provider</td><td>expo-file-system, react-native-fs</td></tr>
+          <tr><td>Secure storage</td><td>Tokens, keys, credentials</td><td>Keystore (+ encrypted store)</td><td>Keychain</td><td>flutter_secure_storage</td><td>react-native-keychain, expo-secure-store</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>Don't store records in key-value storage.</strong> Serialising a list of 5,000 items into one preference means rewriting all of it on every change, with no queries and no partial reads.</li>
+      <li><strong>Don't store files in the database.</strong> Keep a row with the file path and metadata; put the bytes on disk.</li>
+      <li><strong>Never store tokens in plain preferences.</strong> On rooted/jailbroken devices and in backups they are readable. Keystore and Keychain are backed by hardware where available.</li>
+      <li><strong>Cache vs data:</strong> the OS may delete files in cache directories when space is low. Put anything you can re-download there; put user-created data in app storage, and decide whether it should be included in backups.</li>
+    </ul>
+
+    <h3>Schema migrations across app versions</h3>
+    <p>A user on version 1.2 can jump straight to 2.5 and skip everything in between. So the database must be able to upgrade <strong>from any old schema version to the current one</strong>, by running each migration step in order: 1→2→3→4→5.</p>
+    <ul>
+      <li>Every migration you ever shipped must stay in the code for as long as anyone might still upgrade from that version.</li>
+      <li>Adding a <code>NOT NULL</code> column needs a default; renaming or splitting columns needs a copy step (create new table, copy, drop, rename).</li>
+      <li>"Destructive fallback" (drop everything and recreate) avoids crashes, but erases data that exists only on the device: drafts, offline edits, unsent messages.</li>
+      <li>Test migrations automatically: Room has <code>MigrationTestHelper</code> and exported schema JSON; GRDB, sqflite and drift let you open a fixture of every old schema version in tests.</li>
+    </ul>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">A broken migration is a launch crash for every upgrading user</span>
+        <p>The database usually opens on the first screen. If a migration throws, the app crashes on every launch until a fix ships through store review, which takes days. That's why migrations get tests and phased rollouts (lesson 14).</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 280" role="img" aria-label="Inside the app sandbox, the repository uses four kinds of storage: key-value for settings, a database for records, files for media referenced by path from the database, and secure storage for tokens.">
+        <rect class="device" x="8" y="8" width="704" height="264"/>
+        <text class="device-label" x="26" y="30">App sandbox</text>
+        <g class="node repo" transform="translate(280,44)"><rect width="160" height="44" rx="9"/><text x="80" y="22">Repositories</text></g>
+        <g class="node cache" transform="translate(30,140)"><rect width="150" height="56" rx="9"/><text x="75" y="18">Key-value</text><text class="sub" x="75" y="36">theme, last tab, flags</text></g>
+        <g class="node localdb" transform="translate(205,140)"><rect width="150" height="56" rx="9"/><text x="75" y="18">Database</text><text class="sub" x="75" y="36">notes, messages, feed</text></g>
+        <g class="node storage" transform="translate(380,140)"><rect width="150" height="56" rx="9"/><text x="75" y="18">Files</text><text class="sub" x="75" y="36">photos, video, exports</text></g>
+        <g class="node push" transform="translate(555,140)"><rect width="140" height="56" rx="9"/><text x="70" y="18">Secure storage</text><text class="sub" x="70" y="36">tokens (Keystore/Keychain)</text></g>
+        <path class="edge" d="M300 88 L120 138" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M340 88 L285 138" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M380 88 L450 138" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M420 88 L615 138" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M355 168 H378" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="366" y="216">row stores the path</text>
+        <g class="node localdb ghost" transform="translate(205,226)"><rect width="150" height="34" rx="8"/><text x="75" y="17">schema v1 → v5</text></g>
+        <text class="label muted" x="455" y="250" text-anchor="middle">cache dirs may be purged by the OS · user data in app storage</text>
+      </svg>
+      <div class="legend" data-items="repo cache localdb storage push"></div>
+      <figcaption>Figure 1 — Each kind of data has its own store; the repository hides which one is used. (Push colour marks the secure store here.)</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+
+    <!-- 3a. Storage picker -->
+    <div class="sim" id="pk-sim">
+      <div class="sim-head">
+        <h3>Storage picker</h3>
+        <span class="hint">Describe the data; get a store per platform</span>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">What are you storing?</span>
+            <select id="pk-kind">
+              <option value="settings">Small settings (theme, flags)</option>
+              <option value="records" selected>Structured records (notes, messages)</option>
+              <option value="documents">JSON documents (cached API responses)</option>
+              <option value="files">Large binary files (photos, video)</option>
+              <option value="secrets">Secrets (access / refresh tokens)</option>
+            </select>
+          </label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="pk-query" checked> Need queries / sorting / paging</label>
+            <label class="check"><input type="checkbox" id="pk-reactive" checked> UI must update when data changes</label>
+          </div>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="pk-large"> Large volume (10,000+ items)</label>
+            <label class="check"><input type="checkbox" id="pk-shared"> Shared code (Kotlin Multiplatform)</label>
+            <label class="check"><input type="checkbox" id="pk-redownload"> Can be re-downloaded</label>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="pick-table"><thead><tr><th>Platform</th><th>Use</th></tr></thead><tbody id="pk-rows"></tbody></table>
+        </div>
+        <ul class="log" id="pk-notes" style="max-height: none; font-family: var(--font-sans); font-size: var(--fs-sm)"></ul>
+      </div>
+    </div>
+
+    <!-- 3b. Migrations -->
+    <div class="sim" id="mg-sim">
+      <div class="sim-head">
+        <h3>Shipping v5: does every user's database upgrade?</h3>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="mg-reset">Reset</button>
+      </div>
+      <div class="sim-body">
+        <p class="muted" style="font-size: var(--fs-sm); margin-top: 0">Your 1M installs are spread over four old versions. Version 5 adds schema 5. Untick a migration to "forget" it, or break the newest one, then see who gets which outcome when they update.</p>
+        <div class="controls grid">
+          <div class="controls" style="gap: var(--s-2)">
+            <span class="ctl-label">Migrations included in v5</span>
+            <label class="check"><input type="checkbox" id="mg-m1" checked> 1 → 2 (add <code>pinned</code>)</label>
+            <label class="check"><input type="checkbox" id="mg-m2" checked> 2 → 3 (split <code>name</code>)</label>
+            <label class="check"><input type="checkbox" id="mg-m3" checked> 3 → 4 (add index)</label>
+            <label class="check"><input type="checkbox" id="mg-m4" checked> 4 → 5 (add <code>color</code>)</label>
+          </div>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="mg-bug"> Bug: 4 → 5 adds NOT NULL without default</label>
+            <label class="ctl"><span class="ctl-label">If a migration is missing or fails</span>
+              <select id="mg-fallback"><option value="crash">Throw (app crashes on launch)</option><option value="wipe">Destructive fallback (wipe and recreate)</option></select></label>
+            <label class="check"><input type="checkbox" id="mg-synced"> Data is also on the server (synced)</label>
+          </div>
+        </div>
+        <div class="mig-rows" id="mg-rows"></div>
+        <div class="outcome" id="mg-bar"></div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Upgrade cleanly</span><span class="stat-value" id="mg-ok">—</span></div>
+          <div class="stat"><span class="stat-label">Crash on every launch</span><span class="stat-value" id="mg-crash">—</span></div>
+          <div class="stat"><span class="stat-label">Lose local data</span><span class="stat-value" id="mg-lost">—</span></div>
+        </div>
+        <p class="muted" id="mg-note" style="font-size: var(--fs-sm); margin: var(--s-3) 0 0"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>A notes table with a reactive query, a migration that adds a column, and a token in secure storage, on each platform. Note how each one keeps every past migration and runs them in order.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="NotesDb.kt" data-note="Room 2.6+ with KSP. Export schemas (room.schemaLocation) and test migrations with MigrationTestHelper. Tokens: keep them out of DataStore or encrypt with a Keystore key (e.g. Tink).">
+        import android.content.Context
+        import androidx.room.*
+        import androidx.room.migration.Migration
+        import androidx.sqlite.db.SupportSQLiteDatabase
+        import kotlinx.coroutines.flow.Flow
+
+        @Entity(tableName = "notes", indices = [Index("updatedAt")])
+        data class Note(
+            @PrimaryKey val id: String,
+            val title: String,
+            val body: String,
+            val updatedAt: Long,
+            @ColumnInfo(defaultValue = "0") val pinned: Boolean = false,   // added in v2
+        )
+
+        @Dao
+        interface NoteDao {
+            // Flow re-emits whenever the table changes: the UI stays in sync with the DB.
+            @Query("SELECT * FROM notes ORDER BY pinned DESC, updatedAt DESC LIMIT :limit")
+            fun observeRecent(limit: Int = 50): Flow<List<Note>>
+
+            @Upsert
+            suspend fun upsert(note: Note)
+
+            @Query("DELETE FROM notes WHERE id = :id")
+            suspend fun delete(id: String)
+        }
+
+        // Every migration ever shipped stays here: users can upgrade from any old version.
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        @Database(entities = [Note::class], version = 2, exportSchema = true)
+        abstract class NotesDb : RoomDatabase() {
+            abstract fun notes(): NoteDao
+
+            companion object {
+                fun build(context: Context): NotesDb =
+                    Room.databaseBuilder(context, NotesDb::class.java, "notes.db")
+                        .addMigrations(MIGRATION_1_2)
+                        // No fallbackToDestructiveMigration(): notes exist only on the device,
+                        // so a missing migration should fail loudly in testing instead of wiping data.
+                        .build()
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="NotesStore.swift" data-note="GRDB 6+ (explicit, testable migrations). SwiftData uses VersionedSchema + SchemaMigrationPlan for the same idea.">
+        import Foundation
+        import GRDB
+        import Security
+
+        struct Note: Codable, FetchableRecord, PersistableRecord, Identifiable {
+            var id: String
+            var title: String
+            var body: String
+            var updatedAt: Date
+            var pinned: Bool = false        // added in migration v2
+            static let databaseTableName = "notes"
+        }
+
+        final class NotesStore {
+            let dbQueue: DatabaseQueue
+
+            init(path: String) throws {
+                dbQueue = try DatabaseQueue(path: path)
+                try migrator.migrate(dbQueue)           // runs only the steps this device hasn't run yet
+            }
+
+            // Every migration ever shipped stays registered, in order.
+            private var migrator: DatabaseMigrator {
+                var m = DatabaseMigrator()
+                m.registerMigration("v1") { db in
+                    try db.create(table: "notes") { t in
+                        t.primaryKey("id", .text)
+                        t.column("title", .text).notNull()
+                        t.column("body", .text).notNull()
+                        t.column("updatedAt", .datetime).notNull().indexed()
+                    }
+                }
+                m.registerMigration("v2") { db in
+                    try db.alter(table: "notes") { t in
+                        t.add(column: "pinned", .boolean).notNull().defaults(to: false)  // default required
+                    }
+                }
+                return m
+            }
+
+            // Observe a query: the closure is called again whenever the result changes.
+            func observeRecent(onChange: @escaping ([Note]) -> Void) -> DatabaseCancellable {
+                ValueObservation
+                    .tracking { db in try Note.order(Column("pinned").desc, Column("updatedAt").desc).limit(50).fetchAll(db) }
+                    .start(in: dbQueue, onError: { print($0) }, onChange: onChange)
+            }
+
+            func save(_ note: Note) throws { try dbQueue.write { db in try note.save(db) } }
+        }
+
+        // Tokens belong in the Keychain, not UserDefaults.
+        enum Keychain {
+            static func set(_ value: String, for key: String) {
+                let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: key]
+                SecItemDelete(base as CFDictionary)
+                var add = base
+                add[kSecValueData as String] = Data(value.utf8)
+                add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                SecItemAdd(add as CFDictionary, nil)
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="notes_db.dart" data-note="Flutter: sqflite + flutter_secure_storage. drift adds type-safe queries, streams and a schema-step migration helper on top of the same idea.">
+        import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+        import 'package:path/path.dart' as p;
+        import 'package:sqflite/sqflite.dart';
+
+        // Every migration ever shipped, in order. Index 0 upgrades v1 → v2, and so on.
+        final List<Future<void> Function(Database db)> migrations = [
+          (db) => db.execute('ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0'), // v1 → v2
+        ];
+
+        Future<Database> openNotesDb() async {
+          final path = p.join(await getDatabasesPath(), 'notes.db');
+          return openDatabase(
+            path,
+            version: migrations.length + 1, // current schema version
+            onCreate: (db, version) async {
+              await db.execute('''
+                CREATE TABLE notes(
+                  id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
+                  updatedAt INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0)''');
+              await db.execute('CREATE INDEX idx_notes_updated ON notes(updatedAt)');
+            },
+            // Run each missing step in order: a v1 user upgrading to v3 runs 1→2 then 2→3.
+            onUpgrade: (db, from, to) async {
+              for (var v = from; v < to; v++) {
+                await migrations[v - 1](db);
+              }
+            },
+          );
+        }
+
+        Future<List<Map<String, Object?>>> recentNotes(Database db) =>
+            db.query('notes', orderBy: 'pinned DESC, updatedAt DESC', limit: 50);
+
+        // Tokens: Keychain on iOS, Keystore-backed encryption on Android.
+        const secure = FlutterSecureStorage();
+        Future<void> saveToken(String token) => secure.write(key: 'refresh_token', value: token);
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="notesDb.ts" data-note="React Native with expo-sqlite (SDK 50+ async API) and expo-secure-store. op-sqlite has a near-identical API.">
+        import * as SQLite from 'expo-sqlite';
+        import * as SecureStore from 'expo-secure-store';
+
+        // Every migration ever shipped, in order. migrations[0] upgrades schema 0 → 1, etc.
+        const migrations: string[] = [
+          `CREATE TABLE notes (
+             id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, updatedAt INTEGER NOT NULL);
+           CREATE INDEX idx_notes_updated ON notes(updatedAt);`,
+          `ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;`, // v1 → v2
+        ];
+
+        export async function openNotesDb(): Promise<SQLite.SQLiteDatabase> {
+          const db = await SQLite.openDatabaseAsync('notes.db');
+          // SQLite keeps the schema version in PRAGMA user_version.
+          const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+          let version = row?.user_version ?? 0;
+          for (; version < migrations.length; version++) {
+            await db.withTransactionAsync(async () => {
+              await db.execAsync(migrations[version]);
+              await db.execAsync(`PRAGMA user_version = ${version + 1}`); // only after the step succeeds
+            });
+          }
+          return db;
+        }
+
+        export type Note = { id: string; title: string; body: string; updatedAt: number; pinned: number };
+
+        export const recentNotes = (db: SQLite.SQLiteDatabase) =>
+          db.getAllAsync<Note>('SELECT * FROM notes ORDER BY pinned DESC, updatedAt DESC LIMIT 50');
+
+        export const upsertNote = (db: SQLite.SQLiteDatabase, n: Note) =>
+          db.runAsync('INSERT OR REPLACE INTO notes (id, title, body, updatedAt, pinned) VALUES (?, ?, ?, ?, ?)',
+            n.id, n.title, n.body, n.updatedAt, n.pinned);
+
+        // Tokens: Keychain (iOS) / Keystore-encrypted (Android), never AsyncStorage.
+        export const saveToken = (token: string) => SecureStore.setItemAsync('refresh_token', token);
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="migrator.js" data-run>
+        // A tiny migration runner, like the ones above, against a fake database.
+        const migrations = [
+          (db) => { db.columns = ['id', 'title', 'body']; },          // → v1
+          (db) => { db.columns.push('pinned'); },                      // → v2
+          (db) => { db.columns.push('first', 'last'); db.columns = db.columns.filter((c) => c !== 'name'); }, // → v3
+          (db) => { db.indexes = ['updatedAt']; },                      // → v4
+          (db) => { db.columns.push('color'); },                        // → v5
+        ];
+
+        function migrate(db) {
+          const from = db.userVersion;
+          for (let v = db.userVersion; v < migrations.length; v++) {
+            migrations[v](db);
+            db.userVersion = v + 1;            // record progress after each successful step
+          }
+          return `v${from} → v${db.userVersion}`;
+        }
+
+        for (const start of [0, 1, 3, 5]) {
+          const db = { userVersion: start, columns: ['id', 'title', 'body', 'name'], indexes: [] };
+          console.log(`device on schema ${start}:`, migrate(db), '| columns:', db.columns.join(','));
+        }
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Key-value store</td><td>A handful of settings</td><td>Lists, records, anything queried</td><td>Trivial API, fast for small data</td><td>Rewrites whole files; no queries; no transactions across keys</td></tr>
+          <tr><td>SQLite-based DB (Room, GRDB, drift, op-sqlite)</td><td>Structured data, offline-first, large volumes</td><td>Two settings</td><td>Queries, indexes, transactions, reactive observation</td><td>Schema and migrations to maintain</td></tr>
+          <tr><td>Object stores (SwiftData, Core Data, WatermelonDB)</td><td>Rich object graphs; tight UI framework integration</td><td>You need raw SQL control or cross-platform sharing</td><td>Less SQL, framework integration</td><td>More magic; harder to debug and migrate</td></tr>
+          <tr><td>Shared DB layer (SQLDelight / KMP)</td><td>Android + iOS sharing data logic</td><td>Single platform</td><td>One schema and set of queries for both apps</td><td>KMP build setup; iOS team learns Kotlin</td></tr>
+          <tr><td>Destructive migration fallback</td><td>Pure caches that can be re-downloaded</td><td>Drafts, offline edits, unsent messages</td><td>No launch crashes</td><td>Silent data loss</td></tr>
+          <tr><td>Encrypt the whole DB (SQLCipher)</td><td>Health, finance, regulated data</td><td>Non-sensitive caches</td><td>Protects data at rest beyond OS encryption</td><td>Key management; some CPU cost</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Where would you store: the dark-mode setting, chat messages, downloaded videos, and the refresh token?</summary>
+      <div class="answer"><p>Dark mode: key-value (DataStore / UserDefaults). Messages: a database (Room / GRDB / drift / SQLite), queried and observed by the UI. Videos: files in app storage (or cache if re-downloadable), with a DB row holding the path and metadata. Refresh token: Keystore / Keychain via a secure storage wrapper.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why shouldn't you save a list of 5,000 notes as JSON in SharedPreferences / UserDefaults?</summary>
+      <div class="answer"><p>Every change rewrites the whole blob, reads load everything into memory, there are no queries, indexes or paging, no partial updates, and concurrent writes can lose data. Key-value stores are designed for small values; a database is designed for exactly this.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you handle database migrations when users skip versions?</summary>
+      <div class="answer"><p>Version the schema and keep every migration step since the first shipped version. On open, the database runs each step from the device's current version to the latest, in order, inside transactions. Test every path with fixtures of old schemas. Only use destructive fallback for data you can re-download.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> You need to rename a column. What's the safe way on mobile?</summary>
+      <div class="answer"><p>SQLite supports <code>ALTER TABLE … RENAME COLUMN</code> since 3.25, but older OS versions ship older SQLite. The portable way: create a new table with the new schema, copy the data, drop the old table, rename the new one, recreate indexes, all in one transaction. Also keep the API contract compatible for older app versions that still send the old field name.</p></div>
+    </details>
+
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> A migration bug in your latest release crashes the app on launch for upgrading users. What do you do?</summary>
+      <div class="answer"><p>Halt the phased rollout immediately (both stores support pausing), ship a hotfix that corrects the step, and make the new migration tolerant of the half-migrated state (check whether the column exists before adding it). Devices that already crashed haven't committed the failing transaction, so the fixed migration will run cleanly. Afterwards: migration tests in CI against every historical schema, and small rollout percentages for releases that change the schema.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-05"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Match the store to the data: key-value for settings, a database for records, files for media, Keystore/Keychain for secrets.</li>
+      <li>Keep files on disk and their metadata in the database.</li>
+      <li>Users skip versions, so every migration step must stay in the code and run in order.</li>
+      <li>Destructive fallback is fine for re-downloadable caches, never for data that only exists on the device.</li>
+      <li>Test migrations against every historical schema, and roll out schema changes gradually.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     3a. Storage picker
+     ------------------------------------------------------------------------
+     recommend(input) returns one recommendation per platform plus notes.
+     The tables are rules of thumb, kept in one place so they're easy to edit.
+     ======================================================================== */
+  var REC = {
+    settings: {
+      Android: ['DataStore (Preferences)', 'Async, transactional, replaces SharedPreferences.'],
+      iOS: ['UserDefaults / @AppStorage', 'Built in; SwiftUI reads it directly.'],
+      Flutter: ['shared_preferences', 'Wraps DataStore/UserDefaults.'],
+      'React Native': ['MMKV', 'Synchronous and very fast; AsyncStorage is the simpler built-in alternative.']
+    },
+    records: {
+      Android: ['Room', 'SQLite with compile-time checked queries and Flow observation.'],
+      iOS: ['SwiftData or GRDB', 'SwiftData for SwiftUI-first apps; GRDB for explicit SQL and migrations.'],
+      Flutter: ['drift', 'Type-safe SQLite with streams; sqflite if you prefer raw SQL.'],
+      'React Native': ['op-sqlite / expo-sqlite', 'Fast SQLite; WatermelonDB adds lazy loading and sync for big datasets.']
+    },
+    documents: {
+      Android: ['Room table with a JSON column', 'Key by URL/ID + fetchedAt; query by key, evict by age.'],
+      iOS: ['GRDB/SwiftData table, or Codable files in Caches', 'Files are fine for a few large documents; a table for many.'],
+      Flutter: ['drift table with a JSON column', 'Or files via path_provider for a few documents.'],
+      'React Native': ['SQLite table, or MMKV for a few small ones', 'MMKV keeps everything in memory-mapped files: keep it small.']
+    },
+    files: {
+      Android: ['Files in filesDir (or cacheDir)', 'cacheDir may be cleared by the OS; DB row keeps the path.'],
+      iOS: ['Application Support (or Caches)', 'Exclude re-downloadable files from iCloud backup.'],
+      Flutter: ['path_provider directories', 'getApplicationSupportDirectory / getTemporaryDirectory.'],
+      'React Native': ['expo-file-system / react-native-fs', 'documentDirectory vs cacheDirectory.']
+    },
+    secrets: {
+      Android: ['Android Keystore (+ encrypted DataStore / Tink)', 'Hardware-backed keys where available.'],
+      iOS: ['Keychain', 'Choose an accessibility class, e.g. AfterFirstUnlockThisDeviceOnly.'],
+      Flutter: ['flutter_secure_storage', 'Keychain on iOS, Keystore-backed encryption on Android.'],
+      'React Native': ['react-native-keychain / expo-secure-store', 'Never AsyncStorage or MMKV without encryption.']
+    }
+  };
+
+  function v(id) { var e = document.getElementById(id); return e.type === 'checkbox' ? e.checked : e.value; }
+
+  function renderPicker() {
+    var kind = v('pk-kind'), rows = document.getElementById('pk-rows');
+    var rec = JSON.parse(JSON.stringify(REC[kind]));
+    if (kind === 'records' && v('pk-shared')) {
+      rec.Android = ['SQLDelight', 'Same schema and queries shared with iOS through Kotlin Multiplatform.'];
+      rec.iOS = ['SQLDelight (via KMP)', 'Shared data layer; SwiftUI observes it through a wrapper.'];
+    }
+    if (kind === 'files' && v('pk-redownload')) {
+      rec.Android[0] = 'cacheDir (+ size cap)'; rec.iOS[0] = 'Caches directory';
+    }
+    rows.innerHTML = '';
+    Object.keys(rec).forEach(function (pf) {
+      rows.appendChild(SD.h('tr', {}, [SD.h('td', { text: pf }), SD.h('td', { html: '<strong>' + SD.esc(rec[pf][0]) + '</strong><span class="why">' + SD.esc(rec[pf][1]) + '</span>' })]));
+    });
+    var notes = [];
+    var add = function (cls, t) { notes.push([cls, t]); };
+    if (kind === 'settings' && (v('pk-query') || v('pk-large'))) add('bad', 'Queries or large volume don\'t fit key-value storage: if it grows into a list, move it to a database.');
+    if (kind === 'documents' && v('pk-query')) add('warn', 'If you query inside the documents, model them as real tables instead of JSON blobs.');
+    if (kind === 'records' && v('pk-large')) add('ok', 'Index the columns you filter and sort on, and page the UI (LIMIT/OFFSET locally is fine; it\'s on-device).');
+    if (v('pk-reactive') && kind !== 'secrets' && kind !== 'files') add('ok', 'Expose the data as a stream (Flow, ValueObservation, drift streams, a store subscription) so the UI updates by itself.');
+    if (kind === 'secrets') add('warn', 'Secrets should never be logged, cached in memory longer than needed, or included in analytics.');
+    if (kind === 'files') add('ok', 'Store only the path, size and checksum in the database; clean up orphaned files on startup.');
+    if (!v('pk-redownload') && kind !== 'secrets') add('warn', 'This data exists only on the device: no destructive migrations, and decide whether it belongs in backups.');
+    var ul = document.getElementById('pk-notes');
+    ul.innerHTML = '';
+    notes.forEach(function (n) { ul.appendChild(SD.h('li', { class: n[0], text: n[1] })); });
+  }
+  SD.$$('#pk-sim input, #pk-sim select').forEach(function (e) { e.addEventListener('input', renderPicker); });
+  renderPicker();
+
+  /* ========================================================================
+     3b. Migration simulator
+     ------------------------------------------------------------------------
+     Each cohort is on schema N (1..4) and must run steps N→N+1 … 4→5.
+     A missing step (or the buggy 4→5) hits the fallback:
+       crash → app crashes on every launch
+       wipe  → database recreated empty; data lost unless synced
+     ======================================================================== */
+  var COHORTS = [
+    { name: 'v1 (schema 1)', from: 1, share: 0.08 },
+    { name: 'v2 (schema 2)', from: 2, share: 0.17 },
+    { name: 'v3 (schema 3)', from: 3, share: 0.35 },
+    { name: 'v4 (schema 4)', from: 4, share: 0.40 }
+  ];
+  var INSTALLS = 1e6;
+
+  function renderMig() {
+    var have = [null, v('mg-m1'), v('mg-m2'), v('mg-m3'), v('mg-m4')];
+    var bug = v('mg-bug'), fallback = v('mg-fallback'), synced = v('mg-synced');
+    var totals = { ok: 0, crash: 0, lost: 0, resync: 0 };
+    var rowsEl = document.getElementById('mg-rows');
+    rowsEl.innerHTML = '';
+    COHORTS.forEach(function (c) {
+      var path = [], failed = false;
+      for (var s = 1; s <= 4; s++) {
+        var label = s + '→' + (s + 1);
+        if (s < c.from) { path.push(['skip', label]); continue; }
+        var broken = !have[s] || (s === 4 && bug);
+        if (failed) path.push(['skip', label]);
+        else if (broken) { path.push(['miss', label + (have[s] ? ' ✗ throws' : ' missing')]); failed = true; }
+        else path.push(['ok', label + ' ✓']);
+      }
+      var outcome, cls;
+      if (!failed) { outcome = 'Upgraded'; cls = 'ok'; totals.ok += c.share; }
+      else if (fallback === 'crash') { outcome = 'Crash loop'; cls = 'bad'; totals.crash += c.share; }
+      else if (synced) { outcome = 'Wiped, re-syncs'; cls = 'warn'; totals.resync += c.share; }
+      else { outcome = 'Data lost'; cls = 'bad'; totals.lost += c.share; }
+      rowsEl.appendChild(SD.h('div', { class: 'mig-row' }, [
+        SD.h('div', {}, [SD.h('strong', { text: c.name }), SD.h('div', { class: 'muted', style: { 'font-size': 'var(--fs-xs)' }, text: SD.fmt.pct(c.share, 0) + ' of installs' })]),
+        SD.h('div', { class: 'mig-path' }, path.map(function (p) { return SD.h('span', { class: 'mig-step ' + p[0], text: p[1] }); })),
+        SD.h('div', { class: 'mig-outcome', style: { color: 'var(--' + cls + ')' }, text: outcome })
+      ]));
+    });
+    var bar = document.getElementById('mg-bar');
+    bar.innerHTML = '';
+    [[totals.ok, 'var(--ok)', 'upgraded'], [totals.resync, 'var(--warn)', 're-sync'], [totals.crash, 'var(--bad)', 'crash'], [totals.lost, 'var(--bad)', 'data lost']].forEach(function (x) {
+      if (x[0] > 0) bar.appendChild(SD.h('span', { style: { width: (x[0] * 100) + '%', background: x[1] }, text: x[0] > 0.07 ? Math.round(x[0] * 100) + '% ' + x[2] : '' }));
+    });
+    var users = function (f) { return SD.fmt.num(f * INSTALLS) + ' users'; };
+    SD.setStat('mg-ok', users(totals.ok), totals.ok === 1 ? 'ok' : 'warn');
+    SD.setStat('mg-crash', users(totals.crash), totals.crash ? 'bad' : 'ok');
+    SD.setStat('mg-lost', users(totals.lost) + (totals.resync ? ' (+' + SD.fmt.num(totals.resync * INSTALLS) + ' re-sync)' : ''), totals.lost ? 'bad' : totals.resync ? 'warn' : 'ok');
+
+    var note;
+    if (totals.ok === 1) note = 'Every cohort runs its full chain of steps. This is why old migrations must stay in the code.';
+    else if (fallback === 'crash') note = 'These users crash on every launch until a fixed build passes store review. Halt the rollout now.';
+    else if (synced) note = 'Wiping is survivable when the server has the data, but costs a full re-download and loses unsynced local edits.';
+    else note = 'Destructive fallback "fixed" the crash by silently deleting data that existed only on these phones.';
+    document.getElementById('mg-note').textContent = note;
+  }
+  SD.$$('#mg-sim input, #mg-sim select').forEach(function (e) { e.addEventListener('input', renderMig); });
+  document.getElementById('mg-reset').addEventListener('click', function () {
+    ['mg-m1', 'mg-m2', 'mg-m3', 'mg-m4'].forEach(function (id) { document.getElementById(id).checked = true; });
+    document.getElementById('mg-bug').checked = false;
+    document.getElementById('mg-synced').checked = false;
+    document.getElementById('mg-fallback').value = 'crash';
+    renderMig();
+  });
+  renderMig();
+
+  /* ========================================================================
+     Quiz
+     ======================================================================== */
+  SD.quiz('#quiz-05', {
+    questions: [
+      {
+        q: 'Where should an app store the user\'s refresh token?',
+        options: ['SharedPreferences / UserDefaults', 'A JSON file in the documents folder', 'Keystore / Keychain (via secure storage)', 'The SQLite database in plain text'],
+        answer: 2,
+        explain: 'Secure storage is encrypted and, where available, hardware-backed. Plain preferences and files are readable on compromised devices and in some backups.'
+      },
+      {
+        q: 'A user upgrades from app version 1 (schema 1) straight to version 5 (schema 5). What must happen?',
+        options: ['Only the 4→5 migration runs', 'Migrations 1→2, 2→3, 3→4 and 4→5 run in order', 'The database is recreated', 'Nothing; SQLite upgrades itself'],
+        answer: 1,
+        explain: 'Each step builds on the previous schema, so every step since the device\'s version must run in sequence.'
+      },
+      {
+        q: 'When is a destructive migration fallback acceptable?',
+        options: ['Always; it prevents crashes', 'For pure caches that can be re-downloaded', 'For unsent messages', 'For offline drafts'],
+        answer: 1,
+        explain: 'Wiping is only harmless if the data exists elsewhere. Local-only data would be silently lost.'
+      },
+      {
+        q: 'How should an app store downloaded videos?',
+        options: ['As BLOBs inside the database', 'As files on disk, with a database row holding the path and metadata', 'In UserDefaults', 'In secure storage'],
+        answer: 1,
+        explain: 'Databases are bad at large blobs; files are cheap to stream and delete. The DB keeps the index.'
+      },
+      {
+        q: 'Adding a column with ALTER TABLE ... ADD COLUMN x INTEGER NOT NULL fails on existing rows. Why?',
+        options: ['SQLite doesn\'t support ALTER TABLE', 'Existing rows have no value for x and no default was given', 'Integers aren\'t allowed', 'The table must be empty'],
+        answer: 1,
+        explain: 'NOT NULL columns need a DEFAULT when added to a table that already has rows.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>
