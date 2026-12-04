@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>08 · Traits and Generics — Rust 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .dispatch-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-4); margin-top: var(--s-4); }
+    .dpanel { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--s-4); background: var(--surface); }
+    .dpanel h4 { margin: 0 0 var(--s-2); }
+    .fnbox { display: inline-block; font-family: var(--font-mono); font-size: 11.5px; padding: 3px 8px; margin: 3px; border-radius: 6px; border: 1.4px solid var(--c); background: color-mix(in srgb, var(--c) 10%, var(--surface)); }
+    .vtable { font-family: var(--font-mono); font-size: 11.5px; border: 1px dashed var(--border-strong); border-radius: 8px; padding: 6px 8px; margin-top: 6px; color: var(--text-2); }
+    .metric { display: flex; justify-content: space-between; font-size: var(--fs-sm); padding: 4px 0; border-top: 1px solid var(--border); }
+    .metric strong { font-variant-numeric: tabular-nums; }
+    @media (max-width: 760px) { .dispatch-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body data-root="../" data-lesson="08">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>A <strong>trait</strong> describes behaviour that many types can share, like an interface in Go, Kotlin or TypeScript. <strong>Generics</strong> let one function or type work with many concrete types, constrained by traits. Rust gives you a choice that other languages make for you: <strong>static dispatch</strong> (generics, resolved at compile time, as fast as hand-written code) or <strong>dynamic dispatch</strong> (<code>dyn Trait</code>, resolved at runtime through a vtable, flexible like Go interfaces).</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🔌</span>
+      <div><span class="title">Analogy: a power socket standard</span>
+        <p>A trait is the socket standard: any device with the right plug works. Static dispatch is a factory building a dedicated wall outlet for each device model, so every connection is perfect but you need more outlets. Dynamic dispatch is one universal outlet with an adapter lookup at plug-in time: one outlet serves everything, at the cost of a tiny lookup each time.</p>
+      </div>
+    </div>
+
+    <h3>Traits</h3>
+    <ul>
+      <li>Define: <code>trait Shape { fn area(&amp;self) -&gt; f64; fn name(&amp;self) -&gt; String { "shape".into() } }</code>. The second method has a default implementation.</li>
+      <li>Implement: <code>impl Shape for Circle { fn area(&amp;self) -&gt; f64 { … } }</code>. Unlike Go, implementation is explicit; unlike Java, you can implement your trait for types you didn't write (even <code>i32</code>), within the <em>orphan rule</em>: either the trait or the type must be yours.</li>
+      <li>Standard traits power the language: <code>Debug</code>, <code>Clone</code>, <code>PartialEq</code>, <code>Display</code> (printing with <code>{}</code>), <code>From</code>/<code>Into</code>, <code>Iterator</code>, <code>Default</code>, <code>Send</code>/<code>Sync</code>. Many are derivable.</li>
+    </ul>
+
+    <h3>Generics and trait bounds</h3>
+    <ul>
+      <li><code>fn largest&lt;T: PartialOrd + Copy&gt;(items: &amp;[T]) -&gt; T</code>: works for any T that can be compared and copied. Longer bounds go in a <code>where</code> clause.</li>
+      <li><code>fn print(item: &amp;impl Display)</code> is shorthand for a generic parameter. <code>fn make() -&gt; impl Iterator&lt;Item = u32&gt;</code> returns "some type implementing the trait" without naming it.</li>
+      <li>Generic structs: <code>struct Page&lt;T&gt; { items: Vec&lt;T&gt;, next_cursor: Option&lt;String&gt; }</code>, used for any API response.</li>
+    </ul>
+
+    <h3>Static vs dynamic dispatch</h3>
+    <ul>
+      <li><strong>Generics (<code>T: Shape</code>, <code>impl Shape</code>)</strong>: the compiler <em>monomorphises</em>, generating a separate copy of the function per concrete type. Calls are direct and can be inlined: zero overhead, but a bigger binary and longer compiles.</li>
+      <li><strong>Trait objects (<code>&amp;dyn Shape</code>, <code>Box&lt;dyn Shape&gt;</code>)</strong>: one copy of the function; each call goes through a vtable (a table of function pointers). Needed for heterogeneous collections (<code>Vec&lt;Box&lt;dyn Shape&gt;&gt;</code>) and plugin-style designs. Costs an indirect call and blocks inlining.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Default to generics, reach for dyn when you need it</span>
+        <p>Use generics for performance-sensitive code and simple APIs. Use <code>dyn Trait</code> when you need a collection of different types, to keep compile times and binary size down, or for runtime plug-ins (handlers, middleware, strategies). Axum handlers and Tower middleware (Part 3) use both.</p>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">Object safety</span>
+        <p>Not every trait can be a <code>dyn Trait</code>. Methods that return <code>Self</code> or have their own generic parameters can't be called through a vtable. The compiler tells you ("the trait cannot be made into an object"); move such methods behind <code>where Self: Sized</code> or split the trait.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 260" role="img" aria-label="Static dispatch: fn total of T is copied into total for Circle and total for Square, with direct calls. Dynamic dispatch: one total function takes dyn Shape, a fat pointer holding a data pointer and a vtable pointer; the vtable lists area and name for each type.">
+        <text class="zone-label" x="20" y="22">Static: fn total&lt;T: Shape&gt;</text>
+        <g class="node repo" transform="translate(20,40)"><rect width="200" height="40" rx="8"/><text x="100" y="20">source: total&lt;T&gt;(shapes: &amp;[T])</text></g>
+        <g class="node server" transform="translate(20,110)"><rect width="200" height="40" rx="8"/><text x="100" y="20">total::&lt;Circle&gt; → Circle::area</text></g>
+        <g class="node server" transform="translate(20,160)"><rect width="200" height="40" rx="8"/><text x="100" y="20">total::&lt;Square&gt; → Square::area</text></g>
+        <path class="edge" d="M120 80 V108" marker-end="url(#sd-arrow)"/>
+        <text class="label muted" x="20" y="226">one copy per type · direct calls · inlinable</text>
+
+        <line x1="300" y1="10" x2="300" y2="250" stroke="var(--border)" stroke-dasharray="4 4"/>
+        <text class="zone-label" x="320" y="22">Dynamic: fn total(shapes: &amp;[Box&lt;dyn Shape&gt;])</text>
+        <g class="node repo" transform="translate(320,40)"><rect width="190" height="40" rx="8"/><text x="95" y="20">one total() for all types</text></g>
+        <g class="node stack" transform="translate(320,110)"><rect width="190" height="50" rx="8"/><text x="95" y="17">Box&lt;dyn Shape&gt;</text><text class="sub" x="95" y="34">data ptr · vtable ptr (fat pointer)</text></g>
+        <g class="node heap" transform="translate(560,90)"><rect width="140" height="44" rx="8"/><text x="70" y="15">Circle { r }</text><text class="sub" x="70" y="31">data</text></g>
+        <g class="node borrow" transform="translate(560,150)"><rect width="140" height="70" rx="8"/><text x="70" y="16">vtable for Circle</text><text class="sub" x="70" y="34">area → Circle::area</text><text class="sub" x="70" y="50">name → Circle::name</text></g>
+        <path class="ptr" d="M510 128 L558 112" marker-end="url(#sd-arrow)"/>
+        <path class="ptr borrow" d="M510 145 L558 175" marker-end="url(#sd-arrow)"/>
+        <text class="label muted" x="320" y="226">one copy · indirect call through the vtable</text>
+      </svg>
+      <div class="legend" data-items="repo server stack heap borrow"></div>
+      <figcaption>Figure 1 — Monomorphisation copies code per type; trait objects share code and look methods up in a vtable.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Your app has a <code>Shape</code> trait. Add more implementing types and more generic functions that use it, and compare what the compiler generates and what each call costs.</p>
+
+    <div class="sim" id="dp-sim">
+      <div class="sim-head"><h3>Dispatch explorer</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Types implementing Shape <output for="dp-types"></output></span><input type="range" id="dp-types" min="1" max="8" value="3"></label>
+          <label class="ctl"><span class="ctl-label">Functions generic over Shape <output for="dp-fns"></output></span><input type="range" id="dp-fns" min="1" max="6" value="2"></label>
+          <label class="ctl"><span class="ctl-label">Calls per second (hot loop) <output id="dp-calls-out"></output></span><input type="range" id="dp-calls" min="3" max="9" step="1" value="7"></label>
+          <label class="check" style="align-self: end"><input type="checkbox" id="dp-mixed"> Need one list holding different shapes</label>
+        </div>
+        <div class="dispatch-grid">
+          <div class="dpanel" id="dp-static"></div>
+          <div class="dpanel" id="dp-dynamic"></div>
+        </div>
+        <p class="muted" id="dp-note" style="font-size: var(--fs-sm); margin: var(--s-3) 0 0"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>A trait with a default method, generic and dynamic versions of the same function, a generic struct, and implementing a standard trait (<code>Display</code>). Go interfaces and TypeScript interfaces are shown for comparison: both are always dynamic.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="rust" data-title="main.rs" data-playground>
+        use std::fmt;
+
+        trait Shape {
+            fn area(&self) -> f64;
+            fn name(&self) -> String { "shape".to_string() }   // default method
+        }
+
+        struct Circle { r: f64 }
+        struct Square { side: f64 }
+
+        impl Shape for Circle {
+            fn area(&self) -> f64 { std::f64::consts::PI * self.r * self.r }
+            fn name(&self) -> String { format!("circle(r={})", self.r) }
+        }
+        impl Shape for Square {
+            fn area(&self) -> f64 { self.side * self.side }      // uses the default name()
+        }
+
+        // Static dispatch: a copy per concrete T, direct (inlinable) calls.
+        fn total_area<T: Shape>(shapes: &[T]) -> f64 {
+            shapes.iter().map(|s| s.area()).sum()
+        }
+
+        // Dynamic dispatch: one function, works on a mixed list via the vtable.
+        fn describe_all(shapes: &[Box<dyn Shape>]) {
+            for s in shapes {
+                println!("{:>14}: {:.2}", s.name(), s.area());
+            }
+        }
+
+        // A generic struct, like an API page of any item type.
+        struct Page<T> { items: Vec<T>, next_cursor: Option<String> }
+
+        impl<T: fmt::Debug> Page<T> {
+            fn summary(&self) -> String {
+                format!("{} items, more: {}", self.items.len(), self.next_cursor.is_some())
+            }
+        }
+
+        // Implementing a standard trait: now `{}` works for Square.
+        impl fmt::Display for Square {
+            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                write!(f, "□ {}x{}", self.side, self.side)
+            }
+        }
+
+        // impl Trait in argument and return position.
+        fn print_it(item: &impl fmt::Display) { println!("display: {item}"); }
+        fn evens() -> impl Iterator<Item = u32> { (0..).step_by(2) }
+
+        fn main() {
+            let circles = vec![Circle { r: 1.0 }, Circle { r: 2.0 }];
+            println!("circles total: {:.2}", total_area(&circles));       // total_area::<Circle>
+
+            let mixed: Vec<Box<dyn Shape>> = vec![Box::new(Circle { r: 1.5 }), Box::new(Square { side: 3.0 })];
+            describe_all(&mixed);
+
+            let page = Page { items: vec![1, 2, 3], next_cursor: Some("c_42".into()) };
+            println!("{}", page.summary());
+
+            print_it(&Square { side: 2.0 });
+            println!("{:?}", evens().take(4).collect::<Vec<_>>());
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="go" data-title="main.go" data-note="Go interfaces are satisfied implicitly and always dispatched dynamically; generics (1.18+) use a mix of shared code and dictionaries.">
+        package main
+
+        import (
+            "fmt"
+            "math"
+        )
+
+        type Shape interface {
+            Area() float64
+        }
+
+        type Circle struct{ R float64 }
+        type Square struct{ Side float64 }
+
+        func (c Circle) Area() float64 { return math.Pi * c.R * c.R } // no "implements": structural
+        func (s Square) Area() float64 { return s.Side * s.Side }
+
+        func Total[T Shape](shapes []T) float64 { // generic version
+            sum := 0.0
+            for _, s := range shapes {
+                sum += s.Area()
+            }
+            return sum
+        }
+
+        func main() {
+            mixed := []Shape{Circle{1.5}, Square{3}} // interface values: dynamic dispatch
+            for _, s := range mixed {
+                fmt.Printf("%.2f\n", s.Area())
+            }
+            fmt.Printf("%.2f\n", Total([]Circle{{1}, {2}}))
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="main.ts" data-note="TypeScript interfaces are erased at runtime; calls are ordinary property lookups on objects.">
+        interface Shape {
+          area(): number;
+          name?(): string;
+        }
+
+        class Circle implements Shape {
+          constructor(public r: number) {}
+          area() { return Math.PI * this.r ** 2; }
+          name() { return `circle(r=${this.r})`; }
+        }
+
+        class Square implements Shape {
+          constructor(public side: number) {}
+          area() { return this.side ** 2; }
+        }
+
+        function total<T extends Shape>(shapes: T[]): number {   // generic, but only for type checking
+          return shapes.reduce((sum, s) => sum + s.area(), 0);
+        }
+
+        const mixed: Shape[] = [new Circle(1.5), new Square(3)];
+        mixed.forEach((s) => console.log(s.name?.() ?? 'shape', s.area().toFixed(2)));
+        console.log(total([new Circle(1), new Circle(2)]).toFixed(2));
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="vtable.js" data-run>
+        // What a vtable is: a table of function pointers per type, looked up at call time.
+        const circleVtable = { area: (d) => Math.PI * d.r * d.r, name: (d) => `circle(r=${d.r})` };
+        const squareVtable = { area: (d) => d.side * d.side, name: () => 'shape' };
+
+        // A "fat pointer": data + vtable, like Box<dyn Shape>.
+        const shapes = [
+          { data: { r: 1.5 }, vtable: circleVtable },
+          { data: { side: 3 }, vtable: squareVtable },
+        ];
+        for (const s of shapes) console.log(s.vtable.name(s.data).padStart(12), s.vtable.area(s.data).toFixed(2));
+
+        // Static dispatch = the compiler writes one specialised function per type instead:
+        const totalCircles = (cs) => cs.reduce((a, c) => a + Math.PI * c.r * c.r, 0);
+        console.log('total circles (specialised):', totalCircles([{ r: 1 }, { r: 2 }]).toFixed(2));
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Generics / <code>impl Trait</code></td><td>Hot paths, libraries, simple APIs</td><td>Many types × many functions bloat the binary; you need heterogeneous collections</td><td>Zero-cost, inlinable, full type info</td><td>Code bloat, longer compile times, complex signatures</td></tr>
+          <tr><td><code>dyn Trait</code></td><td>Mixed collections, plug-ins, reducing compile time/binary size</td><td>Tight inner loops</td><td>One copy of code, runtime flexibility</td><td>Indirect calls, no inlining, object-safety rules, usually a Box</td></tr>
+          <tr><td>Enum instead of trait</td><td>A closed set of variants you own</td><td>Others must add new types</td><td>Exhaustive match, no allocation, fast</td><td>Adding a type means editing the enum</td></tr>
+          <tr><td>Default methods</td><td>Behaviour shared by most implementors</td><td>When it hides required decisions</td><td>Less repetition</td><td>Implementors may forget to override when they should</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How do Rust traits differ from Go interfaces?</summary>
+      <div class="answer"><p>Go interfaces are satisfied implicitly (structural typing) and always dispatched dynamically. Rust traits are implemented explicitly (<code>impl Trait for Type</code>), can be implemented for foreign types (orphan rule), can have default methods, associated types and constants, and can be used with static dispatch (generics) or dynamic (<code>dyn</code>).</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What is monomorphisation?</summary>
+      <div class="answer"><p>For each concrete type a generic function is used with, the compiler generates a specialised copy (<code>total::&lt;Circle&gt;</code>, <code>total::&lt;Square&gt;</code>). Calls become direct and inlinable: zero runtime overhead, paid for with compile time and binary size.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> When must you use dyn Trait?</summary>
+      <div class="answer"><p>When the concrete type isn't known at compile time or varies within one collection: <code>Vec&lt;Box&lt;dyn Handler&gt;&gt;</code>, plug-ins loaded from config, recursive types, or to put a trait behind a stable ABI. Also useful purely to cut compile time and code size in non-hot code.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What does impl Trait in return position give you?</summary>
+      <div class="answer"><p>You return "some concrete type implementing the trait" without naming it: essential for iterators and closures, whose types are unnameable or huge. It's still static dispatch: one concrete type, known to the compiler. (Returning different types from different branches needs <code>Box&lt;dyn Trait&gt;</code> or an enum.)</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> What are associated types, and when do you prefer them over generic parameters?</summary>
+      <div class="answer"><p>An associated type (<code>type Item;</code> in Iterator) is chosen once per implementation, so callers don't specify it and a type can implement the trait only once. Use a generic parameter (<code>From&lt;T&gt;</code>) when a type should implement the trait for many different parameter types. Associated types make signatures simpler: <code>impl Iterator&lt;Item = u32&gt;</code>.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-08"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Traits define shared behaviour; implementation is explicit and can include default methods.</li>
+      <li>Generics with trait bounds give static dispatch: a copy per type, zero overhead.</li>
+      <li><code>dyn Trait</code> gives dynamic dispatch through a vtable: one copy, mixed collections, an indirect call.</li>
+      <li>Standard traits (Display, Debug, From, Iterator…) are how your types plug into the language.</li>
+      <li>Default to generics; use dyn for heterogeneous data, plug-ins, or to save compile time and size.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Dispatch explorer
+     ------------------------------------------------------------------------
+     Rough, illustrative model:
+       static:  functions generated = types × generic fns; each ~1.5 KB
+                call cost ~0.3 ns (inlined), compile work ∝ copies
+       dynamic: functions generated = generic fns (one each) + one vtable
+                per type; call cost ~1.5 ns (indirect, not inlinable)
+     ======================================================================== */
+  var NAMES = ['Circle', 'Square', 'Triangle', 'Hexagon', 'Ellipse', 'Star', 'Polygon', 'Ring'];
+  var FNS = ['total_area', 'largest', 'draw_all', 'bounding_box', 'serialize', 'hit_test'];
+  function v(id) { var e = document.getElementById(id); return e.type === 'checkbox' ? e.checked : +e.value; }
+
+  function render() {
+    var t = v('dp-types'), f = v('dp-fns'), calls = Math.pow(10, v('dp-calls')), mixed = v('dp-mixed');
+    document.getElementById('dp-calls-out').textContent = SD.fmt.num(calls) + '/s';
+    var KB = 1.5, staticCopies = t * f, dynCopies = f;
+    var staticNs = 0.3, dynNs = 1.5;
+
+    var sHtml = '<h4>Generics: <code>fn f&lt;T: Shape&gt;</code></h4><div>';
+    for (var i = 0; i < f; i++) for (var j = 0; j < t; j++) sHtml += '<span class="fnbox" style="--c: var(--c-server)">' + FNS[i] + '::&lt;' + NAMES[j] + '&gt;</span>';
+    sHtml += '</div>' +
+      metric('Functions generated', staticCopies) +
+      metric('Approx. code size', SD.fmt.num(staticCopies * KB) + ' KB') +
+      metric('Cost per call', staticNs + ' ns (direct, inlined)') +
+      metric('CPU time per second of calls', SD.fmt.ms(calls * staticNs / 1e6)) +
+      metric('Mixed list possible?', mixed ? '<span class="no">No — Vec&lt;T&gt; holds one type</span>' : 'not needed');
+    document.getElementById('dp-static').innerHTML = sHtml;
+
+    var dHtml = '<h4>Trait objects: <code>fn f(x: &amp;dyn Shape)</code></h4><div>';
+    for (var k = 0; k < f; k++) dHtml += '<span class="fnbox" style="--c: var(--c-repo)">' + FNS[k] + '</span>';
+    dHtml += '</div>';
+    for (var m = 0; m < t; m++) dHtml += '<div class="vtable">vtable ' + NAMES[m] + ' { area, name, drop, size }</div>';
+    dHtml += metric('Functions generated', dynCopies + ' + ' + t + ' vtables') +
+      metric('Approx. code size', SD.fmt.num(dynCopies * KB + t * 0.05) + ' KB') +
+      metric('Cost per call', dynNs + ' ns (indirect, no inlining)') +
+      metric('CPU time per second of calls', SD.fmt.ms(calls * dynNs / 1e6)) +
+      metric('Mixed list possible?', '<span class="yes">Yes — Vec&lt;Box&lt;dyn Shape&gt;&gt;</span>');
+    document.getElementById('dp-dynamic').innerHTML = dHtml;
+
+    var cpuDiff = calls * (dynNs - staticNs) / 1e6;
+    var note;
+    if (mixed) note = 'You need different shapes in one list, so dyn Shape (or an enum of shapes) is required. Generics alone can\'t express it.';
+    else if (cpuDiff > 100) note = 'At ' + SD.fmt.num(calls) + ' calls/s, dynamic dispatch costs about ' + SD.fmt.ms(cpuDiff) + ' of extra CPU per second: generics win in this hot loop.';
+    else if (staticCopies >= 24) note = staticCopies + ' monomorphised copies: compile time and binary size grow. Outside hot loops, dyn Shape keeps the build lean.';
+    else note = 'Both are fine here. Default to generics; switch to dyn when you need flexibility or a smaller binary.';
+    document.getElementById('dp-note').textContent = note;
+  }
+  function metric(k, val) { return '<div class="metric"><span>' + k + '</span><strong>' + val + '</strong></div>'; }
+  SD.$$('#dp-sim input').forEach(function (e) { e.addEventListener('input', render); });
+  render();
+
+  SD.quiz('#quiz-08', {
+    questions: [
+      {
+        q: 'What does the compiler generate for <code>fn total&lt;T: Shape&gt;</code> used with Circle and Square?',
+        options: ['One function with runtime type checks', 'Two specialised copies: total::<Circle> and total::<Square>', 'A vtable', 'Nothing until runtime'],
+        answer: 1,
+        explain: 'Monomorphisation: a copy per concrete type, with direct calls.'
+      },
+      {
+        q: 'You need a Vec holding Circles and Squares together. What type do you use?',
+        options: ['Vec<T> where T: Shape', 'Vec<Box<dyn Shape>> (or an enum of shapes)', 'Vec<impl Shape>', 'Vec<Shape>'],
+        answer: 1,
+        explain: 'A generic Vec<T> holds one concrete type. Trait objects (or an enum) allow different types.'
+      },
+      {
+        q: 'What is the runtime cost of calling a method on <code>&amp;dyn Shape</code>?',
+        options: ['None', 'An indirect call through the vtable, which also prevents inlining', 'A heap allocation per call', 'A type check per call'],
+        answer: 1,
+        explain: 'Small, but it adds up in hot loops, mostly because of missed inlining and optimisation.'
+      },
+      {
+        q: 'Which statement about implementing traits is true?',
+        options: ['You can implement any trait for any type', 'Either the trait or the type must be defined in your crate (orphan rule)', 'Traits are satisfied implicitly like Go interfaces', 'You can only implement traits from the standard library'],
+        answer: 1,
+        explain: 'The orphan rule prevents two crates from providing conflicting implementations.'
+      },
+      {
+        q: 'What does <code>fn evens() -&gt; impl Iterator&lt;Item = u32&gt;</code> mean?',
+        options: ['It returns a trait object on the heap', 'It returns one concrete (unnamed) iterator type, statically dispatched', 'It returns any iterator chosen at runtime', 'It returns a Vec'],
+        answer: 1,
+        explain: 'impl Trait hides the concrete type from callers but keeps static dispatch.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

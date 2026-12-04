@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>09 · Lifetimes Without Fear — Rust 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .lt-grid { display: grid; grid-template-columns: minmax(0, 1fr) 120px; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; margin-top: var(--s-4); }
+    .lt-code { font-family: var(--font-mono); font-size: 13px; padding: 4px 10px 4px 38px; position: relative; border-bottom: 1px solid var(--border); min-height: 28px; white-space: pre; }
+    .lt-code .ln { position: absolute; left: 10px; color: var(--text-3); }
+    .lt-code.err { background: var(--bad-soft); color: var(--bad); }
+    .lt-bars { position: relative; border-bottom: 1px solid var(--border); border-left: 1px solid var(--border); }
+    .lt-bar { position: absolute; top: 0; bottom: 0; width: 12px; }
+    .lt-bar.owner { left: 24px; background: color-mix(in srgb, var(--c-stack) 55%, transparent); }
+    .lt-bar.ref { left: 64px; background: color-mix(in srgb, var(--c-borrow) 60%, transparent); }
+    .lt-bar.ref.bad { background: color-mix(in srgb, var(--bad) 65%, transparent); }
+    .lt-head { font-size: 10.5px; font-family: var(--font-mono); color: var(--text-3); padding: 4px 8px; background: var(--surface-2); border-left: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+  </style>
+</head>
+<body data-root="../" data-lesson="09">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>A <strong>lifetime</strong> is the stretch of code during which a reference is valid. The compiler tracks lifetimes for every reference to guarantee the borrowing rule from lesson 04: <em>a reference never outlives the value it points to</em>. Most of the time it infers them silently. You only write lifetime annotations (<code>'a</code>) when a function or struct relates several references and the compiler needs you to say how.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🎟️</span>
+      <div><span class="title">Analogy: a cloakroom ticket</span>
+        <p>A reference is a cloakroom ticket for a coat (the value). The ticket is only useful while the cloakroom is open. If the venue closes at 23:00 (the owner goes out of scope), a ticket used at 23:30 is worthless. A lifetime annotation is the "valid until" printed on the ticket, and the compiler refuses to let anyone use a ticket after that time.</p>
+      </div>
+    </div>
+
+    <h3>Lifetimes describe, they don't change</h3>
+    <ul>
+      <li><code>'a</code> doesn't make anything live longer. It names a region of code so the compiler can check that references are used within it.</li>
+      <li>In <code>fn longest&lt;'a&gt;(x: &amp;'a str, y: &amp;'a str) -&gt; &amp;'a str</code>, <code>'a</code> says: "the result is valid as long as <em>both</em> inputs are". The caller can only use the result while the shorter-lived input is still alive.</li>
+      <li>The compiler checks the function body against that promise, and each call site against the signature, separately. Signatures are the contract.</li>
+    </ul>
+
+    <h3>Elision: why you rarely write them</h3>
+    <ol>
+      <li>Each reference parameter gets its own lifetime.</li>
+      <li>If there's exactly one input lifetime, the output gets it: <code>fn first_word(s: &amp;str) -&gt; &amp;str</code>.</li>
+      <li>In methods with <code>&amp;self</code>, the output gets self's lifetime: <code>fn name(&amp;self) -&gt; &amp;str</code>.</li>
+    </ol>
+    <p>You only annotate when these rules don't decide it, typically when a function takes two references and returns one.</p>
+
+    <h3>Structs that hold references</h3>
+    <ul>
+      <li><code>struct Token&lt;'a&gt; { text: &amp;'a str }</code>: a <code>Token</code> can't outlive the string it borrows from. Great for zero-copy parsers; but such structs can't be stored long-term or sent to other threads easily.</li>
+      <li><code>'static</code> means "valid for the whole program": string literals, leaked or global data. A <code>T: 'static</code> bound (e.g. <code>thread::spawn</code>) means T holds no short-lived references; owned types like <code>String</code> satisfy it.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">When lifetimes fight you, own the data</span>
+        <p>In application code (web handlers, mobile cores), prefer owned types (<code>String</code>, <code>Vec</code>) in structs and returns. A small clone is usually cheaper than an hour of lifetime puzzles. Use references in structs for performance-critical parsing and short-lived views.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 230" role="img" aria-label="Lifetime regions: string1 lives through all of main; string2 lives only inside an inner block. The result of longest is tied to the shorter of the two, so using it after the inner block is an error.">
+        <text class="label" x="20" y="34" font-family="var(--font-mono)">let string1 = String::from("long string");</text>
+        <text class="label" x="20" y="64" font-family="var(--font-mono)">let result;</text>
+        <text class="label" x="20" y="94" font-family="var(--font-mono)">{  let string2 = String::from("xyz");</text>
+        <text class="label" x="20" y="124" font-family="var(--font-mono)">   result = longest(&amp;string1, &amp;string2);  }</text>
+        <text class="label" x="20" y="154" font-family="var(--font-mono)" fill="var(--bad)">println!("{result}");   // error[E0597]</text>
+        <rect x="470" y="20" width="16" height="150" rx="6" fill="color-mix(in srgb, var(--c-stack) 55%, transparent)"/>
+        <text class="label" x="478" y="190" text-anchor="middle">string1</text>
+        <rect x="520" y="80" width="16" height="52" rx="6" fill="color-mix(in srgb, var(--c-heap) 60%, transparent)"/>
+        <text class="label" x="528" y="190" text-anchor="middle">string2</text>
+        <rect x="570" y="110" width="16" height="22" rx="6" fill="color-mix(in srgb, var(--c-borrow) 60%, transparent)"/>
+        <rect x="570" y="132" width="16" height="36" rx="6" fill="color-mix(in srgb, var(--bad) 60%, transparent)"/>
+        <text class="label" x="578" y="190" text-anchor="middle">'a (result)</text>
+        <text class="label muted" x="620" y="148">used after</text>
+        <text class="label muted" x="620" y="164">string2 died</text>
+        <text class="label muted" x="20" y="214">'a = the overlap of both inputs: it ends where string2 ends, even if string1 is the longer string.</text>
+      </svg>
+      <div class="legend" data-items="stack heap borrow"></div>
+      <figcaption>Figure 1 — The returned reference may point at either input, so it can only be used while both are alive.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+
+    <div class="sim" id="lt1-sim">
+      <div class="sim-head"><h3>Where does the reference dangle?</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">x is dropped after line <output for="lt-drop"></output></span><input type="range" id="lt-drop" min="3" max="8" value="4"></label>
+          <label class="ctl"><span class="ctl-label">r = &amp;x is taken on line <output for="lt-borrow"></output></span><input type="range" id="lt-borrow" min="2" max="7" value="3"></label>
+          <label class="ctl"><span class="ctl-label">r is last used on line <output for="lt-use"></output></span><input type="range" id="lt-use" min="2" max="9" value="6"></label>
+        </div>
+        <div class="lt-grid" id="lt1-grid"></div>
+        <div id="lt1-result" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <div class="sim" id="lt2-sim">
+      <div class="sim-head"><h3>longest(): which input does the result depend on?</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Signature</span>
+            <select id="lt2-sig">
+              <option value="both">fn longest&lt;'a&gt;(x: &amp;'a str, y: &amp;'a str) -&gt; &amp;'a str</option>
+              <option value="first">fn first&lt;'a&gt;(x: &amp;'a str, y: &amp;str) -&gt; &amp;'a str</option>
+              <option value="none">fn longest(x: &amp;str, y: &amp;str) -&gt; &amp;str   (no annotation)</option>
+              <option value="owned">fn longest(x: &amp;str, y: &amp;str) -&gt; String   (owned)</option>
+            </select></label>
+          <label class="check" style="align-self: end"><input type="checkbox" id="lt2-after" checked> Use result after string2's block ends</label>
+        </div>
+        <div id="lt2-result" aria-live="polite"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Annotated functions, elided ones, a struct that borrows, a method, <code>'static</code>, and the owned alternative. Go and TypeScript never need this because the garbage collector keeps referenced data alive, at runtime cost.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="rust" data-title="main.rs" data-playground>
+        // Two input references, one output: say how they're related.
+        fn longest<'a>(x: &'a str, y: &'a str) -> &'a str {
+            if x.len() >= y.len() { x } else { y }
+        }
+
+        // Output only depends on x, so y can have any (shorter) lifetime.
+        fn first<'a>(x: &'a str, _y: &str) -> &'a str { x }
+
+        // Elision rule 2: one input reference → output gets its lifetime. No annotation needed.
+        fn first_word(s: &str) -> &str {
+            s.split_whitespace().next().unwrap_or("")
+        }
+
+        // A struct that borrows: it can't outlive the text it points into.
+        #[derive(Debug)]
+        struct Token<'a> { kind: &'static str, text: &'a str }
+
+        struct Parser<'a> { input: &'a str }
+
+        impl<'a> Parser<'a> {
+            // Elision rule 3 doesn't fit here: tokens borrow from the input, not from &self.
+            fn tokens(&self) -> Vec<Token<'a>> {
+                let input: &'a str = self.input;         // copy the &'a str out of self
+                input.split_whitespace().map(|w| Token {
+                    kind: if w.chars().all(|c| c.is_ascii_digit()) { "number" } else { "word" },
+                    text: w,
+                }).collect()
+            }
+        }
+
+        // When in doubt in app code: return owned data, no lifetime needed.
+        fn longest_owned(x: &str, y: &str) -> String {
+            if x.len() >= y.len() { x.to_string() } else { y.to_string() }
+        }
+
+        fn main() {
+            let string1 = String::from("a long string");
+            let result;
+            {
+                let string2 = String::from("xyz");
+                println!("inside: {}", longest(&string1, &string2));  // fine: both alive
+                result = first(&string1, &string2);                     // tied only to string1
+                // result = longest(&string1, &string2);  // error[E0597] if used below
+            }
+            println!("first: {result}");
+            println!("first word: {}", first_word(&string1));
+
+            let source = String::from("buy 3 apples");
+            let tokens = Parser { input: &source }.tokens();
+            println!("{tokens:?}");                                     // tokens borrow from `source`
+
+            let motto: &'static str = "fearless";                        // literals are 'static
+            println!("{motto} {}", longest_owned("owned", "value"));
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="go" data-title="main.go" data-note="Returning a pointer to a local is fine in Go: escape analysis moves it to the heap and the GC frees it later.">
+        package main
+
+        import "fmt"
+
+        func longest(x, y *string) *string {
+            if len(*x) >= len(*y) {
+                return x
+            }
+            return y
+        }
+
+        func makeRef() *string {
+            local := "created inside" // would dangle in C; Go heap-allocates it automatically
+            return &local
+        }
+
+        func main() {
+            s1 := "a long string"
+            var result *string
+            {
+                s2 := "xyz"
+                result = longest(&s1, &s2)
+            }
+            fmt.Println(*result, *makeRef()) // always valid; the cost is GC work at runtime
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="main.ts" data-note="JavaScript references keep their objects alive as long as they're reachable; no lifetimes, no dangling, and no deterministic freeing.">
+        function longest(x: string, y: string): string {
+          return x.length >= y.length ? x : y;
+        }
+
+        let result: string;
+        {
+          const s2 = 'xyz';
+          result = longest('a long string', s2);
+        }
+        console.log(result); // fine: the GC keeps whatever `result` refers to alive
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="dangling.js" data-run>
+        // What the borrow checker computes, as plain logic: is every use inside the owner's scope?
+        function check({ ownerDropsAfter, borrowAt, lastUse }) {
+          if (borrowAt > ownerDropsAfter) return 'error: x is already dropped when borrowed';
+          if (lastUse > ownerDropsAfter) return `error[E0597]: x does not live long enough (used on line ${lastUse}, dropped after ${ownerDropsAfter})`;
+          return 'ok: every use of r is inside x\'s lifetime';
+        }
+        console.log(check({ ownerDropsAfter: 5, borrowAt: 3, lastUse: 4 }));
+        console.log(check({ ownerDropsAfter: 5, borrowAt: 3, lastUse: 7 }));
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Borrowed fields (<code>struct S&lt;'a&gt;</code>)</td><td>Zero-copy parsers, short-lived views, iterators</td><td>Long-lived app state, data sent across threads or awaits</td><td>No allocation, no copying</td><td>Lifetimes spread through every type that contains S</td></tr>
+          <tr><td>Owned fields (<code>String</code>, <code>Vec</code>)</td><td>Most application structs, DTOs, state</td><td>Hot paths where allocation dominates</td><td>Simple, 'static, easy to move and share</td><td>Allocations and copies</td></tr>
+          <tr><td>Explicit lifetime annotations</td><td>Functions returning a reference derived from several inputs</td><td>Where elision already works</td><td>Precise contracts</td><td>Noise; learning curve</td></tr>
+          <tr><td><code>Rc</code>/<code>Arc</code> shared ownership</td><td>Data shared by many owners with unclear lifetimes</td><td>Simple single-owner data</td><td>No lifetime parameters</td><td>Reference-counting cost; cycles leak (lesson 11)</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What is a lifetime, and does annotating one extend how long data lives?</summary>
+      <div class="answer"><p>A lifetime is the region of code in which a reference is valid. Annotations don't change how long anything lives; they describe relationships between references so the compiler can verify no reference outlives its data.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why does fn longest(x: &amp;str, y: &amp;str) -&gt; &amp;str need annotations?</summary>
+      <div class="answer"><p>There are two input lifetimes and elision can't tell which one the output borrows from. Writing <code>&lt;'a&gt;</code> on all three says the output is valid only while both inputs are, so callers can't use it after either is dropped.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What are the lifetime elision rules?</summary>
+      <div class="answer"><p>Each elided input reference gets its own lifetime; if there's exactly one input lifetime it's assigned to all elided outputs; if there are several but one is &amp;self or &amp;mut self, the self lifetime is assigned to the outputs. Otherwise you must annotate.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What does T: 'static mean, and why does thread::spawn require it?</summary>
+      <div class="answer"><p>T contains no references shorter than the whole program: either owned data or 'static references. A spawned thread can outlive the function that started it, so it can't borrow the caller's locals; you move owned data in (or use scoped threads, which allow borrowing).</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> How do you design a zero-copy parser API with lifetimes?</summary>
+      <div class="answer"><p>Tie output tokens to the input buffer: <code>fn parse&lt;'a&gt;(input: &amp;'a str) -&gt; Result&lt;Doc&lt;'a&gt;, Error&gt;</code>, where Doc holds &amp;'a str slices. Offer an owned conversion (<code>into_owned() -&gt; Doc&lt;'static&gt;</code>, often with Cow&lt;'a, str&gt;) for callers that must store the result. serde's borrowed deserialisation (#[serde(borrow)]) follows this pattern.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-09"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Lifetimes are regions where references are valid; the compiler checks every use falls inside.</li>
+      <li>Annotations describe relationships; they never make data live longer.</li>
+      <li>Elision handles most functions; annotate when several input references feed one output.</li>
+      <li>Structs that hold references carry a lifetime and can't outlive what they borrow.</li>
+      <li>In application code, owned data (String, Vec) often removes the need for lifetimes entirely.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     1. Where does the reference dangle?
+     ------------------------------------------------------------------------
+     Program lines 1..9. x is declared on line 1 inside a block that closes
+     after line `drop`. r = &x happens on line `borrow`; r is last used on
+     line `use`. Errors:
+       borrow > drop → x no longer exists (E0425 cannot find value)
+       use > drop    → E0597 `x` does not live long enough
+     ======================================================================== */
+  function val(id) { return +document.getElementById(id).value; }
+  function renderLt1() {
+    var drop = val('lt-drop'), borrow = val('lt-borrow'), use = Math.max(val('lt-use'), borrow);
+    var lines = [];
+    lines.push({ n: 0, code: 'let r;' });
+    for (var i = 1; i <= 9; i++) {
+      var parts = [];
+      if (i === 1) parts.push('{ let x = String::from("hi");');
+      if (i === borrow) parts.push((i === 1 ? '' : '  ') + 'r = &x;');
+      if (i === use) parts.push((i === 1 ? '' : '  ') + 'println!("{r}");');
+      if (!parts.length) parts.push(i <= drop ? '  // …' : '// …');
+      var code = parts.join('  ');
+      if (i === drop) code += '  }   // x dropped here';
+      lines.push({ n: i, code: code });
+    }
+    var badBorrow = borrow > drop, badUse = !badBorrow && use > drop;
+    var grid = document.getElementById('lt1-grid');
+    grid.innerHTML = '';
+    grid.appendChild(SD.h('div', { class: 'lt-code', style: { background: 'var(--surface-2)' }, text: 'fn main() {' }));
+    grid.appendChild(SD.h('div', { class: 'lt-head', text: "'x   'r" }));
+    lines.forEach(function (l) {
+      var err = (badUse && l.n === use) || (badBorrow && l.n === borrow);
+      grid.appendChild(SD.h('div', { class: 'lt-code' + (err ? ' err' : '') }, [SD.h('span', { class: 'ln', text: String(l.n + 1) }), l.code]));
+      var bars = SD.h('div', { class: 'lt-bars' });
+      if (l.n >= 1 && l.n <= drop) bars.appendChild(SD.h('div', { class: 'lt-bar owner' }));
+      if (l.n >= borrow && l.n <= use) bars.appendChild(SD.h('div', { class: 'lt-bar ref' + (l.n > drop ? ' bad' : '') }));
+      grid.appendChild(bars);
+    });
+    var out = document.getElementById('lt1-result');
+    if (badBorrow) out.innerHTML = '<pre class="rustc"><span class="e">error[E0425]: cannot find value `x` in this scope</span>\n  --> line ' + (borrow + 1) + ': x was dropped at the end of its block (line ' + (drop + 1) + ')</pre>';
+    else if (badUse) out.innerHTML = '<pre class="rustc"><span class="e">error[E0597]: `x` does not live long enough</span>\n   |\n' + (borrow + 1) + ' |     r = &amp;x;\n   |         ^^ borrowed value does not live long enough\n' + (drop + 1) + ' | }\n   | - `x` dropped here while still borrowed\n' + (use + 1) + ' | println!("{r}");\n   |           --- borrow later used here</pre>';
+    else out.innerHTML = '<p class="compile-ok" style="margin: var(--s-3) 0 0">✓ Compiles: r\'s lifetime (lines ' + (borrow + 1) + '–' + (use + 1) + ') fits inside x\'s (lines 2–' + (drop + 1) + ').</p>';
+  }
+  SD.$$('#lt1-sim input').forEach(function (e) { e.addEventListener('input', renderLt1); });
+  renderLt1();
+
+  /* ========================================================================
+     2. longest(): signature decides what the caller may do
+     ======================================================================== */
+  function renderLt2() {
+    var sig = document.getElementById('lt2-sig').value, after = document.getElementById('lt2-after').checked, out = document.getElementById('lt2-result');
+    var call = sig === 'first' ? 'first' : 'longest';
+    var prog = 'let string1 = String::from("a long string");\nlet result;\n{\n    let string2 = String::from("xyz");\n    result = ' + call + '(&string1, &string2);\n' + (after ? '}\nprintln!("{result}");' : '    println!("{result}");\n}');
+    var html = '<div class="code-block" style="margin-top: var(--s-3)"><pre><code>' + SD.highlight(prog, 'rust') + '</code></pre></div>';
+    if (sig === 'none') {
+      html += '<pre class="rustc"><span class="e">error[E0106]: missing lifetime specifier</span>\n  |\n1 | fn longest(x: &amp;str, y: &amp;str) -&gt; &amp;str {\n  |               ----     ----     ^ expected named lifetime parameter\n  = help: this function\'s return type contains a borrowed value, but the signature does not say whether it is borrowed from `x` or `y`</pre>';
+    } else if (sig === 'both' && after) {
+      html += '<pre class="rustc"><span class="e">error[E0597]: `string2` does not live long enough</span>\n  |\n5 |     result = longest(&amp;string1, &amp;string2);\n  |                                ^^^^^^^^ borrowed value does not live long enough\n6 | }\n  | - `string2` dropped here while still borrowed\n7 | println!("{result}");\n  |           -------- borrow later used here</pre>' +
+        '<p class="muted" style="font-size: var(--fs-sm)">Even though string1 is longer at runtime, the signature says the result may borrow from either input, so the compiler uses the shorter lifetime.</p>';
+    } else if (sig === 'first') {
+      html += '<p class="compile-ok">✓ Compiles. The signature promises the result only borrows from x, so string2 dying early doesn\'t matter.</p>';
+    } else if (sig === 'owned') {
+      html += '<p class="compile-ok">✓ Compiles. The result is an owned String, independent of both inputs. It costs one allocation and copy.</p>';
+    } else {
+      html += '<p class="compile-ok">✓ Compiles. result is used while both inputs are still alive.</p>';
+    }
+    out.innerHTML = html;
+  }
+  ['lt2-sig', 'lt2-after'].forEach(function (id) { document.getElementById(id).addEventListener('input', renderLt2); });
+  renderLt2();
+
+  SD.quiz('#quiz-09', {
+    questions: [
+      {
+        q: 'What does adding <code>\'a</code> to a function signature do at runtime?',
+        options: ['Extends how long data lives', 'Nothing: it only lets the compiler check reference validity', 'Allocates on the heap', 'Adds reference counting'],
+        answer: 1,
+        explain: 'Lifetimes are a compile-time description. They generate no code.'
+      },
+      {
+        q: 'Why doesn\'t <code>fn first_word(s: &amp;str) -&gt; &amp;str</code> need an annotation?',
+        options: ['&str is always \'static', 'Elision: with exactly one input lifetime, the output gets it', 'Functions never need lifetimes', 'Because it returns a slice'],
+        answer: 1,
+        explain: 'Elision rule 2 handles the most common case automatically.'
+      },
+      {
+        q: '<code>longest(&amp;s1, &amp;s2)</code> with <code>&lt;\'a&gt;</code> on all three. s2 is dropped first. Until when can you use the result?',
+        options: ['Until s1 is dropped', 'Only while s2 is also alive', 'Forever', 'Never'],
+        answer: 1,
+        explain: '\'a is the overlap of both inputs: it ends when the shorter-lived one does.'
+      },
+      {
+        q: 'What does <code>struct Token&lt;\'a&gt; { text: &amp;\'a str }</code> guarantee?',
+        options: ['Token owns its text', 'A Token can\'t outlive the string it borrows from', 'text is \'static', 'Token is Copy'],
+        answer: 1,
+        explain: 'The struct carries the borrow\'s lifetime, so the compiler prevents dangling tokens.'
+      },
+      {
+        q: 'Your web handler struct needs lifetimes everywhere and it\'s getting painful. A common fix?',
+        options: ['unsafe', 'Store owned data (String/Vec) or Arc instead of references', 'Use \'static everywhere with leaks', 'Rewrite in Go'],
+        answer: 1,
+        explain: 'Owned data has no borrow lifetimes. A clone is often cheaper than the complexity.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>12 · Fearless Concurrency — Rust 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .lanes { display: grid; gap: 6px; margin-top: var(--s-4); }
+    .lane { display: grid; grid-template-columns: 70px 1fr 90px; gap: var(--s-2); align-items: center; font-size: var(--fs-sm); }
+    .lane .bar { height: 14px; border-radius: 99px; background: var(--surface-3); overflow: hidden; }
+    .lane .bar > span { display: block; height: 100%; background: var(--c-server); transition: width 80ms linear; }
+    .ops { font-family: var(--font-mono); font-size: 12px; max-height: 170px; overflow-y: auto; margin-top: var(--s-3); padding: var(--s-2) var(--s-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--code-bg); line-height: 1.6; }
+    .ops .lost { color: var(--bad); font-weight: 600; }
+    .ops .wait { color: var(--warn); }
+  </style>
+</head>
+<body data-root="../" data-lesson="12">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Concurrency bugs (data races, lost updates, use of data freed by another thread) are among the hardest to find, because they depend on timing. Rust's claim is <strong>fearless concurrency</strong>: the same ownership and borrowing rules from lessons 03–04, plus two marker traits (<code>Send</code> and <code>Sync</code>), make data races a <em>compile-time error</em> in safe code.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">📝</span>
+      <div><span class="title">Analogy: a shared whiteboard tally</span>
+        <p>Four people keep a visitor tally on one whiteboard. Each reads the number, adds one in their head, wipes it and writes the new number. Two of them read "41" at the same moment and both write "42": one visitor vanishes. Fixes: one marker that must be held to write (a Mutex), a mechanical counter everyone presses (an atomic), or everyone counts on their own paper and hands it in at the end (message passing).</p>
+      </div>
+    </div>
+
+    <h3>Threads</h3>
+    <ul>
+      <li><code>std::thread::spawn(move || { … })</code> starts an OS thread. The closure must own what it uses (<code>move</code>), because the thread may outlive the current function.</li>
+      <li><code>handle.join()</code> waits for it and returns its result. <code>thread::scope(|s| { s.spawn(|| …); })</code> lets threads <em>borrow</em> local data safely, because they're guaranteed to finish before the scope ends.</li>
+    </ul>
+
+    <h3>Sharing state</h3>
+    <ul>
+      <li><strong><code>Arc&lt;Mutex&lt;T&gt;&gt;</code></strong>: Arc gives shared ownership across threads, Mutex gives exclusive access. <code>let mut guard = m.lock().unwrap();</code>, and the lock is released when the guard is dropped (RAII). You cannot touch the data without holding the lock: the data lives <em>inside</em> the Mutex, unlike Go where the mutex sits next to the data on the honour system.</li>
+      <li><strong><code>RwLock</code></strong>: many readers or one writer. <strong>Atomics</strong> (<code>AtomicUsize::fetch_add</code>): lock-free counters and flags.</li>
+      <li><strong>Channels</strong> (<code>std::sync::mpsc</code>, or <code>crossbeam</code>/<code>tokio::sync::mpsc</code>): "do not communicate by sharing memory; share memory by communicating", the same advice Go gives, with ownership moving into the channel.</li>
+    </ul>
+
+    <h3>Send and Sync</h3>
+    <ul>
+      <li><code>Send</code>: a value can be <em>moved</em> to another thread. <code>Sync</code>: a value can be <em>shared by reference</em> between threads (&amp;T is Send).</li>
+      <li>The compiler derives them automatically. <code>Rc</code> and <code>RefCell</code> are not thread-safe, so they're neither, and sending an Rc to a thread is a compile error. That's how Rust stops you before the bug exists.</li>
+      <li>For data parallelism, <strong>Rayon</strong> turns <code>.iter()</code> into <code>.par_iter()</code> and spreads the work across all cores safely.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Pick the simplest tool</span>
+        <p>Independent work: give each thread its own data and collect results (channels, join, Rayon). A counter or flag: atomics. Shared structured state: Arc&lt;Mutex&gt; with short critical sections. Lots of readers: RwLock. In async servers, use Tokio's tools (next lesson).</p>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">What Rust does not prevent</span>
+        <p>Deadlocks (two threads each waiting for the other's lock) and logic races (check-then-act across two separate lock acquisitions) are still possible. Keep lock scopes small, acquire multiple locks in a fixed order, and never hold a std Mutex across an <code>.await</code>.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 250" role="img" aria-label="Lost update: thread 1 and thread 2 both read 41, both write 42, so one increment is lost. With a Mutex, thread 2 waits until thread 1 releases the lock and then reads 42 and writes 43.">
+        <text class="zone-label" x="20" y="22">No synchronisation (what Go or C would allow)</text>
+        <g class="node server" transform="translate(20,40)"><rect width="140" height="34" rx="7"/><text x="70" y="17">T1: read 41</text></g>
+        <g class="node server" transform="translate(180,40)"><rect width="140" height="34" rx="7"/><text x="70" y="17">T1: write 42</text></g>
+        <g class="node ui" transform="translate(60,86)"><rect width="140" height="34" rx="7"/><text x="70" y="17">T2: read 41</text></g>
+        <g class="node ui" transform="translate(220,86)"><rect width="140" height="34" rx="7"/><text x="70" y="17">T2: write 42</text></g>
+        <text class="label" x="380" y="104" fill="var(--bad)">counter = 42, but 2 increments happened</text>
+
+        <text class="zone-label" x="20" y="152">Arc&lt;Mutex&lt;u64&gt;&gt;</text>
+        <g class="node server" transform="translate(20,168)"><rect width="200" height="34" rx="7"/><text x="100" y="17">T1: lock · read 41 · write 42</text></g>
+        <g class="node mutb" transform="translate(20,210)"><rect width="200" height="30" rx="7"/><text x="100" y="15">T2: waiting for lock…</text></g>
+        <g class="node ui" transform="translate(240,210)"><rect width="200" height="30" rx="7"/><text x="100" y="15">T2: lock · read 42 · write 43</text></g>
+        <text class="label" x="460" y="230" fill="var(--ok)">counter = 43 ✓</text>
+        <text class="label muted" x="460" y="190">guard dropped → lock released</text>
+      </svg>
+      <div class="legend" data-items="server ui mutb"></div>
+      <figcaption>Figure 1 — Read-modify-write without a lock loses updates. A Mutex serialises the critical section.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Four threads each increment a shared counter. Each increment is three steps (read, add, write), and the scheduler interleaves the threads randomly, as a real CPU does. Compare the strategies on correctness and speed.</p>
+
+    <div class="sim" id="race-sim">
+      <div class="sim-head"><h3>Race lab</h3><span class="spacer"></span>
+        <button type="button" class="btn btn-sm btn-primary" id="race-run">▶ Run</button></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <div class="ctl"><span class="ctl-label">Strategy</span>
+            <select id="race-mode">
+              <option value="none">No synchronisation (static mut / Go-style)</option>
+              <option value="mutex" selected>Arc&lt;Mutex&lt;u64&gt;&gt;</option>
+              <option value="atomic">Arc&lt;AtomicU64&gt; fetch_add</option>
+              <option value="channel">Count locally, send totals over a channel</option>
+            </select></div>
+          <label class="ctl"><span class="ctl-label">Increments per thread <output for="race-n"></output></span><input type="range" id="race-n" min="50" max="2000" step="50" value="500"></label>
+          <label class="ctl"><span class="ctl-label">Threads <output for="race-t"></output></span><input type="range" id="race-t" min="2" max="8" value="4"></label>
+        </div>
+        <div id="race-compile" aria-live="polite"></div>
+        <div class="lanes" id="race-lanes"></div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Expected</span><span class="stat-value" id="race-exp">—</span></div>
+          <div class="stat"><span class="stat-label">Final counter</span><span class="stat-value" id="race-final">—</span></div>
+          <div class="stat"><span class="stat-label">Lost updates</span><span class="stat-value" id="race-lost">—</span></div>
+          <div class="stat"><span class="stat-label">Lock waits</span><span class="stat-value" id="race-waits">—</span></div>
+          <div class="stat"><span class="stat-label">Estimated time</span><span class="stat-value" id="race-time">—</span></div>
+        </div>
+        <div class="ops" id="race-ops" aria-live="polite"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>All three safe strategies in one program, plus scoped threads that borrow local data. The commented line shows what Rust refuses to compile. Go compiles the racy version; its race detector may catch it in tests.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="rust" data-title="main.rs" data-playground>
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::{mpsc, Arc, Mutex};
+        use std::thread;
+
+        const THREADS: u64 = 4;
+        const PER_THREAD: u64 = 100_000;
+
+        fn main() {
+            // The racy version doesn't compile:
+            // let mut count = 0;
+            // thread::spawn(|| count += 1);   // error[E0373]: closure may outlive the current function,
+            //                                  // but it borrows `count`
+
+            // 1) Arc<Mutex<T>>: the data lives inside the lock.
+            let counter = Arc::new(Mutex::new(0u64));
+            let handles: Vec<_> = (0..THREADS).map(|_| {
+                let counter = Arc::clone(&counter);            // each thread gets its own Arc
+                thread::spawn(move || {
+                    for _ in 0..PER_THREAD {
+                        *counter.lock().unwrap() += 1;           // guard dropped at end of statement
+                    }
+                })
+            }).collect();
+            for h in handles { h.join().unwrap(); }
+            println!("mutex:   {}", *counter.lock().unwrap());
+
+            // 2) Atomics: lock-free for simple counters.
+            let atomic = Arc::new(AtomicU64::new(0));
+            let handles: Vec<_> = (0..THREADS).map(|_| {
+                let atomic = Arc::clone(&atomic);
+                thread::spawn(move || {
+                    for _ in 0..PER_THREAD { atomic.fetch_add(1, Ordering::Relaxed); }
+                })
+            }).collect();
+            for h in handles { h.join().unwrap(); }
+            println!("atomic:  {}", atomic.load(Ordering::Relaxed));
+
+            // 3) Channels: no shared state at all. Each thread counts locally and sends its total.
+            let (tx, rx) = mpsc::channel();
+            for id in 0..THREADS {
+                let tx = tx.clone();
+                thread::spawn(move || {
+                    let local: u64 = (0..PER_THREAD).map(|_| 1).sum();
+                    tx.send((id, local)).unwrap();               // ownership of the tuple moves into the channel
+                });
+            }
+            drop(tx);                                           // close the channel when the workers are done
+            let total: u64 = rx.iter().map(|(_, n)| n).sum();
+            println!("channel: {total}");
+
+            // 4) Scoped threads may borrow local data: they're joined before the scope ends.
+            let words = vec!["ownership", "borrowing", "lifetimes", "traits"];
+            let lengths = Mutex::new(Vec::new());
+            thread::scope(|s| {
+                for w in &words {
+                    s.spawn(|| lengths.lock().unwrap().push((w.to_string(), w.len())));
+                }
+            });
+            println!("scoped:  {:?}", lengths.into_inner().unwrap());
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="go" data-title="main.go" data-note="Compiles. `go run -race main.go` reports the data race; without it you just get a wrong number.">
+        package main
+
+        import (
+            "fmt"
+            "sync"
+        )
+
+        func main() {
+            var wg sync.WaitGroup
+            count := 0
+            for i := 0; i < 4; i++ {
+                wg.Add(1)
+                go func() {
+                    defer wg.Done()
+                    for j := 0; j < 100000; j++ {
+                        count++ // data race: compiles fine, loses updates
+                    }
+                }()
+            }
+            wg.Wait()
+            fmt.Println("racy:", count) // usually < 400000
+
+            var mu sync.Mutex // the mutex sits *next to* the data; nothing forces you to use it
+            safe := 0
+            for i := 0; i < 4; i++ {
+                wg.Add(1)
+                go func() {
+                    defer wg.Done()
+                    for j := 0; j < 100000; j++ {
+                        mu.Lock()
+                        safe++
+                        mu.Unlock()
+                    }
+                }()
+            }
+            wg.Wait()
+            fmt.Println("mutex:", safe)
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="main.ts" data-note="Node runs your JS on one thread, so no shared-memory races by default. Worker threads share memory only via SharedArrayBuffer + Atomics.">
+        import { Worker, isMainThread, workerData } from 'node:worker_threads';
+
+        if (isMainThread) {
+          const shared = new SharedArrayBuffer(8);
+          const counter = new BigInt64Array(shared);
+          const workers = Array.from({ length: 4 }, () => new Worker(new URL(import.meta.url), { workerData: shared }));
+          await Promise.all(workers.map((w) => new Promise((r) => w.on('exit', r))));
+          console.log('atomic total:', counter[0]); // 400000n
+        } else {
+          const counter = new BigInt64Array(workerData as SharedArrayBuffer);
+          for (let i = 0; i < 100_000; i++) Atomics.add(counter, 0, 1n); // a plain counter[0]++ would race
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="lost-update.js" data-run>
+        // Two "threads" interleaved step by step: read, add, write. Watch an update disappear.
+        let counter = 41;
+        const t1 = { name: 'T1' }, t2 = { name: 'T2' };
+        const schedule = [[t1, 'read'], [t2, 'read'], [t1, 'write'], [t2, 'write']];
+        for (const [t, op] of schedule) {
+          if (op === 'read') { t.local = counter; console.log(`${t.name} reads ${t.local}`); }
+          else { counter = t.local + 1; console.log(`${t.name} writes ${counter}`); }
+        }
+        console.log('final:', counter, '— expected 43, one increment lost');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Strategy</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td><code>Arc&lt;Mutex&lt;T&gt;&gt;</code></td><td>Shared structured state with short updates</td><td>Hot paths with heavy contention; holding across .await</td><td>Simple, data can only be reached through the lock</td><td>Contention serialises threads; deadlock risk with several locks</td></tr>
+          <tr><td><code>RwLock</code></td><td>Read-mostly shared data (config, caches)</td><td>Write-heavy data</td><td>Parallel readers</td><td>Writer starvation; more overhead than Mutex when uncontended</td></tr>
+          <tr><td>Atomics</td><td>Counters, flags, simple state</td><td>Invariants across several values</td><td>Lock-free and fast</td><td>Memory orderings are subtle; only for simple values</td></tr>
+          <tr><td>Channels</td><td>Pipelines, workers, actors, independent results</td><td>Shared state that many threads read constantly</td><td>No shared memory, ownership moves with the message</td><td>Copying/moving messages; design needed for back-pressure</td></tr>
+          <tr><td>Rayon (par_iter)</td><td>CPU-bound data parallelism (image processing, parsing)</td><td>I/O-bound work (use async)</td><td>One-line parallelism, work stealing</td><td>Overhead for tiny tasks</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How does Rust prevent data races at compile time?</summary>
+      <div class="answer"><p>A data race needs shared mutable access from several threads. Borrowing already forbids "&amp;mut while other references exist"; threads only receive data that is Send (moved) or Sync (shared by &amp;), and mutable shared state must go through types like Mutex or atomics that make access safe. Non-thread-safe types (Rc, RefCell) aren't Send/Sync, so the compiler rejects sending them.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why does thread::spawn need a move closure?</summary>
+      <div class="answer"><p>The spawned thread may outlive the function that created it, so it can't borrow that function's locals (they might be gone). move transfers ownership of captured values into the closure. For borrowing, use thread::scope, which guarantees the threads finish first.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What are Send and Sync?</summary>
+      <div class="answer"><p>Auto traits: T: Send means it's safe to transfer ownership to another thread; T: Sync means &amp;T can be shared between threads (equivalently, &amp;T is Send). Rc is neither (non-atomic counts); RefCell is Send but not Sync; Arc&lt;Mutex&lt;T&gt;&gt; is both when T: Send.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Mutex vs atomics vs channels: how do you choose?</summary>
+      <div class="answer"><p>Atomics for single values (counters, flags). A Mutex when an invariant spans several fields that must change together. Channels when work can be split into independent tasks or a single owner thread (actor) can manage the state and others send it messages. Prefer the design with the least shared mutable state.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Can you get a deadlock in safe Rust? How do you avoid it?</summary>
+      <div class="answer"><p>Yes. Safety covers data races, not deadlocks. Avoid them by keeping critical sections short, never calling unknown code while holding a lock, acquiring multiple locks in a global order, using try_lock with timeouts where appropriate, and preferring message passing. In async code, don't hold a std MutexGuard across .await (use tokio::sync::Mutex or restructure).</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-12"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Data races are compile errors in safe Rust: ownership, borrowing, Send and Sync make sure of it.</li>
+      <li>Threads get owned data (move) or borrow it inside thread::scope.</li>
+      <li>Arc&lt;Mutex&lt;T&gt;&gt; puts the data inside the lock, so it can't be touched without locking.</li>
+      <li>Use atomics for counters and channels for independent work; share as little mutable state as possible.</li>
+      <li>Rust doesn't prevent deadlocks: keep locks short and ordered.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Race lab
+     ------------------------------------------------------------------------
+     simulate() runs a random scheduler over T threads × N increments.
+     Each increment = read (copy counter into a register) then write (+1).
+       none:    reads/writes interleave freely → lost updates
+       mutex:   a thread must hold the lock from read to write; others that
+                try to start wait (counted as lock waits)
+       atomic:  read+write happen as one indivisible step
+       channel: each thread increments its own local counter; one send each
+     Estimated time uses rough per-op costs, for comparison only.
+     ======================================================================== */
+  var timer = null;
+  function val(id) { return document.getElementById(id).value; }
+
+  function simulate(mode, T, N, rng) {
+    var counter = 0, lost = 0, waits = 0, lockHolder = -1, log = [];
+    var th = [];
+    for (var i = 0; i < T; i++) th.push({ done: 0, phase: 'read', reg: 0, local: 0 });
+    var remaining = T * N, steps = 0, frames = [];
+    while (remaining > 0) {
+      var i2 = rng.int(0, T - 1), t = th[i2];
+      if (t.done >= N) continue;
+      steps++;
+      if (mode === 'atomic') { counter++; t.done++; remaining--; }
+      else if (mode === 'channel') { t.local++; t.done++; remaining--; if (t.done === N) { counter += t.local; if (log.length < 60) log.push('T' + (i2 + 1) + ' sends its total ' + t.local + ' → aggregator'); } }
+      else if (t.phase === 'read') {
+        if (mode === 'mutex') {
+          if (lockHolder !== -1 && lockHolder !== i2) { waits++; if (log.length < 60 && rng.chance(0.05)) log.push('<span class="wait">T' + (i2 + 1) + ' waits: lock held by T' + (lockHolder + 1) + '</span>'); continue; }
+          lockHolder = i2;
+        }
+        t.reg = counter; t.phase = 'write';
+      } else {
+        var before = counter;
+        counter = t.reg + 1;
+        if (mode === 'none' && before !== t.reg) {
+          lost += before - t.reg;
+          if (log.length < 60) log.push('<span class="lost">T' + (i2 + 1) + ' read ' + t.reg + ' but counter was already ' + before + ' → wrote ' + counter + ', ' + (before - t.reg) + ' update(s) lost</span>');
+        }
+        t.phase = 'read'; t.done++; remaining--;
+        if (mode === 'mutex') lockHolder = -1;
+      }
+      var doneNow = T * N - remaining, every = Math.max(1, Math.floor(T * N / 40));
+      if (Math.floor(doneNow / every) > frames.length) frames.push(th.map(function (x) { return x.done; })); // ~40 frames regardless of waits
+    }
+    frames.push(th.map(function (x) { return x.done; }));
+    var perOp = { none: 1, mutex: 25 + 60 * Math.min(1, waits / (T * N)), atomic: 6, channel: 1 }[mode];
+    var time = (T * N * perOp) / Math.min(T, 8) + (mode === 'channel' ? T * 200 : 0); // ns, parallel over cores
+    if (mode === 'mutex') time = T * N * perOp; // serialised critical sections
+    return { counter: counter, lost: mode === 'none' ? T * N - counter : 0, waits: waits, log: log, frames: frames, time: time };
+  }
+
+  function run() {
+    clearInterval(timer);
+    var mode = val('race-mode'), T = +val('race-t'), N = +val('race-n');
+    var comp = document.getElementById('race-compile');
+    comp.innerHTML = mode === 'none'
+      ? '<pre class="rustc"><span class="e">error[E0373]: closure may outlive the current function, but it borrows `count`, which is owned by the current function</span>\n  |\n  |     thread::spawn(|| { count += 1; });\n  |                   ^^   ----- `count` is borrowed here\n  = help: to force the closure to take ownership, use the `move` keyword\n(`static mut COUNT` would need `unsafe` — the racy version below is what Go/C/C++ would run)</pre>'
+      : '<p class="compile-ok" style="margin: 0">✓ Compiles: ' + { mutex: 'Arc<Mutex<u64>> is Send + Sync', atomic: 'Arc<AtomicU64> is Send + Sync', channel: 'mpsc::Sender<T> is Send; no shared state' }[mode] + '.</p>';
+    var res = simulate(mode, T, N, SD.rng(Date.now() & 0xffff));
+    var lanes = document.getElementById('race-lanes');
+    lanes.innerHTML = '';
+    for (var i = 0; i < T; i++) lanes.appendChild(SD.h('div', { class: 'lane' }, [SD.h('span', { text: 'Thread ' + (i + 1) }), SD.h('div', { class: 'bar' }, [SD.h('span', { id: 'race-b' + i, style: { width: '0%' } })]), SD.h('span', { class: 'mono', id: 'race-n' + i, text: '0' })]));
+    var f = 0, delay = SD.reducedMotion() ? 0 : 60;
+    function frame() {
+      var fr = res.frames[Math.min(f, res.frames.length - 1)];
+      fr.forEach(function (d, k) { document.getElementById('race-b' + k).style.width = (d / N * 100) + '%'; document.getElementById('race-n' + k).textContent = d; });
+      if (++f >= res.frames.length) clearInterval(timer);
+    }
+    function finish() {
+      SD.setStat('race-exp', SD.fmt.int(T * N));
+      SD.setStat('race-final', SD.fmt.int(res.counter), res.counter === T * N ? 'ok' : 'bad');
+      SD.setStat('race-lost', SD.fmt.int(res.lost), res.lost ? 'bad' : 'ok');
+      SD.setStat('race-waits', mode === 'mutex' ? SD.fmt.int(res.waits) : '—', mode === 'mutex' && res.waits > T * N ? 'warn' : null);
+      SD.setStat('race-time', SD.fmt.ms(res.time / 1e6));
+      document.getElementById('race-ops').innerHTML = (res.log.length ? res.log.slice(0, 40).join('<br>') : (mode === 'atomic' ? 'Every fetch_add is indivisible: no read-modify-write window, no lost updates, no locks.' : 'No conflicts.')) +
+        (mode === 'none' ? '<br><br>Run it again: the number changes every time. That non-determinism is why races are so hard to debug.' : '');
+    }
+    finish(); // stats don't depend on the animation; only the lanes animate
+    if (delay === 0) { f = res.frames.length - 1; frame(); return; }
+    timer = setInterval(frame, delay);
+  }
+
+  document.getElementById('race-run').addEventListener('click', run);
+  document.getElementById('race-mode').addEventListener('input', run);
+  run();
+
+  SD.quiz('#quiz-12', {
+    questions: [
+      {
+        q: 'What happens if you try to share a plain <code>let mut count = 0;</code> with two threads in Rust?',
+        options: ['It works but loses updates', 'It doesn\'t compile', 'It panics at runtime', 'Rust adds a lock automatically'],
+        answer: 1,
+        explain: 'The closure would borrow count mutably from two threads that may outlive the function, which is rejected at compile time.'
+      },
+      {
+        q: 'Why is the data inside the Mutex in <code>Mutex&lt;u64&gt;</code> rather than next to it?',
+        options: ['For performance', 'So the only way to reach the data is through lock(), and the guard unlocks on drop', 'Because Go does it that way', 'To make it Copy'],
+        answer: 1,
+        explain: 'You physically can\'t touch the value without holding the lock, unlike a mutex sitting next to the data.'
+      },
+      {
+        q: 'Which type can\'t be sent to another thread?',
+        options: ['Arc<Mutex<Vec<u8>>>', 'String', 'Rc<String>', 'AtomicU64'],
+        answer: 2,
+        explain: 'Rc uses non-atomic reference counts, so it isn\'t Send. Use Arc across threads.'
+      },
+      {
+        q: 'Best tool for a simple request counter shared by many threads?',
+        options: ['Arc<Mutex<u64>>', 'Arc<AtomicU64> with fetch_add', 'Rc<RefCell<u64>>', 'A global static mut'],
+        answer: 1,
+        explain: 'Atomics are lock-free and ideal for single values. A Mutex works but is heavier.'
+      },
+      {
+        q: 'Which bug can still happen in safe Rust?',
+        options: ['A data race', 'A use-after-free across threads', 'A deadlock', 'Sending an Rc to another thread'],
+        answer: 2,
+        explain: 'Deadlocks are a logic error the type system doesn\'t prevent. Keep locks short and ordered.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

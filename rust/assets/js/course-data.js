@@ -55,7 +55,7 @@ window.SD_COURSE = {
     {
       id: 'p2', number: 2, title: 'Going Deeper',
       blurb: 'Abstraction without overhead, lifetimes, project structure, smart pointers, fearless concurrency and async.',
-      ready: false,
+      ready: true,
       lessons: [
         { id: '08', slug: 'traits-generics', minutes: 40,
           title: 'Traits and Generics',

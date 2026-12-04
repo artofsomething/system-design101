@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>11 · Smart Pointers — Rust 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .prog { list-style: none; padding: 0; margin: 0; font-family: var(--font-mono); font-size: 12.5px; counter-reset: ln; }
+    .prog li { counter-increment: ln; padding: 3px 10px 3px 34px; position: relative; border-radius: 6px; color: var(--text-2); white-space: pre-wrap; }
+    .prog li::before { content: counter(ln); position: absolute; left: 10px; color: var(--text-3); }
+    .prog li.done { color: var(--text); }
+    .prog li.now { background: var(--accent-soft); color: var(--text); font-weight: 600; }
+    .rc-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: var(--s-4); margin-top: var(--s-4); }
+    .node.leak > rect { stroke: var(--bad); stroke-width: 2.5; fill: var(--bad-soft); }
+    .refcell-state { font-family: var(--font-mono); font-size: var(--fs-md); padding: var(--s-3); border-radius: var(--radius); background: var(--code-bg); border: 1px solid var(--code-border); margin-top: var(--s-3); }
+    @media (max-width: 760px) { .rc-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body data-root="../" data-lesson="11">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Plain ownership (one owner, borrows checked at compile time) covers most code. <strong>Smart pointers</strong> handle the rest: values that need to live on the heap, have several owners, or be mutated through a shared reference. They're ordinary structs that own data and implement <code>Deref</code> (so they act like references) and <code>Drop</code> (so they clean up).</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🔑</span>
+      <div><span class="title">Analogy: keys to a shared flat</span>
+        <p><code>Rc</code> is a flat with several key holders and a counter of how many keys exist. The flat is cleared out when the last key is returned. A <code>Weak</code> reference is the address written on a note: it doesn't keep the flat rented, and before using it you check the flat still exists (<code>upgrade()</code>). Two flatmates each holding a key "for the other one" means neither flat is ever returned: a reference cycle.</p>
+      </div>
+    </div>
+
+    <h3>The toolbox</h3>
+    <ul>
+      <li><strong><code>Box&lt;T&gt;</code></strong>: one owner, data on the heap. For recursive types (<code>enum List { Cons(i32, Box&lt;List&gt;), Nil }</code>), large values you want to move cheaply, and trait objects (<code>Box&lt;dyn Trait&gt;</code>).</li>
+      <li><strong><code>Rc&lt;T&gt;</code></strong>: <em>reference-counted</em> shared ownership, single-threaded. <code>Rc::clone(&amp;x)</code> bumps a counter (cheap, no deep copy). Data is dropped when the strong count hits zero. It's read-only through the Rc.</li>
+      <li><strong><code>RefCell&lt;T&gt;</code></strong>: <em>interior mutability</em>. You get a <code>&amp;mut</code> through a shared reference via <code>borrow_mut()</code>, with the borrowing rules checked <strong>at runtime</strong>; breaking them panics. Common pairing: <code>Rc&lt;RefCell&lt;T&gt;&gt;</code> for shared, mutable graph nodes.</li>
+      <li><strong><code>Arc&lt;T&gt;</code></strong>: atomic Rc, safe to share across threads. Pair it with <code>Mutex</code>/<code>RwLock</code> for shared mutable state: <code>Arc&lt;Mutex&lt;T&gt;&gt;</code> (lesson 12). In Axum, app state is usually <code>Arc&lt;AppState&gt;</code>.</li>
+      <li><strong><code>Weak&lt;T&gt;</code></strong>: a non-owning handle from <code>Rc::downgrade</code>. It doesn't keep data alive; <code>upgrade()</code> returns <code>Option&lt;Rc&lt;T&gt;&gt;</code>. Use it for back-pointers (child → parent, observer → subject) to avoid cycles.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Coming from Swift</span>
+        <p>Swift's ARC is <code>Rc</code>/<code>Arc</code> applied to every class instance automatically, and <code>weak var delegate</code> is exactly Rust's <code>Weak</code>. Rust makes it opt-in and visible in the types, so you only pay for counting where you ask for it.</p>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">Rc cycles leak</span>
+        <p>Reference counting can't free a cycle: A holds B, B holds A, so both counts stay at 1 forever even after your variables are gone. Rust's safety guarantees don't include "no leaks" (leaking is memory-safe). Use <code>Weak</code> for one direction of every cycle. The simulation shows the leak.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 240" role="img" aria-label="Two variables a and b on the stack both point to one heap allocation holding a strong count of 2, a weak count of 1, and the value. A Weak reference from a child points to the same allocation without increasing the strong count.">
+        <text class="zone-label" x="20" y="22">Stack</text>
+        <g class="node stack" transform="translate(20,40)"><rect width="150" height="40" rx="8"/><text x="75" y="20">a: Rc&lt;Config&gt;</text></g>
+        <g class="node stack" transform="translate(20,100)"><rect width="150" height="40" rx="8"/><text x="75" y="20">b = Rc::clone(&amp;a)</text></g>
+        <g class="node borrow" transform="translate(20,170)"><rect width="150" height="40" rx="8"/><text x="75" y="20">w = Rc::downgrade(&amp;a)</text></g>
+        <text class="zone-label" x="360" y="22">Heap (one allocation)</text>
+        <g class="node heap" transform="translate(360,60)"><rect width="300" height="110" rx="10"/><text x="150" y="22">RcBox&lt;Config&gt;</text><text class="sub" x="150" y="46">strong: 2   ← a, b</text><text class="sub" x="150" y="66">weak: 1     ← w</text><text class="sub" x="150" y="86">value: Config { … }</text></g>
+        <path class="ptr" d="M170 60 L358 92" marker-end="url(#sd-arrow)"/>
+        <path class="ptr" d="M170 120 L358 116" marker-end="url(#sd-arrow)"/>
+        <path class="ptr borrow" d="M170 190 L358 150" marker-end="url(#sd-arrow)"/>
+        <text class="label muted" x="360" y="200">value dropped when strong = 0</text>
+        <text class="label muted" x="360" y="218">allocation freed when weak = 0 too</text>
+      </svg>
+      <div class="legend" data-items="stack heap borrow"></div>
+      <figcaption>Figure 1 — Rc keeps one allocation with two counters. Clones share it; Weak doesn't keep the value alive.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+
+    <div class="sim" id="rc-sim">
+      <div class="sim-head">
+        <h3>Parent ↔ child: leak or not?</h3>
+        <span class="spacer"></span>
+        <div class="seg" id="rc-mode" role="group" aria-label="Parent pointer type">
+          <button type="button" data-v="strong" aria-pressed="true">child.parent: Rc</button>
+          <button type="button" data-v="weak" aria-pressed="false">child.parent: Weak</button>
+        </div>
+        <button type="button" class="btn btn-sm" id="rc-prev">← Back</button>
+        <button type="button" class="btn btn-sm btn-primary" id="rc-next">Next line →</button>
+      </div>
+      <div class="sim-body">
+        <div class="rc-grid">
+          <div><ol class="prog" id="rc-code"></ol><div id="rc-msg" aria-live="polite"></div></div>
+          <div class="sim-stage" style="min-height: 0"><svg id="rc-svg" class="diagram" viewBox="0 0 460 260" role="img" aria-label="Stack variables and reference-counted heap nodes"></svg></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="sim" id="cell-sim">
+      <div class="sim-head"><h3>RefCell: borrow rules checked at runtime</h3><span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="cell-reset">Reset</button></div>
+      <div class="sim-body">
+        <div class="btn-row">
+          <button type="button" class="btn btn-sm" data-op="borrow">let r = cell.borrow();</button>
+          <button type="button" class="btn btn-sm" data-op="borrow_mut">let m = cell.borrow_mut();</button>
+          <button type="button" class="btn btn-sm" data-op="try_borrow_mut">cell.try_borrow_mut()</button>
+          <button type="button" class="btn btn-sm" data-op="drop_r">drop one shared borrow</button>
+          <button type="button" class="btn btn-sm" data-op="drop_m">drop the mutable borrow</button>
+        </div>
+        <div class="refcell-state" id="cell-state"></div>
+        <ul id="cell-log"></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Box for a recursive type, Rc for shared ownership, Rc&lt;RefCell&gt; with a Weak parent for a tree, and printed counts so you can watch them. The Swift tab shows the same tree with ARC and <code>weak</code>; in Go, the garbage collector handles cycles for you.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="rust" data-title="main.rs" data-playground>
+        use std::cell::RefCell;
+        use std::rc::{Rc, Weak};
+
+        // Box: a recursive type needs indirection so its size is known.
+        #[derive(Debug)]
+        enum List { Cons(i32, Box<List>), Nil }
+
+        #[derive(Debug)]
+        struct Node {
+            name: String,
+            parent: RefCell<Weak<Node>>,          // Weak: no cycle
+            children: RefCell<Vec<Rc<Node>>>,     // strong: parents own children
+        }
+
+        impl Drop for Node {
+            fn drop(&mut self) { println!("  drop {}", self.name); }
+        }
+
+        fn main() {
+            let list = List::Cons(1, Box::new(List::Cons(2, Box::new(List::Nil))));
+            println!("{list:?}");
+
+            // Rc: shared ownership; clone just bumps the count.
+            let config = Rc::new(String::from("db=postgres"));
+            let for_api = Rc::clone(&config);
+            println!("config strong count = {}", Rc::strong_count(&config)); // 2
+            drop(for_api);
+            println!("after drop = {}", Rc::strong_count(&config));          // 1
+
+            let parent = Rc::new(Node { name: "parent".into(), parent: RefCell::new(Weak::new()), children: RefCell::new(vec![]) });
+            let child = Rc::new(Node { name: "child".into(), parent: RefCell::new(Weak::new()), children: RefCell::new(vec![]) });
+
+            parent.children.borrow_mut().push(Rc::clone(&child));            // RefCell: mutate through &
+            *child.parent.borrow_mut() = Rc::downgrade(&parent);              // Weak back-pointer
+
+            println!("parent strong={} weak={}", Rc::strong_count(&parent), Rc::weak_count(&parent)); // 1, 1
+            println!("child  strong={}", Rc::strong_count(&child));                                   // 2
+            if let Some(p) = child.parent.borrow().upgrade() {               // Weak → Option<Rc>
+                println!("child's parent is {}", p.name);
+            }
+
+            // RefCell panics on a second mutable borrow at runtime:
+            // let a = parent.children.borrow_mut();
+            // let b = parent.children.borrow_mut();   // panic: already borrowed: BorrowMutError
+            println!("end of main — both nodes are freed below (no leak)");
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="Tree.swift" data-note="Swift's ARC counts every class reference automatically; `weak` breaks cycles exactly like Rust's Weak.">
+        final class Node {
+            let name: String
+            weak var parent: Node?          // weak: doesn't keep the parent alive
+            var children: [Node] = []       // strong
+
+            init(name: String) { self.name = name }
+            deinit { print("  deinit \(name)") }
+        }
+
+        do {
+            let parent = Node(name: "parent")
+            let child = Node(name: "child")
+            parent.children.append(child)
+            child.parent = parent           // with `var parent: Node?` (strong) this would leak
+            print("child's parent is \(child.parent?.name ?? "gone")")
+        } // both deinit here
+      </script>
+
+      <script type="text/plain" class="code" data-lang="go" data-title="main.go" data-note="Go's tracing garbage collector frees unreachable cycles, at the cost of GC work and non-deterministic timing.">
+        package main
+
+        import "fmt"
+
+        type Node struct {
+            Name     string
+            Parent   *Node // a plain pointer back up: fine, the GC handles cycles
+            Children []*Node
+        }
+
+        func main() {
+            parent := &Node{Name: "parent"}
+            child := &Node{Name: "child", Parent: parent}
+            parent.Children = append(parent.Children, child)
+            fmt.Println(child.Parent.Name)
+            // When parent and child become unreachable, the GC frees both — eventually.
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="refcount.js" data-run>
+        // Reference counting by hand: why a cycle never reaches zero.
+        function makeNode(name) { return { name, strong: 0, refs: [] }; }
+        const take = (n) => { n.strong++; return n; };
+        function release(n, freed = []) {
+          if (--n.strong === 0) { freed.push(n.name); n.refs.forEach((r) => release(r, freed)); }
+          return freed;
+        }
+
+        for (const cyclic of [true, false]) {
+          const parent = take(makeNode('parent'));       // the `parent` variable
+          const child = take(makeNode('child'));         // the `child` variable
+          parent.refs.push(take(child));                 // parent → child (strong)
+          if (cyclic) child.refs.push(take(parent));     // child → parent (strong): cycle!
+          const freed = [...release(child), ...release(parent)]; // both variables go out of scope
+          console.log(cyclic ? 'strong parent link:' : 'weak parent link:  ', freed.length ? `freed ${freed.join(', ')}` : `LEAK (parent=${parent.strong}, child=${child.strong})`);
+        }
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Type</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td><code>Box&lt;T&gt;</code></td><td>Recursive types, trait objects, moving large values</td><td>Small values that fit on the stack</td><td>Single owner, no runtime checks</td><td>A heap allocation</td></tr>
+          <tr><td><code>Rc&lt;T&gt;</code></td><td>Shared read-only data in one thread (graphs, caches, UI trees)</td><td>Across threads; cyclic structures without Weak</td><td>Cheap clones, deterministic drop</td><td>Count updates; cycles leak; not Send</td></tr>
+          <tr><td><code>RefCell&lt;T&gt;</code></td><td>Mutation the borrow checker can't prove safe (graphs, caches, mocks)</td><td>When normal &amp;mut works</td><td>Flexibility</td><td>Runtime panics if rules are broken; small overhead</td></tr>
+          <tr><td><code>Arc&lt;T&gt;</code> (+ Mutex)</td><td>Shared state across threads/tasks (app state in Axum)</td><td>Single-threaded code (use Rc)</td><td>Thread-safe sharing</td><td>Atomic counting cost; locks can contend</td></tr>
+          <tr><td>Arena / indices instead of pointers</td><td>Large graphs, game entities, ASTs</td><td>Small simple trees</td><td>No counts, no cycles problem, cache-friendly</td><td>Manual index management</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> When do you need Box?</summary>
+      <div class="answer"><p>When a type's size can't be known at compile time (recursive enums/structs, trait objects <code>Box&lt;dyn Trait&gt;</code>), or to move a large value cheaply by moving a pointer. Box has a single owner and no runtime checks.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Rc vs Arc?</summary>
+      <div class="answer"><p>Both are reference-counted shared ownership. Rc uses plain counters and isn't Send/Sync (single thread only); Arc uses atomic counters and can be shared across threads at a small extra cost. The compiler stops you from sending an Rc to another thread.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What is interior mutability, and what does RefCell trade away?</summary>
+      <div class="answer"><p>Mutating data through a shared reference, using types that enforce the borrowing rules some other way. RefCell moves the "one &amp;mut or many &amp;" check from compile time to runtime: violations panic (or return Err with try_borrow_mut). Cell does the same for Copy values without references; Mutex/RwLock are the thread-safe versions.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Can safe Rust leak memory?</summary>
+      <div class="answer"><p>Yes. Leaks are memory-safe, so they're allowed: Rc/Arc cycles never reach a zero count, and <code>Box::leak</code>/<code>mem::forget</code> leak deliberately. Break cycles with Weak (back-pointers, observers), or use arenas/indices for graph structures.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> How would you model a mutable graph (e.g. a social graph or DOM) in Rust?</summary>
+      <div class="answer"><p>Options: Rc&lt;RefCell&lt;Node&gt;&gt; with Weak back-edges (simple, but runtime checks and leak risk); an arena (Vec&lt;Node&gt;) with indices or generational IDs (fast, no counting, easy serialisation; used by ECS and compilers); or a graph crate (petgraph). For multithreaded access, Arc plus locks per node or, better, a single owner thread with message passing.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-11"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Box: single owner on the heap, for recursive types and trait objects.</li>
+      <li>Rc/Arc: shared ownership by reference counting; clone bumps a counter. Arc is the thread-safe one.</li>
+      <li>RefCell (and Mutex for threads) gives interior mutability, with borrow rules checked at runtime.</li>
+      <li>Reference cycles leak; use Weak for back-pointers.</li>
+      <li>Reach for these only when plain ownership and borrowing can't express the design.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Parent ↔ child reference counting
+     ------------------------------------------------------------------------
+     Each step is a function of the mode producing a snapshot:
+       vars:  stack variables still in scope (name → node id)
+       nodes: { id, strong, weak, freed, leak }
+       edges: { from, to, kind: 'strong'|'weak' } between heap nodes
+     ======================================================================== */
+  var mode = 'strong', line = 0;
+  function steps(m) {
+    var weak = m === 'weak';
+    return [
+      { code: 'let parent = Rc::new(Node::new("parent"));', vars: { parent: 'P' }, nodes: { P: [1, 0] }, edges: [], note: 'One owner: strong count 1.' },
+      { code: 'let child = Rc::new(Node::new("child"));', vars: { parent: 'P', child: 'C' }, nodes: { P: [1, 0], C: [1, 0] }, edges: [], note: 'Second node, also strong count 1.' },
+      { code: 'parent.children.borrow_mut().push(Rc::clone(&child));', vars: { parent: 'P', child: 'C' }, nodes: { P: [1, 0], C: [2, 0] }, edges: [['P', 'C', 'strong']], note: 'The parent now co-owns the child: child strong = 2.' },
+      { code: weak ? '*child.parent.borrow_mut() = Rc::downgrade(&parent);' : '*child.parent.borrow_mut() = Rc::clone(&parent);', vars: { parent: 'P', child: 'C' },
+        nodes: weak ? { P: [1, 1], C: [2, 0] } : { P: [2, 0], C: [2, 0] }, edges: [['P', 'C', 'strong'], ['C', 'P', weak ? 'weak' : 'strong']],
+        note: weak ? 'A Weak back-pointer: parent weak = 1, strong stays 1.' : 'A strong back-pointer: parent strong = 2. That\'s a cycle.' },
+      { code: 'drop(child);   // the variable goes away', vars: { parent: 'P' }, nodes: weak ? { P: [1, 1], C: [1, 0] } : { P: [2, 0], C: [1, 0] }, edges: [['P', 'C', 'strong'], ['C', 'P', weak ? 'weak' : 'strong']],
+        note: 'child strong drops to 1: the parent still owns it.' },
+      weak
+        ? { code: 'drop(parent);  // end of scope', vars: {}, nodes: { P: [0, 0, 'freed'], C: [0, 0, 'freed'] }, edges: [],
+            note: 'Parent strong → 0: it\'s dropped, which drops its children Vec, so child strong → 0 and it\'s dropped too. Prints "drop parent", "drop child".', ok: true }
+        : { code: 'drop(parent);  // end of scope', vars: {}, nodes: { P: [1, 0, 'leak'], C: [1, 0, 'leak'] }, edges: [['P', 'C', 'strong'], ['C', 'P', 'strong']],
+            note: 'Parent strong → 1 (the child still holds it). No variable can reach either node, but each keeps the other\'s count at 1. Neither is ever freed: a memory leak, and Drop never runs.', leak: true }
+    ];
+  }
+
+  var svg = document.getElementById('rc-svg');
+  var POS = { P: { x: 260, y: 40 }, C: { x: 260, y: 160 } };
+  var VARPOS = { parent: { x: 20, y: 52 }, child: { x: 20, y: 172 } };
+
+  function render() {
+    var st = steps(mode), cur = st[line];
+    var codeEl = document.getElementById('rc-code');
+    codeEl.innerHTML = '';
+    st.forEach(function (s, i) { codeEl.appendChild(SD.h('li', { class: i < line ? 'done' : i === line ? 'now' : '', text: s.code })); });
+    document.getElementById('rc-msg').innerHTML = cur.leak
+      ? '<pre class="rustc"><span class="e">memory leak: 2 nodes unreachable, never dropped</span>\n' + SD.esc(cur.note) + '</pre>'
+      : '<p class="' + (cur.ok ? 'compile-ok' : 'muted') + '" style="font-size: var(--fs-sm); margin: var(--s-3) 0 0">' + SD.esc(cur.note) + '</p>';
+
+    svg.innerHTML = '';
+    var edges = SD.s('g'); svg.appendChild(edges);
+    svg.appendChild(SD.s('text', { class: 'zone-label', x: 20, y: 22, text: 'Stack' }));
+    svg.appendChild(SD.s('text', { class: 'zone-label', x: 260, y: 22, text: 'Heap' }));
+    Object.keys(cur.nodes).forEach(function (id) {
+      var n = cur.nodes[id], p = POS[id];
+      var g = SD.svgNode({ type: 'heap', x: p.x, y: p.y, w: 180, h: 60, label: id === 'P' ? 'Node "parent"' : 'Node "child"', sub: n[2] === 'freed' ? 'dropped & freed' : 'strong ' + n[0] + ' · weak ' + n[1] });
+      if (n[2] === 'freed') g.classList.add('moved');
+      if (n[2] === 'leak') g.classList.add('leak');
+      svg.appendChild(g);
+    });
+    Object.keys(cur.vars).forEach(function (v) {
+      var p = VARPOS[v], target = POS[cur.vars[v]];
+      svg.appendChild(SD.svgNode({ type: 'stack', x: p.x, y: p.y, w: 160, h: 36, label: v + ': Rc<Node>' }));
+      edges.appendChild(SD.s('path', { class: 'ptr', d: 'M180 ' + (p.y + 18) + ' L' + (target.x - 2) + ' ' + (target.y + 30), 'marker-end': 'url(#sd-arrow)' }));
+    });
+    cur.edges.forEach(function (e) {
+      var a = POS[e[0]], b = POS[e[1]], down = a.y < b.y;
+      var x = down ? 380 : 410;
+      edges.appendChild(SD.s('path', { class: 'ptr' + (e[2] === 'weak' ? ' borrow' : ''), d: 'M' + x + ' ' + (down ? a.y + 60 : a.y) + ' L' + x + ' ' + (down ? b.y - 2 : b.y + 62), 'marker-end': 'url(#sd-arrow)' }));
+      svg.appendChild(SD.s('text', { class: 'edge-label', x: x + (down ? -34 : 34), y: 135, text: e[2] === 'weak' ? 'Weak' : (down ? 'children' : 'parent: Rc') }));
+    });
+    document.getElementById('rc-prev').disabled = line === 0;
+    document.getElementById('rc-next').disabled = line === st.length - 1;
+  }
+  document.getElementById('rc-prev').addEventListener('click', function () { if (line > 0) { line--; render(); } });
+  document.getElementById('rc-next').addEventListener('click', function () { if (line < steps(mode).length - 1) { line++; render(); } });
+  document.getElementById('rc-mode').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    SD.$$('#rc-mode button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+    mode = b.getAttribute('data-v'); render();
+  });
+  render();
+
+  /* ========================================================================
+     RefCell runtime borrow tracking
+     ======================================================================== */
+  var cell = { shared: 0, mut: false };
+  var log = new SD.Log(document.getElementById('cell-log'), { max: 12 });
+  function renderCell() {
+    document.getElementById('cell-state').textContent = 'RefCell<Vec<i32>>  borrow flag: ' + (cell.mut ? 'mutably borrowed (−1)' : cell.shared ? cell.shared + ' shared borrow' + (cell.shared > 1 ? 's' : '') : 'unborrowed (0)');
+  }
+  document.getElementById('cell-sim').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-op]'); if (!b) return;
+    var op = b.getAttribute('data-op');
+    if (op === 'borrow') {
+      if (cell.mut) log.add("panicked at 'already mutably borrowed: BorrowError'", 'bad');
+      else { cell.shared++; log.add('borrow() ok — shared borrows: ' + cell.shared, 'ok'); }
+    } else if (op === 'borrow_mut') {
+      if (cell.mut || cell.shared) log.add("panicked at 'already borrowed: BorrowMutError'", 'bad');
+      else { cell.mut = true; log.add('borrow_mut() ok — exclusive access', 'ok'); }
+    } else if (op === 'try_borrow_mut') {
+      log.add(cell.mut || cell.shared ? 'try_borrow_mut() → Err(BorrowMutError) — no panic, handle it' : 'try_borrow_mut() → Ok(RefMut) (dropped right away)', cell.mut || cell.shared ? 'warn' : 'ok');
+    } else if (op === 'drop_r') {
+      if (cell.shared) { cell.shared--; log.add('Ref dropped — shared borrows: ' + cell.shared, ''); } else log.add('no shared borrow to drop', 'warn');
+    } else if (op === 'drop_m') {
+      if (cell.mut) { cell.mut = false; log.add('RefMut dropped — cell is free again', ''); } else log.add('no mutable borrow to drop', 'warn');
+    }
+    renderCell();
+  });
+  document.getElementById('cell-reset').addEventListener('click', function () { cell = { shared: 0, mut: false }; log.clear(); renderCell(); });
+  renderCell();
+
+  SD.quiz('#quiz-11', {
+    questions: [
+      {
+        q: 'What does <code>Rc::clone(&amp;x)</code> do?',
+        options: ['Deep-copies the data', 'Increments the strong count and returns another pointer to the same data', 'Moves x', 'Creates a Weak'],
+        answer: 1,
+        explain: 'Cheap: no copying of the value, just a counter bump.'
+      },
+      {
+        q: 'Parent holds Rc<Child>, child holds Rc<Parent>. Both variables go out of scope. What happens?',
+        options: ['Both are freed', 'Neither is freed: each keeps the other\'s strong count at 1 (a leak)', 'The compiler rejects the cycle', 'A runtime panic'],
+        answer: 1,
+        explain: 'Reference counting can\'t collect cycles. Make one direction Weak.'
+      },
+      {
+        q: 'Calling <code>borrow_mut()</code> on a RefCell that already has an active <code>borrow()</code>:',
+        options: ['Compile error', 'Panics at runtime (BorrowMutError)', 'Silently succeeds', 'Waits for the borrow to end'],
+        answer: 1,
+        explain: 'RefCell enforces the borrowing rules at runtime. Use try_borrow_mut to get an Err instead of a panic.'
+      },
+      {
+        q: 'You need shared, mutable state across threads in an Axum server. Which type?',
+        options: ['Rc<RefCell<T>>', 'Arc<Mutex<T>> (or Arc<RwLock<T>>)', 'Box<T>', '&mut T'],
+        answer: 1,
+        explain: 'Rc and RefCell aren\'t thread-safe (not Send/Sync). Arc + a lock is.'
+      },
+      {
+        q: 'Which Swift feature corresponds to Rust\'s Weak?',
+        options: ['let', 'weak var (and unowned)', 'struct', 'inout'],
+        answer: 1,
+        explain: 'Both are non-owning references used to break reference cycles under reference counting.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

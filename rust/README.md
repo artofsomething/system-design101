@@ -17,8 +17,8 @@ Same engine as the other two courses, plus:
 |---|---|---|
 | 1 | Outline, engine, home page, component showcase | ✅ done |
 | 2 | Part 1 – Rust from scratch (01–07) | ✅ done |
-| 3 | Part 2 – Going deeper (08–13) | next |
-| 4 | Part 3 – Web development projects (14–19) | |
+| 3 | Part 2 – Going deeper (08–13) | ✅ done |
+| 4 | Part 3 – Web development projects (14–19) | next |
 | 5 | Part 4 – Mobile development projects (20–24) | |
 
 ## Lesson format

@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>13 · Async Rust &amp; Tokio — Rust 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .timeline { margin-top: var(--s-4); display: grid; gap: 8px; }
+    .tl-row { display: grid; grid-template-columns: 80px 1fr; gap: var(--s-2); align-items: center; font-size: var(--fs-sm); }
+    .tl-track { position: relative; height: 24px; border-radius: 6px; background: var(--surface-3); overflow: hidden; }
+    .tl-seg { position: absolute; top: 2px; bottom: 2px; border-radius: 4px; font-size: 10px; line-height: 20px; color: #fff; text-align: center; overflow: hidden; white-space: nowrap; }
+    .tl-seg.cpu { background: var(--c-server); }
+    .tl-seg.block { background: var(--bad); }
+    .tl-axis { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); margin-left: calc(80px + var(--s-2)); }
+    .tl-key { display: flex; gap: var(--s-4); flex-wrap: wrap; font-size: var(--fs-sm); margin-top: var(--s-2); }
+    .tl-key i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 4px; }
+  </style>
+</head>
+<body data-root="../" data-lesson="13">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Threads are great for CPU work, but a web server spends most of its time <em>waiting</em>: for the database, an HTTP call, a socket. One OS thread per connection costs memory (~2–8 MB of stack) and context switches. <strong>Async</strong> lets thousands of tasks share a few threads: when a task waits, it steps aside and another runs.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🍳</span>
+      <div><span class="title">Analogy: a restaurant kitchen</span>
+        <p>A thread-per-request kitchen hires one cook per order who stands staring at the oven. An async kitchen has three cooks: put the pizza in, set a timer, start the next order, come back when the timer rings. But if one cook decides to hand-knead dough for ten minutes without looking up (blocking code), every order waiting on that cook stalls.</p>
+      </div>
+    </div>
+
+    <h3>How async works in Rust</h3>
+    <ul>
+      <li><code>async fn</code> returns a <strong>Future</strong>: a state machine the compiler generates. It does nothing until <code>.await</code>ed or spawned. (Unlike JS, futures are lazy.)</li>
+      <li><code>.await</code> is where a task may pause. The compiler saves its local variables in the state machine, so there's no separate stack per task, and a task can be a few hundred bytes.</li>
+      <li>Rust's standard library has no runtime. You choose one: <strong>Tokio</strong> (the de-facto standard for servers), or smaller ones like smol or embassy (embedded). The runtime has an <strong>executor</strong> (worker threads that poll futures) and a <strong>reactor</strong> (epoll/kqueue/IOCP that wakes tasks when I/O is ready).</li>
+    </ul>
+
+    <h3>The Tokio toolbox</h3>
+    <ul>
+      <li><code>#[tokio::main]</code>: starts a multi-threaded runtime (one worker per core by default).</li>
+      <li><code>tokio::spawn(fut)</code>: run a task concurrently (like a goroutine). It must be <code>Send + 'static</code>, because it may move between worker threads.</li>
+      <li><code>join!(a, b)</code>: run several futures concurrently and wait for all. <code>select!</code>: wait for the first to finish (timeouts, cancellation, shutdown signals).</li>
+      <li><code>tokio::time::timeout</code>, <code>sleep</code>, <code>tokio::sync::{mpsc, Mutex, RwLock, Semaphore}</code>: async-aware versions of the lesson 12 tools.</li>
+      <li><code>spawn_blocking(|| …)</code>: move blocking or CPU-heavy work (bcrypt, image resizing, a sync library) to a separate thread pool so it doesn't stall the async workers.</li>
+    </ul>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">The #1 async mistake: blocking the executor</span>
+        <p><code>std::thread::sleep</code>, <code>std::fs</code>, a synchronous HTTP client or a long CPU loop inside an async task freezes the whole worker thread, so every other task scheduled on it waits. Use the async versions (<code>tokio::time::sleep</code>, <code>tokio::fs</code>, <code>reqwest</code>) or <code>spawn_blocking</code>. The simulation shows exactly this.</p>
+      </div>
+    </div>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Coming from Go, Node or Dart</span>
+        <p>Go: goroutines are like tasks, but Go's runtime hides await points and preempts. Rust makes them explicit and has no GC. Node/Dart: a single-threaded event loop; Tokio is the same idea across many threads. Your <code>async</code>/<code>await</code> intuition transfers almost directly.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 260" role="img" aria-label="Tokio runtime: many tasks in a run queue are polled by a few worker threads. When a task awaits I/O it registers with the reactor (epoll/kqueue) and yields. When the I/O is ready the reactor wakes the task and puts it back in the queue. Blocking work goes to a separate spawn_blocking pool.">
+        <text class="zone-label" x="20" y="22">Tasks (Futures)</text>
+        <g class="node ui" transform="translate(20,36)"><rect width="110" height="30" rx="7"/><text x="55" y="15">task: GET /a</text></g>
+        <g class="node ui" transform="translate(20,74)"><rect width="110" height="30" rx="7"/><text x="55" y="15">task: GET /b</text></g>
+        <g class="node ui" transform="translate(20,112)"><rect width="110" height="30" rx="7"/><text x="55" y="15">task: ws msg</text></g>
+        <g class="node ui" transform="translate(20,150)"><rect width="110" height="30" rx="7"/><text x="55" y="15">… 10,000 more</text></g>
+
+        <g class="node queue" transform="translate(180,86)"><rect width="120" height="44" rx="8"/><text x="60" y="16">run queue</text><text class="sub" x="60" y="32">ready tasks</text></g>
+        <path class="edge" d="M130 51 L180 100" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M130 127 L180 116" marker-end="url(#sd-arrow)"/>
+
+        <text class="zone-label" x="350" y="22">Executor (worker threads)</text>
+        <g class="node server" transform="translate(350,40)"><rect width="140" height="34" rx="7"/><text x="70" y="17">worker 1: poll()</text></g>
+        <g class="node server" transform="translate(350,90)"><rect width="140" height="34" rx="7"/><text x="70" y="17">worker 2: poll()</text></g>
+        <g class="node server" transform="translate(350,140)"><rect width="140" height="34" rx="7"/><text x="70" y="17">worker N: poll()</text></g>
+        <path class="edge" d="M300 108 L350 57" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M300 108 L350 107" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M300 108 L350 157" marker-end="url(#sd-arrow)"/>
+
+        <g class="node external" transform="translate(560,80)"><rect width="140" height="54" rx="8"/><text x="70" y="20">reactor</text><text class="sub" x="70" y="38">epoll / kqueue</text></g>
+        <path class="edge" d="M490 74 L560 98" marker-end="url(#sd-arrow)"/>
+        <text class="label muted" x="500" y="66">.await → Pending</text>
+        <path class="edge dashed accent" d="M630 134 C630 230, 240 230, 240 130" marker-end="url(#sd-arrow)"/>
+        <text class="label muted" x="380" y="222">I/O ready → wake → back in queue</text>
+
+        <g class="node db" transform="translate(560,170)"><rect width="140" height="40" rx="8"/><text x="70" y="14">spawn_blocking pool</text><text class="sub" x="70" y="29">bcrypt, sync libs</text></g>
+      </svg>
+      <div class="legend" data-items="ui queue server external db"></div>
+      <figcaption>Figure 1 — A few worker threads poll many tasks. Awaiting registers interest with the reactor and frees the worker for other tasks.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Each request task does a little CPU work, awaits a database call, then does a little more CPU work. Change the number of worker threads, then make one task call a <em>blocking</em> function and watch what it does to everyone else on that worker.</p>
+
+    <div class="sim" id="exec-sim">
+      <div class="sim-head"><h3>Executor visualizer</h3><span class="spacer"></span>
+        <button type="button" class="btn btn-sm btn-primary" id="ex-run">▶ Run</button></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Tasks <output for="ex-tasks"></output></span><input type="range" id="ex-tasks" min="4" max="24" value="12"></label>
+          <label class="ctl"><span class="ctl-label">Worker threads <output for="ex-workers"></output></span><input type="range" id="ex-workers" min="1" max="4" value="2"></label>
+          <label class="ctl"><span class="ctl-label">DB await (ms) <output for="ex-io"></output></span><input type="range" id="ex-io" min="20" max="200" step="10" value="100"></label>
+          <div class="ctl"><span class="ctl-label">Task #1 does</span>
+            <select id="ex-mode">
+              <option value="async">tokio::time::sleep(200ms).await (async)</option>
+              <option value="block">std::thread::sleep(200ms) (blocking!)</option>
+              <option value="spawn_blocking">spawn_blocking(|| heavy 200ms).await</option>
+            </select></div>
+        </div>
+        <div class="tl-key"><span><i style="background: var(--c-server)"></i>CPU on worker</span><span><i style="background: var(--bad)"></i>worker blocked</span><span class="muted">gaps = worker free while tasks await I/O</span></div>
+        <div class="timeline" id="ex-tl"></div>
+        <div class="tl-axis" id="ex-axis"></div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">All tasks done</span><span class="stat-value" id="ex-total">—</span></div>
+          <div class="stat"><span class="stat-label">p50 latency</span><span class="stat-value" id="ex-p50">—</span></div>
+          <div class="stat"><span class="stat-label">Slowest other task</span><span class="stat-value" id="ex-max">—</span></div>
+          <div class="stat"><span class="stat-label">Worker utilisation</span><span class="stat-value" id="ex-util">—</span></div>
+          <div class="stat"><span class="stat-label">Thread-per-request would need</span><span class="stat-value" id="ex-threads">—</span></div>
+        </div>
+        <p class="muted" id="ex-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Concurrent fetches with <code>join!</code>, a timeout with <code>select!</code>, spawned tasks with a semaphore for back-pressure, and <code>spawn_blocking</code> for CPU-heavy work. Needs <code>tokio = { version = "1", features = ["full"] }</code>. The Playground has Tokio available.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="rust" data-title="main.rs" data-playground>
+        use std::{sync::Arc, time::Duration};
+        use tokio::{sync::Semaphore, time::{sleep, timeout, Instant}};
+
+        // Pretend I/O: in a real app this is sqlx / reqwest / a socket.
+        async fn fetch_user(id: u32) -> String {
+            sleep(Duration::from_millis(100)).await;   // yields the worker while "waiting"
+            format!("user-{id}")
+        }
+
+        async fn fetch_orders(id: u32) -> Vec<u32> {
+            sleep(Duration::from_millis(150)).await;
+            vec![id * 10, id * 10 + 1]
+        }
+
+        fn hash_password(pw: &str) -> String {
+            std::thread::sleep(Duration::from_millis(200)); // CPU-heavy/blocking: never call directly in async
+            format!("hashed({pw})")
+        }
+
+        #[tokio::main]
+        async fn main() {
+            let start = Instant::now();
+
+            // 1) join!: both run concurrently, total ≈ max(100, 150) not the sum
+            let (user, orders) = tokio::join!(fetch_user(1), fetch_orders(1));
+            println!("{user} {orders:?} in {:?}", start.elapsed());
+
+            // 2) Timeout / select!: race the work against a deadline
+            match timeout(Duration::from_millis(50), fetch_user(2)).await {
+                Ok(u) => println!("got {u}"),
+                Err(_) => println!("fetch_user(2) timed out after 50ms"),
+            }
+            tokio::select! {
+                u = fetch_user(3) => println!("select: {u}"),
+                _ = sleep(Duration::from_millis(500)) => println!("select: deadline"),
+            }
+
+            // 3) Spawn 100 tasks, but allow at most 10 DB calls at once (back-pressure)
+            let limit = Arc::new(Semaphore::new(10));
+            let mut handles = Vec::new();
+            for id in 0..100 {
+                let limit = Arc::clone(&limit);
+                handles.push(tokio::spawn(async move {    // must be Send + 'static → `move`
+                    let _permit = limit.acquire().await.unwrap(); // released on drop
+                    fetch_user(id).await
+                }));
+            }
+            let mut done = 0;
+            for h in handles { if h.await.is_ok() { done += 1; } }
+            println!("{done} users in {:?} (≈10 batches × 100ms)", start.elapsed());
+
+            // 4) Blocking/CPU work goes to the blocking pool
+            let hashed = tokio::task::spawn_blocking(|| hash_password("hunter2")).await.unwrap();
+            println!("{hashed} — total {:?}", start.elapsed());
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="go" data-title="main.go" data-note="Goroutines: no explicit await; the runtime parks goroutines on I/O and preempts long loops.">
+        package main
+
+        import (
+            "context"
+            "fmt"
+            "sync"
+            "time"
+        )
+
+        func fetchUser(ctx context.Context, id int) (string, error) {
+            select {
+            case <-time.After(100 * time.Millisecond):
+                return fmt.Sprintf("user-%d", id), nil
+            case <-ctx.Done():
+                return "", ctx.Err()
+            }
+        }
+
+        func main() {
+            ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+            defer cancel()
+            if _, err := fetchUser(ctx, 2); err != nil {
+                fmt.Println("timed out:", err)
+            }
+
+            sem := make(chan struct{}, 10) // at most 10 at once
+            var wg sync.WaitGroup
+            for id := 0; id < 100; id++ {
+                wg.Add(1)
+                go func(id int) {
+                    defer wg.Done()
+                    sem <- struct{}{}
+                    defer func() { <-sem }()
+                    fetchUser(context.Background(), id)
+                }(id)
+            }
+            wg.Wait()
+            fmt.Println("done")
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="main.ts" data-note="Same shape on Node's single-threaded event loop. Blocking the loop (a long sync loop) stalls everything, just like blocking a Tokio worker.">
+        const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+        async function fetchUser(id: number): Promise<string> {
+          await sleep(100);
+          return `user-${id}`;
+        }
+
+        const withTimeout = <T>(p: Promise<T>, ms: number) =>
+          Promise.race([p, sleep(ms).then(() => { throw new Error('timeout'); })]);
+
+        const [user, orders] = await Promise.all([fetchUser(1), sleep(150).then(() => [10, 11])]); // like join!
+        console.log(user, orders);
+        await withTimeout(fetchUser(2), 50).catch((e) => console.log(e.message)); // like timeout()
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="block-the-loop.js" data-run>
+        // A blocking call stalls every other task sharing the thread (here: the JS event loop).
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const t0 = Date.now();
+        const tick = async (name) => { await sleep(50); console.log(`${name} finished at ${Date.now() - t0}ms (wanted ~50)`); };
+
+        tick('task A');
+        tick('task B');
+        const end = Date.now() + 300;          // "std::thread::sleep(300ms)": busy-wait, never yields
+        while (Date.now() < end) {}
+        console.log(`blocking work done at ${Date.now() - t0}ms`);
+        // A and B print after ~300ms: they were ready at 50ms but nobody could run them.
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Model</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Async (Tokio)</td><td>I/O-heavy servers: many connections, APIs, WebSockets, proxies</td><td>Simple CLIs and scripts; pure CPU work</td><td>Thousands of tasks on few threads, low memory, timeouts/cancellation built in</td><td>Function colouring (async spreads), Send/'static bounds, harder errors, blocking pitfalls</td></tr>
+          <tr><td>OS threads</td><td>CPU work, a handful of concurrent jobs, blocking libraries</td><td>10k+ concurrent connections</td><td>Simple mental model, works with any library</td><td>Memory per thread, context-switch cost</td></tr>
+          <tr><td>Rayon</td><td>Data-parallel CPU work</td><td>Waiting on I/O</td><td>Uses every core with one method change</td><td>Not for I/O</td></tr>
+          <tr><td>spawn_blocking</td><td>Blocking or heavy CPU calls inside async code</td><td>Long-running infinite loops (use a dedicated thread)</td><td>Keeps async workers responsive</td><td>Bounded pool; still costs a thread per call</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What is a Future in Rust and how does it differ from a JS Promise?</summary>
+      <div class="answer"><p>A Future is a value representing work that may not be finished, polled by an executor until it returns Ready. Rust futures are lazy: nothing runs until they're awaited or spawned. A JS Promise starts running as soon as it's created. Rust futures are compiler-generated state machines with no heap allocation needed per await.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why does Rust need Tokio? Isn't async built in?</summary>
+      <div class="answer"><p>The language provides async/await syntax and the Future trait, but no executor or I/O reactor. That keeps the standard library small and lets you choose: Tokio for servers, embassy for microcontrollers, a single-threaded runtime for WASM.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What happens if you call std::thread::sleep inside an async fn?</summary>
+      <div class="answer"><p>It blocks the worker thread, so no other task on that worker can run until it returns. With few workers, latency for unrelated requests spikes. Use tokio::time::sleep (which yields) or move blocking/CPU-heavy work to spawn_blocking.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Why must tokio::spawn futures be Send + 'static?</summary>
+      <div class="answer"><p>'static: the task may outlive the function that spawned it, so it can't borrow locals (same reason as thread::spawn). Send: the work-stealing scheduler may move the task between worker threads. Holding an Rc or a std MutexGuard across an .await makes the future non-Send.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> How do cancellation and back-pressure work in Tokio?</summary>
+      <div class="answer"><p>Cancellation: dropping a future cancels it at its next await point (select! and timeout do this), so code must be cancel-safe (don't lose data between awaits). Use CancellationToken for graceful shutdown. Back-pressure: bounded channels (mpsc::channel(n)), Semaphore to cap concurrent DB calls, and connection-pool limits, so a traffic spike queues instead of exhausting memory or the database.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-13"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Async lets many waiting tasks share a few threads; it pays off for I/O-heavy servers.</li>
+      <li>Rust futures are lazy state machines; a runtime (usually Tokio) polls them and wakes them on I/O.</li>
+      <li>join! runs futures concurrently, select!/timeout races them, spawn runs tasks in the background.</li>
+      <li>Never block a worker: use async APIs or spawn_blocking for CPU-heavy and sync code.</li>
+      <li>Add back-pressure (Semaphore, bounded channels) and design for cancellation.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Executor visualizer
+     ------------------------------------------------------------------------
+     A discrete-event model of a work-stealing executor:
+       each task = CPU (5ms) → await DB (io ms) → CPU (5ms)
+       W workers take ready tasks from a shared queue in FIFO order.
+     Task #1's special step comes before its DB call:
+       async          → it awaits a 200ms timer (worker free meanwhile)
+       block          → it occupies its worker for 200ms (worker blocked)
+       spawn_blocking → 200ms on a separate blocking pool (worker free)
+     The result is drawn as one lane per worker; latency = finish time.
+     ======================================================================== */
+  var CPU = 5, SPECIAL = 200;
+  function v(id) { return document.getElementById(id).value; }
+
+  function simulate(N, W, IO, mode) {
+    // each task: list of steps {kind: 'cpu'|'wait'|'block', ms}
+    var tasks = [];
+    for (var i = 0; i < N; i++) {
+      var steps = [{ k: 'cpu', ms: CPU }];
+      if (i === 0) steps.push(mode === 'block' ? { k: 'block', ms: SPECIAL } : { k: 'wait', ms: SPECIAL });
+      steps.push({ k: 'wait', ms: IO }, { k: 'cpu', ms: CPU });
+      tasks.push({ id: i, steps: steps, at: 0, readyAt: 0, done: null });
+    }
+    var workers = []; for (var w = 0; w < W; w++) workers.push({ free: 0, segs: [] });
+    var ready = tasks.slice(); // all start ready at t=0, in order
+    var waiting = [];
+    var t = 0, guard = 0;
+    while ((ready.length || waiting.length) && guard++ < 100000) {
+      // move tasks whose wait finished into ready (sorted by readyAt)
+      waiting.sort(function (a, b) { return a.readyAt - b.readyAt; });
+      // pick the earliest worker
+      workers.sort(function (a, b) { return a.free - b.free; });
+      var wk = workers[0];
+      t = wk.free;
+      while (waiting.length && waiting[0].readyAt <= t) ready.push(waiting.shift());
+      ready.sort(function (a, b) { return a.readyAt - b.readyAt || a.id - b.id; });
+      var cand = ready.filter(function (x) { return x.readyAt <= t; })[0];
+      if (!cand) { // idle until next task becomes ready
+        var next = Math.min(ready.length ? ready[0].readyAt : Infinity, waiting.length ? waiting[0].readyAt : Infinity);
+        wk.free = next; continue;
+      }
+      ready.splice(ready.indexOf(cand), 1);
+      // run consecutive CPU/block steps on this worker until a wait or the end
+      var start = t;
+      while (cand.at < cand.steps.length && cand.steps[cand.at].k !== 'wait') {
+        var st = cand.steps[cand.at];
+        wk.segs.push({ from: t, to: t + st.ms, kind: st.k === 'block' ? 'block' : 'cpu', label: '#' + (cand.id + 1) });
+        t += st.ms; cand.at++;
+      }
+      wk.free = t;
+      if (cand.at >= cand.steps.length) { cand.done = t; continue; }
+      cand.readyAt = t + cand.steps[cand.at].ms; cand.at++;
+      if (cand.at >= cand.steps.length) cand.done = cand.readyAt; else waiting.push(cand);
+    }
+    workers.forEach(function (w2, idx) { w2.idx = idx; });
+    var lat = tasks.map(function (x) { return x.done; }).sort(function (a, b) { return a - b; });
+    var total = lat[lat.length - 1];
+    var busy = 0; workers.forEach(function (w3) { w3.segs.forEach(function (s) { busy += s.to - s.from; }); });
+    return { workers: workers, total: total, p50: lat[Math.floor(lat.length / 2)], max: total, util: busy / (W * total),
+      // latency of the non-special tasks (to show collateral damage)
+      othersMax: tasks.slice(1).reduce(function (m, x) { return Math.max(m, x.done); }, 0) };
+  }
+
+  function run() {
+    var N = +v('ex-tasks'), W = +v('ex-workers'), IO = +v('ex-io'), mode = v('ex-mode');
+    var r = simulate(N, W, IO, mode);
+    var base = simulate(N, W, IO, 'async');
+    var tl = document.getElementById('ex-tl'); tl.innerHTML = '';
+    var scale = Math.max(r.total, 1);
+    r.workers.sort(function (a, b) { return a.idx - b.idx; }).forEach(function (w) {
+      var track = SD.h('div', { class: 'tl-track' });
+      w.segs.forEach(function (s, k) {
+        var seg = SD.h('span', { class: 'tl-seg ' + s.kind, title: s.label + ' ' + s.from + '–' + s.to + 'ms', text: s.to - s.from >= 20 ? s.label : '',
+          style: { left: (s.from / scale * 100) + '%', width: Math.max(0.4, (s.to - s.from) / scale * 100) + '%', opacity: SD.reducedMotion() ? 1 : 0, transition: 'opacity 200ms ' + (k * 15) + 'ms' } });
+        track.appendChild(seg);
+      });
+      tl.appendChild(SD.h('div', { class: 'tl-row' }, [SD.h('span', { text: 'worker ' + (w.idx + 1) }), track]));
+    });
+    requestAnimationFrame(function () { tl.querySelectorAll('.tl-seg').forEach(function (s) { s.style.opacity = 1; }); });
+    var axis = document.getElementById('ex-axis'); axis.innerHTML = '';
+    for (var i = 0; i <= 4; i++) axis.appendChild(SD.h('span', { text: Math.round(scale * i / 4) + 'ms' }));
+
+    var slow = r.othersMax > base.othersMax + 1;
+    SD.setStat('ex-total', SD.fmt.ms(r.total));
+    SD.setStat('ex-p50', SD.fmt.ms(r.p50), r.p50 > base.p50 + 1 ? 'bad' : null);
+    SD.setStat('ex-max', SD.fmt.ms(r.othersMax), slow ? 'bad' : 'ok');
+    SD.setStat('ex-util', SD.fmt.pct(r.util));
+    SD.setStat('ex-threads', N + ' threads (vs ' + W + ')');
+    var note = document.getElementById('ex-note');
+    if (mode === 'block') note.textContent = 'Task #1 held worker ' + '1 for ' + SPECIAL + 'ms (red). Every task queued behind it waited even though they only needed ' + (2 * CPU) + 'ms of CPU. The slowest other task finished at ' + r.othersMax + 'ms instead of ' + base.othersMax + 'ms.' + (W === 1 ? ' With one worker, the whole server froze.' : ' More workers soften it, but every blocking call steals a worker.');
+    else if (mode === 'spawn_blocking') note.textContent = 'The 200ms of heavy work ran on the blocking pool, so the async workers stayed free. Other tasks are unaffected; only task #1 waits for its own result.';
+    else note.textContent = 'All ' + N + ' tasks share ' + W + ' worker(s). While a task awaits I/O the worker runs others, so total time ≈ the longest await, not the sum. The worker lanes are mostly empty: async servers spend their time waiting.';
+  }
+
+  ['ex-tasks', 'ex-workers', 'ex-io', 'ex-mode'].forEach(function (id) { document.getElementById(id).addEventListener('input', run); });
+  document.getElementById('ex-run').addEventListener('click', run);
+  run();
+
+  SD.quiz('#quiz-13', {
+    questions: [
+      {
+        q: 'What does calling <code>fetch_user(1)</code> (an async fn) without <code>.await</code> do?',
+        options: ['Starts the request in the background', 'Creates a Future that does nothing until awaited or spawned', 'Blocks until done', 'Compile error'],
+        answer: 1,
+        explain: 'Rust futures are lazy. The compiler even warns "unused future that must be used".'
+      },
+      {
+        q: '<code>tokio::join!(a(), b())</code> where a takes 100ms and b 150ms takes about…',
+        options: ['250ms', '150ms', '100ms', 'It depends on the number of cores'],
+        answer: 1,
+        explain: 'They wait concurrently, so total ≈ the longest. No extra threads needed.'
+      },
+      {
+        q: 'Where should bcrypt password hashing go in an async handler?',
+        options: ['Directly in the async fn', 'tokio::task::spawn_blocking', 'Inside tokio::select!', 'A std::thread::sleep loop'],
+        answer: 1,
+        explain: 'It\'s CPU-heavy and blocking; spawn_blocking keeps the async workers free.'
+      },
+      {
+        q: 'Why does <code>tokio::spawn</code> require <code>\'static</code>?',
+        options: ['For speed', 'The task can outlive the caller, so it can\'t borrow the caller\'s locals', 'Because of the GC', 'It doesn\'t'],
+        answer: 1,
+        explain: 'Same reason thread::spawn needs move: the caller may return first. Move owned data in (or Arc).'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

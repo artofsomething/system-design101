@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>10 · Modules, Crates, Cargo and Testing — Rust 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .crate-node rect { transition: fill var(--dur), stroke var(--dur); }
+    .crate-node.rebuild > rect { fill: color-mix(in srgb, var(--c-heap) 30%, var(--surface)); stroke: var(--c-heap); stroke-width: 2.5; }
+    .crate-node.edited > rect { fill: var(--c-heap); }
+    .crate-node.edited > text { fill: var(--surface); }
+    .crate-node.cached > rect { fill: color-mix(in srgb, var(--ok) 14%, var(--surface)); stroke: var(--ok); }
+    .crate-node { cursor: pointer; }
+    .cmd { font-family: var(--font-mono); font-size: 12.5px; padding: var(--s-2) var(--s-3); border-radius: var(--radius); background: #141413; color: #e6e5df; margin-top: var(--s-3); white-space: pre-wrap; }
+  </style>
+</head>
+<body data-root="../" data-lesson="10">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>As a project grows you need structure: code split into modules, modules grouped into crates, crates into a workspace, plus tests that keep it all working. Rust's system is simple once you know the vocabulary, and Cargo gives you tests, docs, linting and formatting without any extra setup.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🏢</span>
+      <div><span class="title">Analogy: an office building</span>
+        <p>A <strong>module</strong> is a room, a <strong>crate</strong> is a floor (built and inspected as one unit), and a <strong>workspace</strong> is the building with a shared lobby (one lock file, one target directory). <code>pub</code> is the door: without it, a room is private to its floor. Renovating one floor (editing a crate) only requires re-inspecting the floors that depend on it, not the whole building.</p>
+      </div>
+    </div>
+
+    <h3>Modules and visibility</h3>
+    <ul>
+      <li><code>mod pricing;</code> in <code>lib.rs</code> loads <code>src/pricing.rs</code> (or <code>src/pricing/mod.rs</code>). Modules can also be written inline: <code>mod pricing { … }</code>.</li>
+      <li>Everything is <strong>private by default</strong>. <code>pub</code> makes items visible to parent modules; <code>pub(crate)</code> limits it to the crate. Struct fields are private unless marked <code>pub</code>, which forces constructors and keeps invariants.</li>
+      <li>Paths: <code>crate::pricing::total</code> (absolute), <code>super::</code> (parent), <code>self::</code>. Bring names into scope with <code>use</code>; re-export a clean public API with <code>pub use</code>.</li>
+    </ul>
+
+    <h3>Crates, packages and workspaces</h3>
+    <ul>
+      <li>A <strong>crate</strong> is a compilation unit: a library (<code>src/lib.rs</code>) or a binary (<code>src/main.rs</code>, <code>src/bin/*.rs</code>). A <strong>package</strong> is a <code>Cargo.toml</code> with one or more crates.</li>
+      <li>A <strong>workspace</strong> groups packages with a shared <code>Cargo.lock</code> and <code>target/</code>. A typical full-stack layout is <code>crates/domain</code>, <code>crates/db</code>, <code>crates/api</code>, <code>crates/server</code> (bin) and <code>crates/mobile-core</code> (Part 4).</li>
+      <li>Crates are compiled in parallel and cached: editing <code>server</code> doesn't recompile <code>domain</code>. Splitting a big crate is the main lever for faster incremental builds.</li>
+      <li><strong>Features</strong> (<code>[features]</code>) turn optional code and dependencies on and off: <code>tokio = { version = "1", features = ["full"] }</code>.</li>
+    </ul>
+
+    <h3>Testing is built in</h3>
+    <ul>
+      <li><strong>Unit tests</strong> live next to the code in <code>#[cfg(test)] mod tests</code> and can test private functions.</li>
+      <li><strong>Integration tests</strong> live in <code>tests/*.rs</code> and use only the crate's public API, like a real user.</li>
+      <li><strong>Doc tests</strong>: code examples in <code>///</code> comments are compiled and run, so docs can't go stale.</li>
+      <li><code>cargo test</code>, <code>cargo test -p api</code>, <code>cargo test pricing::</code> (filter by name). Add <code>cargo clippy -- -D warnings</code> and <code>cargo fmt --check</code> to CI.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Keep the domain crate pure</span>
+        <p>Put business rules (pricing, validation, state machines) in a crate with no I/O dependencies. It compiles fast, tests in milliseconds, and can be shared by the Axum server, a CLI and the mobile core.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 240" role="img" aria-label="Project tree of a workspace: Cargo.toml at the root lists member crates domain, db, api and server; each crate has src/lib.rs or main.rs, modules, unit tests inside modules and integration tests in a tests folder.">
+        <text class="label" x="20" y="28" font-family="var(--font-mono)">shop/</text>
+        <text class="label" x="40" y="50" font-family="var(--font-mono)">Cargo.toml      [workspace] members = ["crates/*"]</text>
+        <text class="label" x="40" y="72" font-family="var(--font-mono)">Cargo.lock      one lock file for all crates</text>
+        <text class="label" x="40" y="94" font-family="var(--font-mono)">crates/</text>
+        <text class="label" x="60" y="116" font-family="var(--font-mono)">domain/src/lib.rs      mod order; mod pricing;  pub use …</text>
+        <text class="label" x="60" y="138" font-family="var(--font-mono)">domain/src/pricing.rs  pub fn total(..) + #[cfg(test)] mod tests</text>
+        <text class="label" x="60" y="160" font-family="var(--font-mono)">domain/tests/flow.rs   integration test (public API only)</text>
+        <text class="label" x="60" y="182" font-family="var(--font-mono)">db/  api/              library crates</text>
+        <text class="label" x="60" y="204" font-family="var(--font-mono)">server/src/main.rs     binary crate: fn main()</text>
+        <text class="label" x="40" y="226" font-family="var(--font-mono)">target/         shared build cache</text>
+        <g class="node repo" transform="translate(520,30)"><rect width="180" height="40" rx="8"/><text x="90" y="20">crate = compile unit</text></g>
+        <g class="node borrow" transform="translate(520,84)"><rect width="180" height="40" rx="8"/><text x="90" y="20">module = namespace</text></g>
+        <g class="node server" transform="translate(520,138)"><rect width="180" height="40" rx="8"/><text x="90" y="20">pub = visible outside</text></g>
+      </svg>
+      <figcaption>Figure 1 — A workspace of small crates: shared lock file and cache, separate compilation units.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Click a crate to "edit" it. Cargo recompiles that crate and everything that depends on it, and reuses the cache for the rest. Compare with putting everything in one big crate.</p>
+
+    <div class="sim" id="ws-sim">
+      <div class="sim-head"><h3>Workspace builder</h3><span class="spacer"></span>
+        <div class="seg" id="ws-mode" role="group" aria-label="Project layout">
+          <button type="button" data-v="ws" aria-pressed="true">Workspace (5 crates)</button>
+          <button type="button" data-v="mono" aria-pressed="false">One big crate</button>
+        </div>
+      </div>
+      <div class="sim-body">
+        <div class="sim-stage" style="min-height: 0">
+          <svg id="ws-svg" class="diagram" viewBox="0 0 720 280" role="img" aria-label="Crate dependency graph; click a crate to edit it"></svg>
+        </div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Crates recompiled</span><span class="stat-value" id="ws-count">—</span></div>
+          <div class="stat"><span class="stat-label">Incremental build time</span><span class="stat-value" id="ws-time">—</span></div>
+          <div class="stat"><span class="stat-label">Tests to run</span><span class="stat-value" id="ws-tests">—</span></div>
+        </div>
+        <div class="cmd" id="ws-cmd">$ # click a crate to edit it</div>
+        <p class="muted" id="ws-note" style="font-size: var(--fs-sm); margin: var(--s-3) 0 0"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The workspace manifest, then a single-file program with an inline module, private helpers, unit tests and a doc test, so it runs in the Playground. In the Playground, use the <strong>Test</strong> button to run the tests.</p>
+
+    <script type="text/plain" class="code" data-lang="toml" data-title="Cargo.toml (workspace root)">
+      [workspace]
+      members = ["crates/*"]
+      resolver = "2"
+
+      [workspace.dependencies]          # versions defined once, reused by member crates
+      serde = { version = "1", features = ["derive"] }
+      tokio = { version = "1", features = ["full"] }
+
+      [profile.release]
+      lto = "thin"                      # smaller, faster release binaries
+    </script>
+
+    <script type="text/plain" class="code" data-lang="toml" data-title="crates/api/Cargo.toml">
+      [package]
+      name = "api"
+      version = "0.1.0"
+      edition = "2021"
+
+      [dependencies]
+      domain = { path = "../domain" }   # another crate in the workspace
+      serde.workspace = true
+      tokio.workspace = true
+
+      [features]
+      default = []
+      metrics = []                      # cargo build --features metrics
+    </script>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="rust" data-title="main.rs" data-playground>
+        // An inline module; in a real crate this would be src/pricing.rs + `mod pricing;`.
+        mod pricing {
+            /// Total price in cents after discount, never below zero.
+            ///
+            /// ```
+            /// // Doc tests are compiled and run by `cargo test` in a library crate.
+            /// assert_eq!(shop::pricing::total(&[1000, 500], 10), 1350);
+            /// ```
+            pub fn total(items: &[u64], discount_percent: u64) -> u64 {
+                let subtotal: u64 = items.iter().sum();
+                apply_discount(subtotal, discount_percent)
+            }
+
+            // Private: only this module (and its tests) can call it.
+            fn apply_discount(cents: u64, percent: u64) -> u64 {
+                cents.saturating_sub(cents * percent.min(100) / 100)
+            }
+
+            #[cfg(test)]                      // compiled only for `cargo test`
+            mod tests {
+                use super::*;                 // tests can reach private items
+
+                #[test]
+                fn sums_and_discounts() {
+                    assert_eq!(total(&[1000, 500], 10), 1350);
+                }
+
+                #[test]
+                fn discount_is_capped_at_100_percent() {
+                    assert_eq!(apply_discount(1000, 250), 0);
+                }
+
+                #[test]
+                #[should_panic]
+                fn indexing_out_of_bounds_panics() {
+                    let v: Vec<u64> = vec![];
+                    let _first = v[0];        // reading index 0 of an empty Vec panics
+                }
+            }
+        }
+
+        pub mod order {
+            use crate::pricing;               // absolute path from the crate root
+
+            pub struct Order {
+                pub id: u64,
+                items: Vec<u64>,              // private field: only add through methods
+            }
+
+            impl Order {
+                pub fn new(id: u64) -> Self { Order { id, items: Vec::new() } }
+                pub fn add(&mut self, cents: u64) -> &mut Self { self.items.push(cents); self }
+                pub fn total(&self, discount: u64) -> u64 { pricing::total(&self.items, discount) }
+            }
+        }
+
+        use order::Order;
+
+        fn main() {
+            let mut o = Order::new(1);
+            o.add(2_500).add(1_000);
+            println!("order {} total: {} cents", o.id, o.total(20));
+            // o.items.push(5);   // error[E0616]: field `items` of struct `Order` is private
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="go" data-title="pricing_test.go" data-note="Go: packages are directories, capitalised names are exported, tests live in _test.go files and run with go test ./...">
+        package pricing
+
+        import "testing"
+
+        func Total(items []uint64, discount uint64) uint64 { // capitalised = exported
+            var sum uint64
+            for _, c := range items {
+                sum += c
+            }
+            return applyDiscount(sum, discount)
+        }
+
+        func applyDiscount(c, p uint64) uint64 { // lowercase = package-private
+            if p > 100 {
+                p = 100
+            }
+            return c - c*p/100
+        }
+
+        func TestTotal(t *testing.T) {
+            if got := Total([]uint64{1000, 500}, 10); got != 1350 {
+                t.Fatalf("got %d, want 1350", got)
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="pricing.test.ts" data-note="TypeScript: modules are files, `export` controls visibility, tests need a separate runner (Vitest/Jest) and config.">
+        import { describe, expect, it } from 'vitest';
+
+        export function total(items: number[], discountPercent: number): number {
+          const subtotal = items.reduce((a, b) => a + b, 0);
+          return applyDiscount(subtotal, discountPercent);
+        }
+
+        function applyDiscount(cents: number, percent: number): number { // not exported: hard to unit-test directly
+          return Math.max(0, cents - Math.floor((cents * Math.min(percent, 100)) / 100));
+        }
+
+        describe('total', () => {
+          it('sums and discounts', () => expect(total([1000, 500], 10)).toBe(1350));
+        });
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="rebuild.js" data-run>
+        // How Cargo decides what to rebuild: the edited crate + everything that depends on it.
+        const deps = { server: ['api'], api: ['domain', 'db'], db: ['domain'], 'mobile-core': ['domain'], domain: [] };
+        function dependents(edited) {
+          const out = new Set([edited]);
+          let grew = true;
+          while (grew) {
+            grew = false;
+            for (const [crate, ds] of Object.entries(deps))
+              if (!out.has(crate) && ds.some((d) => out.has(d))) { out.add(crate); grew = true; }
+          }
+          return [...out];
+        }
+        for (const c of ['server', 'db', 'domain']) console.log(`edit ${c.padEnd(7)} → rebuild ${dependents(c).join(', ')}`);
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Workspace of small crates</td><td>Projects past a few thousand lines, shared code (server + CLI + mobile)</td><td>Tiny projects</td><td>Faster incremental builds, parallel compilation, enforced boundaries</td><td>More Cargo.toml files; cross-crate refactors touch several manifests</td></tr>
+          <tr><td>One crate with modules</td><td>Small apps, early prototypes</td><td>Slow builds; code shared by several binaries</td><td>Simple; private helpers are easy to reach</td><td>Everything recompiles together</td></tr>
+          <tr><td>Unit tests (in-module)</td><td>Logic, edge cases, private helpers</td><td>Behaviour across modules</td><td>Fast, precise</td><td>Can couple tests to internals</td></tr>
+          <tr><td>Integration tests (tests/)</td><td>Public API behaviour, end-to-end flows</td><td>Every small edge case</td><td>Test like a real user; refactor-proof</td><td>Each file compiles as its own crate (slower)</td></tr>
+          <tr><td>Cargo features</td><td>Optional integrations (metrics, a DB backend)</td><td>Combinatorial explosions of flags</td><td>Lean builds, opt-in dependencies</td><td>Feature combinations must be tested</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What's the difference between a crate, a package and a module?</summary>
+      <div class="answer"><p>A module is a namespace inside a crate (mod). A crate is the unit the compiler builds: a library or a binary. A package is a Cargo.toml that contains one or more crates (at most one library). A workspace groups several packages with a shared lock file and target directory.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Where do unit tests and integration tests go?</summary>
+      <div class="answer"><p>Unit tests in a <code>#[cfg(test)] mod tests</code> inside the file they test (they can use private items). Integration tests in the <code>tests/</code> directory, one crate per file, using only the public API. Doc tests in <code>///</code> examples.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you speed up Rust compile times on a growing project?</summary>
+      <div class="answer"><p>Split into a workspace of crates (better caching and parallelism), keep heavy generic code out of frequently edited crates, use cargo check in the dev loop, trim dependency features, use a faster linker (lld/mold), sccache in CI, and avoid huge monomorphisation (dyn where appropriate).</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Why are struct fields private by default, and how do you expose data safely?</summary>
+      <div class="answer"><p>So types can maintain invariants (e.g. an Email that's always valid, an Order whose items only change through methods). Expose constructors that validate, getters, and methods; use pub(crate) for internal access; re-export a curated API with pub use.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> What would you put in CI for a Rust workspace?</summary>
+      <div class="answer"><p><code>cargo fmt --check</code>, <code>cargo clippy --workspace --all-targets -- -D warnings</code>, <code>cargo test --workspace</code> (plus feature combinations with cargo-hack if features matter), <code>cargo deny</code> or <code>cargo audit</code> for licences and vulnerabilities, caching of target/ and the registry, and a release build to catch optimisation-only issues.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-10"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Modules organise code inside a crate; everything is private unless marked pub.</li>
+      <li>A crate is the compilation unit; a workspace shares one lock file and build cache across crates.</li>
+      <li>Editing a crate rebuilds it and its dependents only, so small crates mean faster builds.</li>
+      <li>Unit tests sit beside the code, integration tests in tests/, doc examples are tested too.</li>
+      <li>fmt, clippy and test are built in; run them in CI from day one.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Workspace builder
+     ------------------------------------------------------------------------
+     deps: crate → crates it depends on. Editing a crate rebuilds it plus its
+     transitive dependents. Build time = sum of rebuilt crates' compile time
+     (illustrative seconds). In "one big crate" mode, any edit recompiles the
+     single crate, which incremental compilation trims to ~60% of a full build.
+     ======================================================================== */
+  var CRATES = {
+    domain: { x: 300, y: 210, secs: 4, tests: 42, deps: [] },
+    db: { x: 140, y: 120, secs: 7, tests: 18, deps: ['domain'] },
+    'mobile-core': { x: 470, y: 120, secs: 5, tests: 25, deps: ['domain'] },
+    api: { x: 140, y: 30, secs: 9, tests: 31, deps: ['domain', 'db'] },
+    server: { x: 470, y: 30, secs: 3, tests: 6, deps: ['api'] }
+  };
+  var edited = null;
+  function mode() { return SD.$('#ws-mode button[aria-pressed="true"]').getAttribute('data-v'); }
+
+  function dependents(c) {
+    var out = {}; out[c] = true;
+    var grew = true;
+    while (grew) {
+      grew = false;
+      Object.keys(CRATES).forEach(function (k) {
+        if (!out[k] && CRATES[k].deps.some(function (d) { return out[d]; })) { out[k] = true; grew = true; }
+      });
+    }
+    return Object.keys(out);
+  }
+
+  function render() {
+    var svg = document.getElementById('ws-svg');
+    svg.innerHTML = '';
+    var mono = mode() === 'mono';
+    var rebuild = edited ? (mono ? Object.keys(CRATES) : dependents(edited)) : [];
+    var edges = SD.s('g'); svg.appendChild(edges);
+    if (mono) {
+      svg.appendChild(SD.s('rect', { class: 'zone', x: 120, y: 18, width: 500, height: 250, rx: 14, stroke: edited ? 'var(--c-heap)' : null }));
+      svg.appendChild(SD.s('text', { class: 'zone-label', x: 134, y: 262, text: 'one crate: modules, not separate compilation units' }));
+    }
+    Object.keys(CRATES).forEach(function (name) {
+      var c = CRATES[name];
+      c.deps.forEach(function (d) {
+        var t = CRATES[d];
+        edges.appendChild(SD.s('path', { class: 'edge', d: 'M' + (c.x + 75) + ' ' + (c.y + 44) + ' L' + (t.x + 75) + ' ' + t.y, 'marker-end': 'url(#sd-arrow)' }));
+      });
+      var g = SD.svgNode({ type: name === 'server' ? 'server' : name === 'mobile-core' ? 'ui' : 'repo', x: c.x, y: c.y, w: 150, h: 44, label: (mono ? 'mod ' : '') + name, sub: name === 'server' ? 'bin' : 'lib · ' + c.secs + ' s' });
+      g.classList.add('crate-node');
+      if (edited) g.classList.add(name === edited ? 'edited' : rebuild.indexOf(name) >= 0 ? 'rebuild' : 'cached');
+      g.setAttribute('tabindex', '0');
+      g.setAttribute('role', 'button');
+      g.setAttribute('aria-label', 'Edit ' + name);
+      g.addEventListener('click', function () { edited = name; render(); });
+      g.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); edited = name; render(); } });
+      svg.appendChild(g);
+    });
+    svg.appendChild(SD.s('text', { class: 'label muted', x: 640, y: 150, text: 'arrows: depends on' }));
+    svg.appendChild(SD.s('text', { class: 'label muted', x: 640, y: 168, text: 'external deps (serde,' }));
+    svg.appendChild(SD.s('text', { class: 'label muted', x: 640, y: 184, text: 'tokio…) stay cached' }));
+
+    if (!edited) { SD.setStat('ws-count', '—'); SD.setStat('ws-time', '—'); SD.setStat('ws-tests', '—'); document.getElementById('ws-note').textContent = ''; return; }
+    var full = Object.keys(CRATES).reduce(function (s, k) { return s + CRATES[k].secs; }, 0);
+    var secs = mono ? full * 0.6 : rebuild.reduce(function (s, k) { return s + CRATES[k].secs; }, 0);
+    var tests = mono ? Object.keys(CRATES).reduce(function (s, k) { return s + CRATES[k].tests; }, 0) : rebuild.reduce(function (s, k) { return s + CRATES[k].tests; }, 0);
+    SD.setStat('ws-count', mono ? '1 (everything)' : rebuild.length + ' of 5', rebuild.length <= 2 || mono ? null : 'warn');
+    SD.setStat('ws-time', secs.toFixed(1) + ' s', secs <= 6 ? 'ok' : secs <= 14 ? 'warn' : 'bad');
+    SD.setStat('ws-tests', String(tests));
+    document.getElementById('ws-note').textContent = mono
+      ? 'In one crate, every edit pays this cost — even a one-line change in main.rs.'
+      : edited === 'domain'
+        ? 'Editing the crate everything depends on rebuilds everything, which can be slower than one big crate\'s incremental build. Keep foundational crates small and stable; most day-to-day edits land in leaf crates like server or api.'
+        : 'Only ' + rebuild.join(', ') + ' recompiled; the rest came from the cache.';
+    document.getElementById('ws-cmd').textContent = mono
+      ? '$ cargo test\n   Compiling shop v0.1.0   (whole crate, incremental)\n    Finished in ' + secs.toFixed(1) + 's — running ' + tests + ' tests'
+      : '$ cargo test ' + rebuild.map(function (r) { return '-p ' + r; }).join(' ') + '\n' + rebuild.map(function (r) { return '   Compiling ' + r + ' v0.1.0'; }).join('\n') + '\n    Fresh ' + Object.keys(CRATES).filter(function (k) { return rebuild.indexOf(k) < 0; }).join(', ') + '\n    Finished in ' + secs.toFixed(1) + 's — running ' + tests + ' tests';
+  }
+
+  document.getElementById('ws-mode').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    SD.$$('#ws-mode button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+    render();
+  });
+  render();
+
+  SD.quiz('#quiz-10', {
+    questions: [
+      {
+        q: 'You edit the <code>server</code> crate, which depends on <code>api</code>, which depends on <code>domain</code>. What recompiles?',
+        options: ['Everything', 'Only server', 'server and api', 'domain only'],
+        answer: 1,
+        explain: 'Only the edited crate and crates that depend on it. Nothing depends on server, so api and domain stay cached.'
+      },
+      {
+        q: 'And if you edit <code>domain</code>?',
+        options: ['Only domain', 'domain and every crate that depends on it, directly or indirectly', 'Only server', 'Nothing until cargo clean'],
+        answer: 1,
+        explain: 'Changes flow upward through dependents: db, api, server and mobile-core all recompile.'
+      },
+      {
+        q: 'Where do tests that need access to private functions go?',
+        options: ['tests/ directory', 'A #[cfg(test)] mod tests in the same file', 'benches/', 'They can\'t be tested'],
+        answer: 1,
+        explain: 'Unit test modules are children of the module they test, so they can use private items (use super::*).'
+      },
+      {
+        q: 'What does <code>pub(crate)</code> mean?',
+        options: ['Public to everyone', 'Visible anywhere inside this crate, but not to other crates', 'Private to the module', 'Only visible in tests'],
+        answer: 1,
+        explain: 'A middle ground for internal APIs shared across modules.'
+      },
+      {
+        q: 'What\'s special about code examples in <code>///</code> doc comments?',
+        options: ['They\'re ignored', 'cargo test compiles and runs them, so documentation stays correct', 'They only render on docs.rs', 'They must not compile'],
+        answer: 1,
+        explain: 'Doc tests keep examples honest.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>
