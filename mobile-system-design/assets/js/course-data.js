@@ -88,7 +88,7 @@ window.SD_COURSE = {
     {
       id: 'p4', number: 4, title: 'Shipping and Operating at Scale',
       blurb: 'Releasing safely to millions of devices and knowing what happens on them.',
-      ready: false,
+      ready: true,
       lessons: [
         { id: '13', slug: 'feature-flags', minutes: 30,
           title: 'Feature Flags, Remote Config and A/B Testing',

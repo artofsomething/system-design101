@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>16 · Modularization and Builds at Scale — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .graph-svg { display: block; width: 100%; height: auto; margin-top: var(--s-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+    .graph-svg .mod { cursor: pointer; }
+    .graph-svg .mod rect { transition: fill 200ms, stroke-width 200ms; }
+    .graph-svg .mod:focus-visible rect { stroke-width: 3; }
+    .graph-svg .mod.changed rect { fill: color-mix(in srgb, var(--warn) 45%, var(--surface)); stroke: var(--warn); stroke-width: 2.5; }
+    .graph-svg .mod.rebuild rect { fill: color-mix(in srgb, var(--bad) 28%, var(--surface)); stroke: var(--bad); }
+    .graph-svg .mod.cached rect { opacity: 0.55; }
+    .graph-svg .dep { stroke: var(--border-strong); stroke-width: 1.4; fill: none; }
+    .graph-svg .dep.bad { stroke: var(--bad); stroke-dasharray: 5 3; }
+    .graph-svg .dep.hot { stroke: var(--bad); stroke-width: 2; }
+  </style>
+</head>
+<body data-root="../" data-lesson="16">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>A small app lives happily in one module. At 30+ engineers, one module means every change recompiles everything, every merge conflicts, and nobody knows what depends on what. <strong>Modularization</strong> splits the app into libraries with explicit dependencies, so builds only redo what changed, teams own their areas, and features can be developed, tested and even shipped (on demand) independently.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🏗️</span>
+      <div><span class="title">Analogy: rooms with fire doors</span>
+        <p>An open-plan office is great with 5 people; with 200, every phone call disturbs everybody. Split it into rooms with doors, and a noisy meeting only affects one room. But if every room has a door to every other room (features depending on each other), you're back to open plan. The rule: rooms connect to the hallway (core modules), not to each other.</p>
+      </div>
+    </div>
+
+    <h3>A typical layered structure</h3>
+    <ul>
+      <li><code>:app</code>: thin shell that wires everything together (DI graph, navigation).</li>
+      <li><code>:feature:*</code> (feed, chat, profile, checkout): screens and view models. <strong>Features never depend on each other</strong>; they navigate via routes/deep links or a small <code>:feature:x:api</code> module with interfaces.</li>
+      <li><code>:core:*</code> (ui/design system, network, data, model, analytics): shared building blocks with stable public APIs.</li>
+      <li>API/implementation split (<code>:core:network:api</code> + <code>:impl</code>): consumers compile against small interfaces, so changing an implementation doesn't recompile them.</li>
+    </ul>
+
+    <h3>Tooling per platform</h3>
+    <ul>
+      <li><strong>Android</strong>: Gradle modules, convention plugins in <code>build-logic</code>, version catalogs, the build cache (local + remote), configuration cache, and <code>implementation</code> vs <code>api</code> dependencies to limit what leaks. Kotlin compile avoidance skips dependents when a module's ABI didn't change.</li>
+      <li><strong>iOS</strong>: Swift Package Manager local packages (or Tuist / XcodeGen to generate projects), explicit modules, binary caching. Keep internal types <code>internal</code> so changes stay local.</li>
+      <li><strong>Flutter</strong>: local packages in a monorepo managed with Melos or pub workspaces.</li>
+      <li><strong>React Native</strong>: workspaces (yarn/pnpm) with Nx or Turborepo for affected-only tasks; native modules as separate packages.</li>
+      <li><strong>CI</strong>: build and test only affected modules, cache aggressively, and track build time, app size and dependency graph health as metrics.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">📦</span>
+      <div><span class="title">App size is part of the design</span>
+        <p>Every MB costs installs on slow networks and small phones. Use Android App Bundles (per-device splits), R8 shrinking, resource shrinking, image formats like WebP/AVIF, and Play Feature Delivery for large rarely used features; on iOS, app thinning and On-Demand Resources. Track size per release in CI and fail builds that grow too much.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 240" role="img" aria-label="Layered module graph: app at the top depends on feature modules feed, chat and profile. Features depend only on core modules ui, data and analytics. Core data depends on core network and core model. A crossed-out arrow between two features shows the rule: features do not depend on each other.">
+        <g class="node ui" transform="translate(300,14)"><rect width="120" height="34" rx="8"/><text x="60" y="17">:app</text></g>
+        <g class="node state" transform="translate(110,86)"><rect width="130" height="34" rx="8"/><text x="65" y="17">:feature:feed</text></g>
+        <g class="node state" transform="translate(295,86)"><rect width="130" height="34" rx="8"/><text x="65" y="17">:feature:chat</text></g>
+        <g class="node state" transform="translate(480,86)"><rect width="130" height="34" rx="8"/><text x="65" y="17">:feature:profile</text></g>
+        <g class="node repo" transform="translate(40,170)"><rect width="120" height="34" rx="8"/><text x="60" y="17">:core:ui</text></g>
+        <g class="node repo" transform="translate(200,170)"><rect width="120" height="34" rx="8"/><text x="60" y="17">:core:data</text></g>
+        <g class="node repo" transform="translate(360,170)"><rect width="140" height="34" rx="8"/><text x="70" y="17">:core:network</text></g>
+        <g class="node repo" transform="translate(540,170)"><rect width="140" height="34" rx="8"/><text x="70" y="17">:core:model</text></g>
+        <path class="edge" d="M330 48 L190 84" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M360 48 V84" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M390 48 L530 84" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M160 120 L110 168" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M190 120 L250 168" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M340 120 L270 168" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M540 120 L290 170" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M320 187 H358" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M500 187 H538" marker-end="url(#sd-arrow)"/>
+        <path class="edge bad dashed" d="M240 98 H293" marker-end="url(#sd-arrow-bad)"/>
+        <text x="266" y="92" text-anchor="middle" font-size="16" font-weight="700" fill="var(--bad)">✕</text>
+        <text class="label muted" x="20" y="232">Arrows point to dependencies. Features talk to each other through routes or small :api modules, never directly.</text>
+      </svg>
+      <div class="legend" data-items="ui state repo"></div>
+      <figcaption>Figure 1 — App → features → core. Changes in a feature rebuild only that feature and the app shell.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Click a module to change it, then compare graph shapes. Red modules must be recompiled; the stats show the incremental build time on one machine, with Gradle/Xcode building independent modules in parallel.</p>
+
+    <div class="sim" id="mod-sim">
+      <div class="sim-head"><h3>What rebuilds after a change?</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <div class="ctl"><span class="ctl-label">Graph shape</span>
+            <div class="seg" id="mod-shape" role="group" aria-label="Graph shape">
+              <button type="button" data-v="mono" aria-pressed="false">One module</button>
+              <button type="button" data-v="tangled" aria-pressed="false">Tangled</button>
+              <button type="button" data-v="layered" aria-pressed="true">Layered</button>
+            </div>
+          </div>
+          <div class="ctl"><span class="ctl-label">Kind of change</span>
+            <div class="seg" id="mod-kind" role="group" aria-label="Kind of change">
+              <button type="button" data-v="abi" aria-pressed="true">Public API changed</button>
+              <button type="button" data-v="internal" aria-pressed="false">Internal only</button>
+            </div>
+          </div>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="mod-cache"> CI with remote build cache (fresh checkout)</label>
+          </div>
+        </div>
+        <svg class="graph-svg" id="mod-svg" viewBox="0 0 720 300" role="img" aria-label="Module dependency graph; click a module to mark it changed"></svg>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Changed</span><span class="stat-value mono" id="mod-changed" style="font-size: var(--fs-sm); overflow-wrap: anywhere">—</span></div>
+          <div class="stat"><span class="stat-label">Modules recompiled</span><span class="stat-value" id="mod-count">—</span></div>
+          <div class="stat"><span class="stat-label" id="mod-time-label">Build time (parallel)</span><span class="stat-value" id="mod-time">—</span></div>
+          <div class="stat"><span class="stat-label">Full clean build</span><span class="stat-value" id="mod-full">—</span></div>
+          <div class="stat"><span class="stat-label">Builds per dev per day (×20)</span><span class="stat-value" id="mod-day">—</span></div>
+        </div>
+        <p class="muted" id="mod-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+        <p class="muted" style="font-size: var(--fs-sm); margin: 0">Illustrative compile times per module; parallel time is the longest chain through the modules that must rebuild, plus packaging the app (8 s). The single module is 60% of a full build because incremental compilation inside one big module still re-checks a lot.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>How a layered project is declared on each platform: Gradle settings with a convention plugin, a Swift package with feature and core targets, a Melos workspace for Flutter, and a pnpm + Nx workspace for React Native. The runnable tab computes the "affected" set exactly like the simulation.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="settings.gradle.kts / feature build" data-note="Convention plugins (build-logic/) keep every module's config identical. Enable the build cache and configuration cache in gradle.properties.">
+        // settings.gradle.kts
+        pluginManagement { includeBuild("build-logic") }
+        rootProject.name = "shop"
+        include(
+            ":app",
+            ":feature:feed", ":feature:chat", ":feature:profile",
+            ":core:ui", ":core:data", ":core:network", ":core:model", ":core:analytics",
+        )
+
+        // feature/chat/build.gradle.kts
+        plugins {
+            id("shop.android.feature")        // convention plugin: Compose, Hilt, test setup, lint rules
+        }
+        dependencies {
+            implementation(projects.core.ui)      // implementation: NOT re-exported to modules depending on :feature:chat
+            implementation(projects.core.data)
+            implementation(projects.core.analytics)
+            // implementation(projects.feature.profile)   ✗ features must not depend on features
+        }
+
+        // build-logic/convention/src/main/kotlin/AndroidFeatureConventionPlugin.kt
+        class AndroidFeatureConventionPlugin : Plugin<Project> {
+            override fun apply(target: Project) = with(target) {
+                pluginManager.apply("com.android.library")
+                pluginManager.apply("org.jetbrains.kotlin.android")
+                extensions.configure<LibraryExtension> { compileSdk = 35; defaultConfig.minSdk = 26 }
+                dependencies { add("testImplementation", libs.findLibrary("junit").get()) }
+            }
+        }
+
+        // gradle.properties
+        // org.gradle.caching=true
+        // org.gradle.configuration-cache=true
+        // org.gradle.parallel=true
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="Package.swift" data-note="One local package with many targets (or one package per feature). The Xcode app target depends only on AppFeature.">
+        // swift-tools-version: 6.0
+        import PackageDescription
+
+        let package = Package(
+            name: "ShopKit",
+            platforms: [.iOS(.v17)],
+            products: [
+                .library(name: "AppFeature", targets: ["AppFeature"]),
+            ],
+            targets: [
+                // Core
+                .target(name: "CoreModel"),
+                .target(name: "CoreNetwork", dependencies: ["CoreModel"]),
+                .target(name: "CoreData", dependencies: ["CoreNetwork", "CoreModel"]),
+                .target(name: "CoreUI", dependencies: ["CoreModel"]),
+
+                // Features depend on core only
+                .target(name: "FeedFeature", dependencies: ["CoreUI", "CoreData"]),
+                .target(name: "ChatFeature", dependencies: ["CoreUI", "CoreData"]),
+                .target(name: "ProfileFeature", dependencies: ["CoreUI", "CoreData"]),
+
+                // Composition root: wires features together, owns navigation
+                .target(name: "AppFeature", dependencies: ["FeedFeature", "ChatFeature", "ProfileFeature"]),
+
+                .testTarget(name: "ChatFeatureTests", dependencies: ["ChatFeature"]),
+            ]
+        )
+      </script>
+
+      <script type="text/plain" class="code" data-lang="yaml" data-tab="dart" data-title="melos.yaml" data-note="Flutter monorepo with Melos: path dependencies between local packages, scripts that run only for packages that changed.">
+        name: shop
+        packages:
+          - app
+          - features/**
+          - core/**
+
+        scripts:
+          analyze:
+            exec: dart analyze .
+          test:affected:
+            description: Test only packages changed since main (and their dependents)
+            run: melos exec --diff=origin/main...HEAD --include-dependents -- flutter test
+            packageFilters:
+              dirExists: test
+
+        # features/chat/pubspec.yaml
+        # dependencies:
+        #   core_ui:   { path: ../../core/ui }
+        #   core_data: { path: ../../core/data }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="json" data-tab="ts" data-title="package.json + nx.json" data-note="React Native monorepo: pnpm workspaces + Nx. `nx affected -t test` runs only what a change can break; Nx Cloud is the remote cache.">
+        {
+          "name": "shop",
+          "private": true,
+          "workspaces": ["apps/*", "packages/features/*", "packages/core/*"],
+          "scripts": {
+            "test:affected": "nx affected -t test --base=origin/main",
+            "lint:affected": "nx affected -t lint --base=origin/main",
+            "graph": "nx graph"
+          },
+          "nx": {
+            "targetDefaults": {
+              "build": { "dependsOn": ["^build"], "cache": true },
+              "test": { "cache": true }
+            }
+          }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="affected.js" data-run>
+        // module → its dependencies
+        const deps = {
+          app: ['feed', 'chat', 'profile'],
+          feed: ['ui', 'data'], chat: ['ui', 'data'], profile: ['ui', 'data'],
+          ui: ['model'], data: ['network', 'model'], network: ['model'], model: [],
+        };
+        // Reverse the edges: who depends on me?
+        const dependents = {};
+        for (const [m, ds] of Object.entries(deps)) for (const d of ds) (dependents[d] ??= []).push(m);
+
+        function affected(changed) {
+          const seen = new Set([changed]), queue = [changed];
+          while (queue.length) for (const d of dependents[queue.shift()] ?? []) if (!seen.has(d)) { seen.add(d); queue.push(d); }
+          return [...seen];
+        }
+        for (const m of ['chat', 'network', 'model']) console.log(`change ${m.padEnd(8)} → rebuild ${affected(m).join(', ')}`);
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Approach</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Single module</td><td>Small team, early product</td><td>Builds over a few minutes, many teams</td><td>Simplest, no boundaries to design</td><td>Slow builds, no enforced boundaries, merge conflicts</td></tr>
+          <tr><td>Layered feature modules</td><td>Several teams, long-lived app</td><td>Tiny apps (overhead)</td><td>Fast incremental builds, ownership, parallel work</td><td>Upfront design, navigation/DI across modules</td></tr>
+          <tr><td>API/impl split</td><td>Core modules many features depend on</td><td>Leaf features</td><td>Implementation changes don't ripple</td><td>More modules and boilerplate</td></tr>
+          <tr><td>Remote build cache</td><td>CI and teams of 10+</td><td>Non-reproducible builds</td><td>Huge CI speed-ups, faster fresh checkouts</td><td>Cache infra, careful cache keys</td></tr>
+          <tr><td>Dynamic feature / on-demand delivery</td><td>Large, rarely used features (AR, editors)</td><td>Core flows</td><td>Smaller install size</td><td>Download at runtime, more testing paths</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why modularize a mobile app?</summary>
+      <div class="answer"><p>Faster incremental and CI builds (only affected modules rebuild, in parallel, with caching), enforced boundaries and clearer ownership per team, independent testing and previews, reuse across apps, and options like on-demand feature delivery to reduce app size.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How do two feature modules navigate to each other without depending on each other?</summary>
+      <div class="answer"><p>Through the app module or a navigation contract: route strings/deep links, a shared navigation interface in a core module that the app implements, or tiny :feature:x:api modules with interfaces and route definitions, implemented in :feature:x:impl and bound via dependency injection.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What's the difference between Gradle `api` and `implementation`?</summary>
+      <div class="answer"><p>implementation keeps a dependency private: modules that depend on you don't see it on their compile classpath, and don't need recompiling when it changes. api re-exports it. Overusing api makes changes ripple through the whole graph, slowing builds.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> CI takes 45 minutes. Where do you start?</summary>
+      <div class="answer"><p>Measure first (Gradle build scans, Xcode build timing summary): find configuration time, the slowest tasks and cache misses. Then: enable a remote build cache and configuration cache, run only affected modules' tests, split the pipeline into parallel jobs, remove kapt in favour of KSP, fix modules that every change invalidates (god "common" modules, `api` overuse), and move slow UI tests to a nightly or merge queue.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> How do you migrate a 500K-line single-module app to modules without stopping feature work?</summary>
+      <div class="answer"><p>Incrementally, bottom-up: extract leaf code first (models, utilities, design system) into core modules, then the network/data layer behind interfaces, then features one at a time starting with the most independent. Use dependency analysis tools to find cycles, add lint/graph checks so new code can't violate the rules, keep the app module as the composition root, and measure build times at each step to show progress.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-16"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Modules turn "rebuild everything" into "rebuild what changed and its dependents".</li>
+      <li>Layer it: app → features → core; features never depend on features.</li>
+      <li>Keep public APIs small (implementation deps, internal types, API/impl splits) so changes don't ripple.</li>
+      <li>Cache and test only what's affected in CI.</li>
+      <li>Treat app size as a tracked budget: bundles, shrinking, on-demand features.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     What rebuilds?
+     ------------------------------------------------------------------------
+     Graph = module → dependencies. A change marks the module dirty, then
+     walks reverse edges:
+       Public API changed → every transitive dependent recompiles
+       Internal only      → only the module itself + the app re-links
+                            (compile avoidance: dependents' inputs unchanged)
+     Time (parallel) = longest path of compile times through the dirty set
+     + 8 s packaging. "One module" = 60% of the full build for any change.
+     Remote cache on a fresh CI checkout: modules that didn't change are
+     downloaded (≈1 s each) instead of compiled.
+     ======================================================================== */
+  var COST = { app: 20, feed: 30, chat: 35, profile: 20, ui: 25, data: 20, network: 15, model: 10 };
+  var POS = { app: [300, 18], feed: [90, 100], chat: [300, 100], profile: [510, 100], ui: [40, 200], data: [215, 200], network: [390, 200], model: [565, 200] };
+  var LABEL = { app: ':app', feed: ':feature:feed', chat: ':feature:chat', profile: ':feature:profile', ui: ':core:ui', data: ':core:data', network: ':core:network', model: ':core:model' };
+  var LAYERED = { app: ['feed', 'chat', 'profile'], feed: ['ui', 'data'], chat: ['ui', 'data'], profile: ['ui', 'data'], ui: ['model'], data: ['network', 'model'], network: ['model'], model: [] };
+  var TANGLED = { app: ['feed', 'chat', 'profile'], feed: ['ui', 'data', 'profile'], chat: ['ui', 'data', 'feed'], profile: ['ui', 'data'], ui: ['model', 'data'], data: ['network', 'model'], network: ['model'], model: [] };
+  var BAD = { 'feed>profile': 1, 'chat>feed': 1, 'ui>data': 1 };
+  var FULL = Object.keys(COST).reduce(function (a, k) { return a + COST[k]; }, 0);
+  var changed = 'chat';
+  function $(id) { return document.getElementById(id); }
+  function seg(id) { return document.querySelector('#' + id + ' button[aria-pressed="true"]').getAttribute('data-v'); }
+
+  function dependentsOf(graph) {
+    var rev = {}; Object.keys(graph).forEach(function (m) { rev[m] = rev[m] || []; graph[m].forEach(function (d) { (rev[d] = rev[d] || []).push(m); }); });
+    return rev;
+  }
+
+  function compute(shape, kind, cache) {
+    var graph = shape === 'tangled' ? TANGLED : LAYERED;
+    var dirty = {};
+    if (shape === 'mono') { Object.keys(COST).forEach(function (k) { dirty[k] = true; }); }
+    else if (kind === 'internal') { dirty[changed] = true; dirty.app = true; }
+    else {
+      var rev = dependentsOf(graph), q = [changed]; dirty[changed] = true;
+      while (q.length) (rev[q.shift()] || []).forEach(function (d) { if (!dirty[d]) { dirty[d] = true; q.push(d); } });
+    }
+    // longest compile chain through dirty modules (deps finish before dependents)
+    var memo = {};
+    function finish(m) {
+      if (memo[m] !== undefined) return memo[m];
+      var start = 0;
+      (graph[m] || []).forEach(function (d) { start = Math.max(start, finish(d)); });
+      var own = dirty[m] ? COST[m] : (cache ? 1 : 0);
+      return (memo[m] = start + own);
+    }
+    var time = shape === 'mono' ? FULL * 0.6 + 8 : finish('app') + 8;
+    var count = Object.keys(dirty).length;
+    return { graph: graph, dirty: dirty, time: time, count: count, fullParallel: (function () { memo = {}; var d2 = {}; Object.keys(COST).forEach(function (k) { d2[k] = 1; }); var save = dirty; dirty = d2; var t = finish('app') + 8; dirty = save; return t; })() };
+  }
+
+  function render() {
+    var shape = seg('mod-shape'), kind = seg('mod-kind'), cache = $('mod-cache').checked;
+    var r = compute(shape, kind, cache);
+    var svg = $('mod-svg'), s = '', W = 150, H = 38;
+    if (shape === 'mono') {
+      s += '<g class="mod rebuild"><rect x="160" y="80" width="400" height="120" rx="14" stroke-width="1.5"/></g>';
+      s += '<text x="360" y="130" text-anchor="middle" font-size="15" font-weight="650" fill="var(--text)">:app (everything in one module)</text>';
+      s += '<text x="360" y="156" text-anchor="middle" font-size="12" fill="var(--text-2)">feed · chat · profile · ui · data · network · model</text>';
+      s += '<text x="360" y="240" text-anchor="middle" font-size="12" fill="var(--text-3)">Any change → the compiler re-checks one huge module</text>';
+    } else {
+      Object.keys(r.graph).forEach(function (m) {
+        r.graph[m].forEach(function (d) {
+          var a = POS[m], b = POS[d];
+          var x1 = a[0] + W / 2, y1 = a[1] + H, x2 = b[0] + W / 2, y2 = b[1];
+          var sameRow = a[1] === b[1];
+          if (sameRow) { y1 = a[1] + H / 2; y2 = b[1] + H / 2; x1 = a[0] + (b[0] > a[0] ? W : 0); x2 = b[0] + (b[0] > a[0] ? 0 : W); }
+          var hot = r.dirty[m] && r.dirty[d];
+          var path = sameRow ? 'M' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + (y1 - 40) + ', ' + x2 + ' ' + (y2 - 40) + ', ' + x2 + ' ' + y2 : 'M' + x1 + ' ' + y1 + ' L' + x2 + ' ' + y2;
+          s += '<path class="dep' + (BAD[m + '>' + d] ? ' bad' : '') + (hot && kind === 'abi' ? ' hot' : '') + '" d="' + path + '" marker-end="url(#sd-arrow)"/>';
+        });
+      });
+      Object.keys(POS).forEach(function (m) {
+        var p = POS[m], cls = 'mod' + (m === changed ? ' changed' : r.dirty[m] ? ' rebuild' : (cache ? ' cached' : ''));
+        var kindCls = m === 'app' ? 'ui' : ['feed', 'chat', 'profile'].indexOf(m) >= 0 ? 'state' : 'repo';
+        s += '<g class="node ' + kindCls + ' ' + cls + '" data-m="' + m + '" tabindex="0" role="button" aria-label="Change ' + LABEL[m] + '" transform="translate(' + p[0] + ',' + p[1] + ')"><rect width="' + W + '" height="' + H + '" rx="8"/><text x="' + W / 2 + '" y="16">' + LABEL[m] + '</text><text class="sub" x="' + W / 2 + '" y="30">' + COST[m] + ' s</text></g>';
+      });
+      s += '<text x="20" y="290" font-size="11" fill="var(--text-3)">Click a module to change it · amber = changed · red = recompiles' + (shape === 'tangled' ? ' · dashed red = feature→feature / core→core shortcuts' : '') + (cache ? ' · faded = pulled from remote cache' : '') + '</text>';
+    }
+    svg.innerHTML = s;
+    svg.querySelectorAll('.mod[data-m]').forEach(function (g) {
+      var pick = function () { changed = g.getAttribute('data-m'); render(); };
+      g.addEventListener('click', pick);
+      g.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+    });
+
+    SD.setStat('mod-changed', shape === 'mono' ? 'anything' : LABEL[changed]);
+    SD.setStat('mod-count', shape === 'mono' ? '1 (huge)' : r.count + ' of 8', r.count >= 6 ? 'bad' : r.count >= 4 ? 'warn' : 'ok');
+    $('mod-time-label').textContent = cache ? 'CI build, fresh checkout' : 'Incremental build (parallel)';
+    SD.setStat('mod-time', SD.fmt.duration(r.time), r.time > 90 ? 'bad' : r.time > 45 ? 'warn' : 'ok');
+    SD.setStat('mod-full', SD.fmt.duration(shape === 'mono' ? FULL + 8 : r.fullParallel));
+    SD.setStat('mod-day', SD.fmt.duration(r.time * 20), r.time * 20 > 1800 ? 'bad' : r.time * 20 > 900 ? 'warn' : 'ok');
+
+    var notes = [];
+    if (shape === 'mono') notes.push('Every edit pays for the whole app, and nothing stops screens from reaching into each other\'s internals.');
+    if (shape === 'tangled' && kind === 'abi') notes.push('Feature→feature shortcuts (feed → profile, chat → feed) and core:ui → core:data mean a change ripples sideways. Compare the same change in the layered graph.');
+    if (shape !== 'mono' && kind === 'internal') notes.push('Internal-only change: dependents\' compile inputs (the public ABI) didn\'t change, so Gradle/Kotlin compile avoidance and Swift\'s module interfaces skip them. Only the module and the final app link redo work. That\'s why small public APIs matter.');
+    if (shape === 'layered' && kind === 'abi' && changed === 'model') notes.push(':core:model is at the bottom: changing its public API rebuilds everything. Keep the most depended-on modules the most stable.');
+    if (cache) notes.push('Fresh CI checkout: without a cache, CI would pay the full build (' + SD.fmt.duration(shape === 'mono' ? FULL + 8 : r.fullParallel) + ') on every run. With the remote cache, unchanged modules download in about a second each and only the changed ones compile.');
+    $('mod-note').textContent = notes.join(' ');
+  }
+
+  ['mod-shape', 'mod-kind'].forEach(function (id) {
+    document.querySelectorAll('#' + id + ' button').forEach(function (b) {
+      b.addEventListener('click', function () {
+        document.querySelectorAll('#' + id + ' button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+        render();
+      });
+    });
+  });
+  $('mod-cache').addEventListener('input', render);
+  render();
+
+  SD.quiz('#quiz-16', {
+    questions: [
+      {
+        q: 'In a layered modular app, which dependency breaks the rules?',
+        options: [':app → :feature:chat', ':feature:chat → :core:data', ':feature:chat → :feature:profile', ':core:data → :core:network'],
+        answer: 2,
+        explain: 'Features shouldn\'t depend on each other; use navigation contracts or :api modules.'
+      },
+      {
+        q: 'You change a private function inside :core:network. With compile avoidance, what recompiles?',
+        options: ['Every module', ':core:network (and the app re-links)', 'All features', 'Nothing'],
+        answer: 1,
+        explain: 'Dependents compile against the public ABI, which didn\'t change.'
+      },
+      {
+        q: 'Why prefer Gradle `implementation` over `api` for most dependencies?',
+        options: ['It\'s faster to type', 'It keeps dependencies private, so changes don\'t force recompiling modules further up', 'It reduces APK size', 'It\'s required by Play'],
+        answer: 1,
+        explain: 'api leaks dependencies to consumers, widening the rebuild ripple.'
+      },
+      {
+        q: 'What gives the biggest CI speed-up on fresh checkouts?',
+        options: ['More logging', 'A remote build cache', 'Bigger modules', 'Disabling tests'],
+        answer: 1,
+        explain: 'Unchanged modules are downloaded instead of compiled.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

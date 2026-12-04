@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>13 · Feature Flags and A/B Testing — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .cohorts td, .cohorts th { font-size: var(--fs-sm); }
+    .cohorts td.num { font-family: var(--font-mono); text-align: right; }
+    .bucket-strip { display: grid; grid-template-columns: repeat(100, 1fr); gap: 1px; margin-top: var(--s-3); }
+    .bucket-strip span { height: 14px; background: var(--surface-3); border-radius: 2px; }
+    .bucket-strip span.on { background: var(--c-state); }
+    .verdict { margin-top: var(--s-3); padding: var(--s-3) var(--s-4); border-radius: var(--radius); font-weight: 600; background: var(--surface-2); }
+    .verdict.ok { color: var(--ok); } .verdict.bad { color: var(--bad); } .verdict.warn { color: var(--warn); }
+  </style>
+</head>
+<body data-root="../" data-lesson="13">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>On the web, a bad deploy is fixed by deploying again in minutes. On mobile, code you ship stays on phones for months and a fix takes days through the store. <strong>Feature flags</strong> separate <em>deploying</em> code (it's in the binary) from <em>releasing</em> it (users can see it). The new checkout ships dark in v4.2, gets turned on for 1% of users, then 10%, 50%, 100%, and can be turned off in minutes if something goes wrong, without a new app version.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">💡</span>
+      <div><span class="title">Analogy: light switches in a new building</span>
+        <p>The electrician wires every room before anyone moves in (the code ships in the binary). The building manager then turns on floors one at a time from a control room (remote config). If a floor's wiring sparks, they flip it off from the control room; no electrician needs to climb back in (no store release).</p>
+      </div>
+    </div>
+
+    <h3>Kinds of flags</h3>
+    <ul>
+      <li><strong>Release flags</strong>: hide unfinished or risky features; removed once fully rolled out.</li>
+      <li><strong>Kill switches</strong>: turn off a feature or integration in an emergency (a crashing SDK, an overloaded backend).</li>
+      <li><strong>Experiment flags</strong>: A/B tests that assign users to variants and measure a metric.</li>
+      <li><strong>Remote config values</strong>: tune behaviour without a release: timeouts, page sizes, copy, minimum supported version (lesson 12).</li>
+    </ul>
+
+    <h3>How it works on a device</h3>
+    <ul>
+      <li>The app fetches a config (Firebase Remote Config, LaunchDarkly, Statsig, Unleash, or your own endpoint), <strong>caches it on disk</strong>, and applies it at a safe moment (next launch or screen), so the UI doesn't change under the user's finger.</li>
+      <li>Ship <strong>in-app defaults</strong> for every flag: the first launch, offline users and a broken config service must all work.</li>
+      <li><strong>Bucketing</strong> must be sticky and deterministic: <code>hash(userId + flagKey) % 100 &lt; rolloutPercent</code>. Same user, same answer on every device and every launch; raising 10% → 20% keeps the first 10% in.</li>
+      <li>Target by app version, platform, country, device class or account properties, since the same flag may need to stay off on versions with a known bug.</li>
+      <li>Config fetches are cached for hours by default (Firebase's default minimum interval is 12 h). Real-time updates (Remote Config real-time listeners, streaming SDKs) are what make a kill switch act in minutes.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">A/B tests: decide the metric before you look</span>
+        <p>Pick one primary metric (conversion) and guardrails (crash-free rate, latency, uninstalls) up front, compute the sample size you need, and run for full weeks to cover weekday/weekend behaviour. Checking every day and stopping when it looks good (peeking) produces false winners.</p>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">Flags are debt</span>
+        <p>Each flag doubles the code paths to test. Give every flag an owner and an expiry date, remove it once rolled out, and never let a flag hide a security check (the client can be tampered with; enforce access on the server).</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 250" role="img" aria-label="A flag service holds rules. The app fetches the config, caches it on disk with in-app defaults as fallback, evaluates flags locally by hashing the user id, and logs exposure events to analytics, which compare cohorts.">
+        <g class="node api" transform="translate(20,40)"><rect width="160" height="50" rx="9"/><text x="80" y="20">Flag service</text><text class="sub" x="80" y="37">rules · % · targeting</text></g>
+        <g class="node external" transform="translate(20,160)"><rect width="160" height="50" rx="9"/><text x="80" y="20">Analytics</text><text class="sub" x="80" y="37">cohorts · guardrails</text></g>
+
+        <rect class="device" x="240" y="16" width="460" height="220"/>
+        <text class="device-label" x="256" y="38">App</text>
+        <g class="node cache" transform="translate(260,56)"><rect width="140" height="44" rx="8"/><text x="70" y="17">Config cache</text><text class="sub" x="70" y="33">disk · last known good</text></g>
+        <g class="node localdb" transform="translate(260,150)"><rect width="140" height="44" rx="8"/><text x="70" y="17">In-app defaults</text><text class="sub" x="70" y="33">compiled into binary</text></g>
+        <g class="node state" transform="translate(450,100)"><rect width="150" height="50" rx="9"/><text x="75" y="20">Flag evaluator</text><text class="sub" x="75" y="37">hash(user+flag) % 100</text></g>
+        <g class="node ui" transform="translate(620,104)"><rect width="66" height="42" rx="8"/><text x="33" y="22">UI</text></g>
+
+        <path class="edge" d="M180 65 L258 76" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="218" y="60">fetch</text>
+        <path class="edge" d="M400 80 L448 112" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M400 170 L448 138" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="420" y="190">fallback</text>
+        <path class="edge" d="M600 125 H618" marker-end="url(#sd-arrow)"/>
+        <path class="edge accent" d="M480 150 C 420 230, 260 230, 182 192" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="330" y="226">exposure: user saw variant B</text>
+      </svg>
+      <div class="legend" data-items="api cache localdb state ui external"></div>
+      <figcaption>Figure 1 — Flags are evaluated on the device from a cached config, with compiled-in defaults, and every exposure is logged for analysis.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>A new checkout screen is behind a flag. It really does improve conversion a little, but it may also crash on older Android devices. Roll it out, read the results, and find out how fast your kill switch actually works.</p>
+
+    <div class="sim" id="ff-sim">
+      <div class="sim-head"><h3>Percentage rollout</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Rollout <output id="ff-pct-out"></output></span><input type="range" id="ff-pct" min="0" max="6" value="2"></label>
+          <label class="ctl"><span class="ctl-label">Days running <output for="ff-days"></output></span><input type="range" id="ff-days" min="1" max="21" value="3"></label>
+          <label class="ctl"><span class="ctl-label">Config refresh</span>
+            <select id="ff-fetch">
+              <option value="12">Cached 12 h (default fetch interval)</option>
+              <option value="1">Fetch every hour</option>
+              <option value="0.05" selected>Real-time listener (~3 min)</option>
+            </select></label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="ff-bug" checked> New screen crashes on Android ≤ 10 (8% of users)</label>
+          </div>
+        </div>
+        <div class="bucket-strip" id="ff-strip" aria-label="Buckets 0 to 99; highlighted buckets get the new checkout"></div>
+        <div class="table-wrap">
+          <table class="cohorts">
+            <thead><tr><th>Cohort</th><th>Users</th><th>Checkouts</th><th>Conversion</th><th>Crash-free users</th></tr></thead>
+            <tbody id="ff-rows"></tbody>
+          </table>
+        </div>
+        <div class="verdict" id="ff-verdict" aria-live="polite"></div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Measured uplift</span><span class="stat-value" id="ff-uplift">—</span></div>
+          <div class="stat"><span class="stat-label">95% interval</span><span class="stat-value" id="ff-ci">—</span></div>
+          <div class="stat"><span class="stat-label">Users who crashed</span><span class="stat-value" id="ff-crashed">—</span></div>
+          <div class="stat"><span class="stat-label">Kill switch takes effect</span><span class="stat-value" id="ff-kill">—</span></div>
+          <div class="stat"><span class="stat-label">Crashes after you flip it</span><span class="stat-value" id="ff-after">—</span></div>
+        </div>
+        <p class="muted" style="font-size: var(--fs-sm); margin: 0">Model: 200K daily active users, 6% baseline conversion, true uplift +5% relative, users exposed once per day. The interval uses a normal approximation for the difference of two proportions.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>A thin flag layer on each platform: typed flags with in-app defaults, a cached remote source, real-time updates for kill switches, and an exposure event when a user actually sees the variant. Wrapping the vendor SDK behind your own interface keeps it swappable and testable.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="Flags.kt" data-note="Firebase Remote Config behind an interface. Use the real-time listener for kill switches.">
+        enum class Flag(val key: String, val default: Boolean) {
+            NEW_CHECKOUT("new_checkout", false),
+            CHAT_ATTACHMENTS("chat_attachments", true),
+        }
+
+        interface FeatureFlags {
+            fun isOn(flag: Flag): Boolean
+            val updates: Flow<Unit>
+        }
+
+        class RemoteConfigFlags(
+            private val rc: FirebaseRemoteConfig,
+            private val analytics: Analytics,
+        ) : FeatureFlags {
+            private val _updates = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+            override val updates = _updates.asSharedFlow()
+
+            init {
+                rc.setDefaultsAsync(Flag.entries.associate { it.key to it.default })   // offline / first launch
+                rc.setConfigSettingsAsync(remoteConfigSettings { minimumFetchIntervalInSeconds = 3600 })
+                rc.fetchAndActivate()                                             // applies cached values immediately
+                rc.addOnConfigUpdateListener(object : ConfigUpdateListener {       // real-time: kill switches in minutes
+                    override fun onUpdate(update: ConfigUpdate) { rc.activate().addOnSuccessListener { _updates.tryEmit(Unit) } }
+                    override fun onError(e: FirebaseRemoteConfigException) { /* keep last known good */ }
+                })
+            }
+
+            override fun isOn(flag: Flag): Boolean = rc.getBoolean(flag.key)
+        }
+
+        // In the ViewModel: log exposure only when the user actually reaches the screen
+        fun checkoutVariant(flags: FeatureFlags, analytics: Analytics): CheckoutVariant {
+            val on = flags.isOn(Flag.NEW_CHECKOUT)
+            analytics.log("exposure", mapOf("flag" to Flag.NEW_CHECKOUT.key, "variant" to if (on) "B" else "A"))
+            return if (on) CheckoutVariant.New else CheckoutVariant.Classic
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="Flags.swift" data-note="Firebase Remote Config; the same protocol can wrap LaunchDarkly or Statsig. Inject a fake in tests and previews.">
+        import FirebaseRemoteConfig
+
+        enum Flag: String, CaseIterable {
+            case newCheckout = "new_checkout"
+            case chatAttachments = "chat_attachments"
+
+            var defaultValue: Bool {
+                switch self { case .newCheckout: false; case .chatAttachments: true }
+            }
+        }
+
+        protocol FeatureFlags { func isOn(_ flag: Flag) -> Bool }
+
+        final class RemoteFlags: FeatureFlags, ObservableObject {
+            private let rc = RemoteConfig.remoteConfig()
+            @Published private(set) var version = 0     // SwiftUI views re-read flags on change
+
+            init() {
+                rc.setDefaults(Dictionary(uniqueKeysWithValues: Flag.allCases.map { ($0.rawValue, NSNumber(value: $0.defaultValue)) }))
+                let settings = RemoteConfigSettings(); settings.minimumFetchInterval = 3600
+                rc.configSettings = settings
+                rc.fetchAndActivate { _, _ in }
+                rc.addOnConfigUpdateListener { [weak self] _, error in       // real-time updates
+                    guard error == nil else { return }
+                    self?.rc.activate { _, _ in DispatchQueue.main.async { self?.version += 1 } }
+                }
+            }
+
+            func isOn(_ flag: Flag) -> Bool { rc.configValue(forKey: flag.rawValue).boolValue }
+        }
+
+        struct FakeFlags: FeatureFlags {           // tests & previews
+            var on: Set<Flag> = []
+            func isOn(_ flag: Flag) -> Bool { on.contains(flag) }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="flags.dart" data-note="firebase_remote_config. Riverpod (or any DI) exposes the flags; widgets rebuild on updates.">
+        import 'package:firebase_remote_config/firebase_remote_config.dart';
+
+        enum Flag {
+          newCheckout('new_checkout', false),
+          chatAttachments('chat_attachments', true);
+
+          const Flag(this.key, this.defaultValue);
+          final String key;
+          final bool defaultValue;
+        }
+
+        abstract class FeatureFlags {
+          bool isOn(Flag flag);
+          Stream<void> get updates;
+        }
+
+        class RemoteFlags implements FeatureFlags {
+          RemoteFlags(this._rc);
+          final FirebaseRemoteConfig _rc;
+
+          Future<void> init() async {
+            await _rc.setDefaults({for (final f in Flag.values) f.key: f.defaultValue});
+            await _rc.setConfigSettings(RemoteConfigSettings(
+              fetchTimeout: const Duration(seconds: 10),
+              minimumFetchInterval: const Duration(hours: 1),
+            ));
+            await _rc.fetchAndActivate().catchError((_) => false); // offline: cached / defaults
+          }
+
+          @override
+          bool isOn(Flag flag) => _rc.getBool(flag.key);
+
+          @override
+          Stream<void> get updates => _rc.onConfigUpdated.asyncMap((_) => _rc.activate()); // real-time
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="flags.ts" data-note="React Native with @react-native-firebase/remote-config; a hook re-renders when flags change.">
+        import remoteConfig from '@react-native-firebase/remote-config';
+        import { useEffect, useState } from 'react';
+
+        export const FLAGS = {
+          newCheckout: { key: 'new_checkout', default: false },
+          chatAttachments: { key: 'chat_attachments', default: true },
+        } as const;
+        type FlagName = keyof typeof FLAGS;
+
+        export async function initFlags() {
+          const rc = remoteConfig();
+          await rc.setDefaults(Object.fromEntries(Object.values(FLAGS).map((f) => [f.key, f.default])));
+          await rc.setConfigSettings({ minimumFetchIntervalMillis: 60 * 60 * 1000 });
+          await rc.fetchAndActivate().catch(() => false); // offline → cached or defaults
+        }
+
+        export function useFlag(name: FlagName): boolean {
+          const read = () => remoteConfig().getValue(FLAGS[name].key).asBoolean();
+          const [on, setOn] = useState(read);
+          useEffect(() => remoteConfig().onConfigUpdated(async () => {   // real-time listener
+            await remoteConfig().activate();
+            setOn(read());
+          }), [name]);
+          return on;
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="bucketing.js" data-run>
+        // Sticky, deterministic bucketing: the same user always lands in the same bucket per flag.
+        function fnv1a(str) {
+          let h = 0x811c9dc5;
+          for (const c of str) { h ^= c.codePointAt(0); h = Math.imul(h, 0x01000193) >>> 0; }
+          return h;
+        }
+        const bucket = (userId, flag) => fnv1a(`${flag}:${userId}`) % 100;
+        const isOn = (userId, flag, percent) => bucket(userId, flag) < percent;
+
+        const users = Array.from({ length: 10_000 }, (_, i) => `user-${i}`);
+        for (const pct of [1, 10, 50]) {
+          const on = users.filter((u) => isOn(u, 'new_checkout', pct)).length;
+          console.log(`${pct}% rollout → ${on} of ${users.length} users`);
+        }
+        const at10 = new Set(users.filter((u) => isOn(u, 'new_checkout', 10)));
+        const at20 = users.filter((u) => isOn(u, 'new_checkout', 20));
+        console.log('everyone from 10% still in at 20%:', [...at10].every((u) => at20.includes(u)));
+        console.log('different flag, independent buckets:', bucket('user-42', 'new_checkout'), bucket('user-42', 'dark_mode'));
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Client-side evaluation (cached config)</td><td>Most mobile flags</td><td>Rules contain secrets or sensitive targeting</td><td>Works offline, no latency</td><td>Config readable on device; updates delayed by cache</td></tr>
+          <tr><td>Server-side evaluation</td><td>Sensitive rules, server-enforced features</td><td>Flags that must work offline</td><td>Rules stay private, instant changes</td><td>Needs a request; offline fallback still required</td></tr>
+          <tr><td>Real-time config updates</td><td>Kill switches, ops toggles</td><td>UI changes mid-session</td><td>Minutes instead of hours</td><td>Persistent connection; apply carefully</td></tr>
+          <tr><td>Vendor (LaunchDarkly, Statsig, Firebase)</td><td>Most teams</td><td>Strict data residency / cost limits</td><td>Targeting UI, experiments, audit logs</td><td>Cost per MAU, SDK size, lock-in</td></tr>
+          <tr><td>Homegrown config endpoint</td><td>Few flags, simple % rollouts</td><td>Experimentation at scale</td><td>Full control, no vendor</td><td>You build targeting, stats, audit, tooling</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why are feature flags more important on mobile than on the web?</summary>
+      <div class="answer"><p>You can't roll back a mobile binary: users keep the installed version and fixes go through store review. Flags let you ship code dark, release gradually, and turn features off remotely in minutes, independently of app releases.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How do you assign users to a percentage rollout?</summary>
+      <div class="answer"><p>Deterministic hashing of a stable id plus the flag key, modulo 100, compared with the rollout percentage. It's sticky across launches and devices (for signed-in users), independent between flags, and increasing the percentage only adds users. Random assignment per launch would flip users between variants.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> The config service is down at app launch. What should happen?</summary>
+      <div class="answer"><p>Nothing visible: the app uses the last cached config, or compiled-in defaults on first launch. Fetch with a short timeout and never block startup on it. Defaults should be the safe choice (new risky features off, kill-switched integrations on only if safe).</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Your A/B test shows +4% conversion after two days. Ship it?</summary>
+      <div class="answer"><p>Not yet. Check that the result is significant at the sample size you planned for, that guardrail metrics (crash-free, latency, refunds) aren't worse, that the experiment ran over full weekly cycles, and that exposure was logged when users saw the screen (not at app start). Novelty effects also fade; consider a holdout.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Design a flag system for 50M devices with kill switches that act in under 5 minutes.</summary>
+      <div class="answer"><p>Rules authored in an admin UI with audit log and approvals, compiled into a versioned config snapshot, served via CDN (cheap at scale) with ETags. Devices fetch on launch/foreground and also keep a lightweight real-time channel (Firebase real-time, SSE, or a push-triggered refresh) that only says "new version available". Evaluation on device with deterministic hashing; per-version targeting for buggy releases; exposure events batched to analytics. Kill switches are flags with defaults that keep the app usable when turned off.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-13"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Flags separate deploying code from releasing it, which matters most when binaries can't be rolled back.</li>
+      <li>Cache config on disk and ship defaults; never block startup on a config fetch.</li>
+      <li>Bucket with hash(user + flag) so rollouts are sticky and independent.</li>
+      <li>Kill switches only help if config updates reach devices fast: use real-time updates.</li>
+      <li>Run experiments with a planned metric, sample size and guardrails, and remove flags when done.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Percentage rollout
+     ------------------------------------------------------------------------
+     DAU 200K, each user reaches checkout once a day with probability 0.5.
+     Conversion: control 6%; treatment 6% × 1.05 (+5% relative), minus users
+     who crash before buying. A fixed-seed binomial draw gives realistic noise.
+     Crash: 8% of treatment users are on Android ≤ 10 and crash on the screen.
+     Kill switch: devices pick up the new config after the fetch interval
+     (uniformly distributed), so crashes keep happening for ~interval/2.
+     95% CI on the difference of proportions (normal approximation).
+     ======================================================================== */
+  var STEPS = [0, 1, 5, 10, 25, 50, 100], DAU = 200000, BASE = 0.06, LIFT = 0.05, OLD = 0.08;
+  function $(id) { return document.getElementById(id); }
+
+  // binomial(n, p) via normal approximation with a seeded rng
+  function binom(n, p, rng) {
+    if (n <= 0) return 0;
+    var x = Math.round(rng.normal(n * p, Math.sqrt(n * p * (1 - p))));
+    return Math.max(0, Math.min(n, x));
+  }
+
+  var strip = $('ff-strip');
+  for (var i = 0; i < 100; i++) strip.appendChild(SD.h('span', { title: 'bucket ' + i }));
+
+  function render() {
+    var pct = STEPS[+$('ff-pct').value], days = +$('ff-days').value, fetchH = +$('ff-fetch').value, bug = $('ff-bug').checked;
+    $('ff-pct-out').textContent = pct + '%';
+    strip.querySelectorAll('span').forEach(function (s, k) { s.classList.toggle('on', k < pct); });
+
+    var rng = SD.rng(1234 + days * 7 + pct);
+    var tUsers = Math.round(DAU * pct / 100), cUsers = DAU - tUsers;
+    var visitsT = Math.round(tUsers * 0.5 * days), visitsC = Math.round(cUsers * 0.5 * days);
+    var crashP = bug ? OLD : 0;
+    var convT = binom(visitsT, BASE * (1 + LIFT) * (1 - crashP), rng), convC = binom(visitsC, BASE, rng);
+    var pT = visitsT ? convT / visitsT : 0, pC = visitsC ? convC / visitsC : 0;
+    var crashedUsers = bug ? Math.round(tUsers * OLD * Math.min(1, 0.5 * days * 1.4)) : 0; // users who reached checkout at least once
+    var crashFreeT = tUsers ? 1 - crashedUsers / tUsers - 0.002 : null, crashFreeC = 0.998;
+
+    var rows = [
+      ['A · classic checkout (control)', cUsers, convC, pC, crashFreeC],
+      ['B · new checkout', tUsers, convT, pT, crashFreeT]
+    ];
+    $('ff-rows').innerHTML = rows.map(function (r) {
+      return '<tr><td>' + r[0] + '</td><td class="num">' + SD.fmt.int(r[1]) + '</td><td class="num">' + SD.fmt.int(r[2]) + '</td><td class="num">' + (r[1] ? SD.fmt.pct(r[3], 2) : '—') + '</td><td class="num">' + (r[4] === null ? '—' : SD.fmt.pct(r[4], 1)) + '</td></tr>';
+    }).join('');
+
+    var v = $('ff-verdict');
+    if (!pct || pct === 100) {
+      SD.setStat('ff-uplift', '—'); SD.setStat('ff-ci', '—');
+      v.className = 'verdict warn';
+      v.textContent = pct ? 'Everyone has the new checkout: there\'s no control group left to compare against. Keep a small holdout if you want to keep measuring.' : 'Flag off for everyone: the code is shipped but dark.';
+    } else {
+      var diff = pT - pC, se = Math.sqrt(pT * (1 - pT) / visitsT + pC * (1 - pC) / visitsC);
+      var lo = (diff - 1.96 * se) / pC, hi = (diff + 1.96 * se) / pC, rel = diff / pC;
+      SD.setStat('ff-uplift', (rel >= 0 ? '+' : '') + SD.fmt.pct(rel, 1), rel > 0 ? 'ok' : 'bad');
+      SD.setStat('ff-ci', (lo >= 0 ? '+' : '') + SD.fmt.pct(lo, 1) + ' … ' + (hi >= 0 ? '+' : '') + SD.fmt.pct(hi, 1));
+      if (bug && crashFreeT < 0.99) { v.className = 'verdict bad'; v.textContent = '✗ Guardrail failed: crash-free users in B dropped to ' + SD.fmt.pct(crashFreeT, 1) + '. Stop the rollout, whatever conversion says.'; }
+      else if (lo > 0) { v.className = 'verdict ok'; v.textContent = '✓ Significant uplift with healthy guardrails. Safe to increase the rollout.'; }
+      else if (hi < 0) { v.className = 'verdict bad'; v.textContent = '✗ Significantly worse than control.'; }
+      else { v.className = 'verdict warn'; v.textContent = 'Inconclusive: the interval includes zero. Wait for more data (more days or a larger rollout); don\'t ship on a hunch.'; }
+    }
+
+    SD.setStat('ff-crashed', SD.fmt.int(crashedUsers), crashedUsers ? 'bad' : 'ok');
+    var lagH = fetchH / 2 + 0.05; // average delay until devices see the change
+    SD.setStat('ff-kill', fetchH >= 1 ? 'avg ' + SD.fmt.duration(lagH * 3600) + ', up to ' + SD.fmt.duration(fetchH * 3600) : '≈ 3 min', fetchH >= 12 ? 'bad' : fetchH >= 1 ? 'warn' : 'ok');
+    var after = bug ? Math.round(tUsers * OLD * 0.5 * Math.min(1, lagH / 16)) : 0; // checkout visits during the lag (16 waking hours)
+    SD.setStat('ff-after', SD.fmt.int(after), after > 100 ? 'bad' : after ? 'warn' : 'ok');
+  }
+
+  ['ff-pct', 'ff-days', 'ff-fetch', 'ff-bug'].forEach(function (id) { $(id).addEventListener('input', render); });
+  render();
+
+  SD.quiz('#quiz-13', {
+    questions: [
+      {
+        q: 'What is the main reason feature flags matter more on mobile?',
+        options: ['Phones are slower', 'You can\'t roll back installed binaries; flags let you turn features off without a release', 'Stores require them', 'They make apps smaller'],
+        answer: 1,
+        explain: 'Deploy ≠ release. A flag can be flipped in minutes; a store release takes days.'
+      },
+      {
+        q: 'Which bucketing approach is correct?',
+        options: ['Math.random() < 0.1 on each launch', 'hash(userId + flagKey) % 100 < percent', 'userId % 10 == 0 for every flag', 'Ask the user'],
+        answer: 1,
+        explain: 'Deterministic, sticky per user, and independent across flags.'
+      },
+      {
+        q: 'Your kill switch takes up to 12 hours to reach devices. Why, and the fix?',
+        options: ['APNs is slow; use FCM', 'Config is cached with a 12 h fetch interval; use real-time config updates', 'The flag is server-side', 'The app needs a new release'],
+        answer: 1,
+        explain: 'Firebase\'s default minimum fetch interval is 12 h. Real-time listeners push changes in minutes.'
+      },
+      {
+        q: 'An experiment shows +6% conversion but crash-free users dropped from 99.8% to 97%. What do you do?',
+        options: ['Ship it: conversion is the goal', 'Stop it: a guardrail metric failed', 'Run it longer to be sure', 'Hide the crash reports'],
+        answer: 1,
+        explain: 'Guardrails exist exactly for this: never trade stability for a primary-metric win.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

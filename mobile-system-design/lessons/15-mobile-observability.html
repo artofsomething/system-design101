@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>15 · Observability on Mobile — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .obs-svg { display: block; width: 100%; height: auto; margin-top: var(--s-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+  </style>
+</head>
+<body data-root="../" data-lesson="15">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>On a server you can SSH in, read logs and attach a profiler. Your app runs on millions of devices you'll never touch, on networks you don't control, and users rarely report problems; they just leave. <strong>Mobile observability</strong> means the app reports on itself (crashes, performance, errors, key events), without draining the battery, eating the user's data plan, or collecting more personal data than you need.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">✈️</span>
+      <div><span class="title">Analogy: a plane's black box</span>
+        <p>Planes don't radio every sensor reading to the ground in real time; they record locally and send summaries. The black box survives a crash, so investigators can read it afterwards. A good app records events to disk, sends them in batches when it's cheap to do so, and its crash reporter saves the crash and uploads it on the next launch.</p>
+      </div>
+    </div>
+
+    <h3>The four signals</h3>
+    <ul>
+      <li><strong>Crashes and ANRs/hangs</strong> (Crashlytics, Sentry, Bugsnag, Play vitals, Xcode Organizer, MetricKit): stack traces symbolicated with uploaded mapping/dSYM files, grouped by issue, with app version, OS and device. Track <em>crash-free users</em> per version (lesson 14).</li>
+      <li><strong>Performance</strong>: cold start, screen render time, frozen frames, network latency per endpoint (Firebase Performance, Sentry, Android vitals, MetricKit). Usually <em>sampled</em>.</li>
+      <li><strong>Logs and breadcrumbs</strong>: the last N events before a crash, attached to the report. Full remote logging is expensive; keep a local ring buffer and upload on demand or with crashes.</li>
+      <li><strong>Product analytics</strong>: screen views, funnels, experiment exposures (lesson 13). Define a typed event schema; events without a plan become noise.</li>
+    </ul>
+
+    <h3>Sending data without hurting the user</h3>
+    <ul>
+      <li><strong>Batch</strong>: queue events on disk and send them together (every N events or M seconds, and when the app goes to the background), because every request wakes the radio (lesson 10).</li>
+      <li><strong>Persist the queue</strong>: an in-memory queue loses everything when the OS kills the app. A small DB table or file survives and is retried on next launch.</li>
+      <li><strong>Sample</strong> high-volume, low-value events (scroll performance, debug logs); never sample crashes or key business events.</li>
+      <li>Compress (gzip), cap the queue size, back off on server errors, and prefer unmetered networks for big uploads.</li>
+    </ul>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">🔒</span>
+      <div><span class="title">Privacy is a design constraint, not an afterthought</span>
+        <p>Don't put personal data in events or logs (emails, names, precise location, message content); use pseudonymous ids. Ask for consent where required (GDPR/CCPA; App Tracking Transparency on iOS for cross-app tracking), honour opt-outs on the device, declare collection in the App Store privacy label / privacy manifest and the Play Data safety form, and set retention limits. Every third-party SDK you add is collecting data in your name.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 250" role="img" aria-label="In the app, code emits events to a logger that redacts personal data and applies sampling, then writes them to a persisted queue on disk. A batch uploader sends compressed batches when thresholds are hit or the app is backgrounded. A crash handler writes crash reports to disk, uploaded on next launch. The backend ingests into analytics and crash dashboards.">
+        <rect class="device" x="8" y="12" width="470" height="226"/>
+        <text class="device-label" x="24" y="34">App</text>
+        <g class="node ui" transform="translate(26,52)"><rect width="110" height="40" rx="8"/><text x="55" y="15">App code</text><text class="sub" x="55" y="30">track("checkout")</text></g>
+        <g class="node state" transform="translate(166,52)"><rect width="120" height="40" rx="8"/><text x="60" y="15">Logger</text><text class="sub" x="60" y="30">redact · sample</text></g>
+        <g class="node localdb" transform="translate(316,52)"><rect width="140" height="40" rx="8"/><text x="70" y="15">Event queue</text><text class="sub" x="70" y="30">on disk · capped</text></g>
+        <g class="node queue" transform="translate(316,140)"><rect width="140" height="44" rx="8"/><text x="70" y="17">Batch uploader</text><text class="sub" x="70" y="33">50 events / 60 s / bg</text></g>
+        <g class="node external" transform="translate(26,150)"><rect width="200" height="44" rx="8"/><text x="100" y="17">Crash handler</text><text class="sub" x="100" y="33">writes report → upload next launch</text></g>
+
+        <path class="edge" d="M136 72 H164" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M286 72 H314" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M386 92 V138" marker-end="url(#sd-arrow)"/>
+
+        <g class="node api" transform="translate(540,60)"><rect width="160" height="44" rx="8"/><text x="80" y="17">Ingest API</text><text class="sub" x="80" y="33">gzip batches · 429 backoff</text></g>
+        <g class="node api" transform="translate(540,150)"><rect width="160" height="44" rx="8"/><text x="80" y="17">Dashboards</text><text class="sub" x="80" y="33">crash-free · funnels · perf</text></g>
+        <path class="edge accent" d="M456 162 C 500 150, 510 100, 538 86" marker-end="url(#sd-arrow-accent)"/>
+        <path class="edge dashed" d="M226 190 C 360 240, 500 220, 560 196" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M620 104 V148" marker-end="url(#sd-arrow)"/>
+      </svg>
+      <div class="legend" data-items="ui state localdb queue external api"></div>
+      <figcaption>Figure 1 — Events are redacted and sampled on the device, persisted, and uploaded in compressed batches; crash reports survive the crash on disk.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Design the event pipeline for an app used for four 5-minute sessions a day. Each choice trades battery, data, completeness and freshness. The timeline shows one session that ends with the OS killing the app.</p>
+
+    <div class="sim" id="obs-sim">
+      <div class="sim-head"><h3>Event batching lab</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Upload policy</span>
+            <select id="obs-policy">
+              <option value="immediate">Send every event immediately</option>
+              <option value="interval">Every 30 s</option>
+              <option value="batch" selected>50 events or 60 s, plus on background</option>
+              <option value="background">Only when the app goes to background</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">Events per minute <output for="obs-epm"></output></span><input type="range" id="obs-epm" min="2" max="60" value="12"></label>
+          <label class="ctl"><span class="ctl-label">Keep verbose events (sampling) <output id="obs-sample-out"></output></span><input type="range" id="obs-sample" min="5" max="100" step="5" value="100"></label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="obs-disk" checked> Persist the queue on disk</label>
+            <label class="check"><input type="checkbox" id="obs-gzip" checked> gzip batches</label>
+          </div>
+        </div>
+        <svg class="obs-svg" id="obs-svg" viewBox="0 0 720 150" role="img" aria-label="One 5-minute session: events, uploads, and events lost when the app is killed"></svg>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Uploads / user / day</span><span class="stat-value" id="obs-req">—</span></div>
+          <div class="stat"><span class="stat-label">Extra radio-awake time / day</span><span class="stat-value" id="obs-radio">—</span></div>
+          <div class="stat"><span class="stat-label">Data / user / month</span><span class="stat-value" id="obs-data">—</span></div>
+          <div class="stat"><span class="stat-label">Events lost</span><span class="stat-value" id="obs-lost">—</span></div>
+          <div class="stat"><span class="stat-label">Typical delay to dashboard</span><span class="stat-value" id="obs-delay">—</span></div>
+          <div class="stat"><span class="stat-label">Ingest load (1M DAU)</span><span class="stat-value" id="obs-ingest">—</span></div>
+        </div>
+        <p class="muted" id="obs-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+        <p class="muted" style="font-size: var(--fs-sm); margin: 0">Model: 60% of events are verbose (sampling applies), 40% are key events (never sampled). Sessions end: 75% normal background (flush succeeds 90% of the time), 20% killed by the OS or user before flushing, 5% crash. Event ≈ 400 B raw (gzip ≈ ×0.25), ≈ 700 B request overhead. Each upload keeps the radio awake ~10 s if it wasn't already.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>A small, vendor-neutral analytics pipeline: typed events, redaction, sampling, a persisted queue, batched uploads with backoff, and a flush when the app goes to the background. Most teams use a vendor SDK, but it does the same things internally.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="Analytics.kt" data-note="Room table as the queue; WorkManager uploads with network constraint and exponential backoff (lesson 08).">
+        @Entity(tableName = "events")
+        data class EventRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val json: String, val createdAt: Long)
+
+        sealed class Event(val name: String, val verbose: Boolean = false) {
+            data class ScreenView(val screen: String) : Event("screen_view")
+            data class CheckoutStarted(val cartSize: Int) : Event("checkout_started")
+            data class ScrollPerf(val droppedFrames: Int) : Event("scroll_perf", verbose = true)
+        }
+
+        class Analytics(
+            private val dao: EventDao,
+            private val workManager: WorkManager,
+            private val consent: ConsentStore,
+            private val sampleRate: () -> Double,          // from remote config
+        ) {
+            fun track(e: Event) {
+                if (!consent.analyticsAllowed()) return
+                if (e.verbose && Random.nextDouble() > sampleRate()) return
+                val json = Json.encodeToString(EventEnvelope(e.name, Redactor.clean(e), sessionId, appVersion, System.currentTimeMillis()))
+                appScope.launch(Dispatchers.IO) {
+                    dao.insert(EventRow(json = json, createdAt = System.currentTimeMillis()))
+                    dao.trimTo(5_000)                           // cap disk usage
+                    if (dao.count() >= 50) scheduleUpload()
+                }
+            }
+
+            fun onAppBackground() = scheduleUpload()            // ProcessLifecycleOwner ON_STOP
+
+            private fun scheduleUpload() {
+                val req = OneTimeWorkRequestBuilder<UploadWorker>()
+                    .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
+                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                    .build()
+                workManager.enqueueUniqueWork("analytics-upload", ExistingWorkPolicy.KEEP, req)
+            }
+        }
+
+        class UploadWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
+            override suspend fun doWork(): Result {
+                val batch = dao.oldest(200)
+                if (batch.isEmpty()) return Result.success()
+                return try {
+                    api.uploadEvents(gzip(batch.joinToString(",", "[", "]") { it.json }))
+                    dao.delete(batch.map { it.id })                       // delete only after the server accepted
+                    if (dao.count() > 0) Result.retry() else Result.success()
+                } catch (e: IOException) { Result.retry() }
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="Analytics.swift" data-note="File-backed queue in an actor. beginBackgroundTask gives a few seconds to flush when the app is backgrounded.">
+        actor EventQueue {
+            private let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("events.jsonl")
+            private var pending: [Data] = []
+
+            func append(_ event: Data) throws {
+                pending.append(event)
+                let handle = try FileHandle(forWritingTo: url)       // append-only log survives a kill
+                try handle.seekToEnd(); try handle.write(contentsOf: event + Data("\n".utf8)); try handle.close()
+            }
+
+            func drain(max: Int) -> [Data] { Array(pending.prefix(max)) }
+            func remove(count: Int) throws { pending.removeFirst(count); try rewriteFile() }
+            private func rewriteFile() throws { try pending.map { $0 + Data("\n".utf8) }.reduce(Data(), +).write(to: url) }
+        }
+
+        final class Analytics {
+            static let shared = Analytics()
+            private let queue = EventQueue()
+            var verboseSampleRate = 1.0                       // from remote config
+            var consentGiven = false
+
+            func track(_ name: String, _ props: [String: String] = [:], verbose: Bool = false) {
+                guard consentGiven, !verbose || Double.random(in: 0..<1) < verboseSampleRate else { return }
+                let event = try! JSONEncoder().encode(Envelope(name: name, props: Redactor.clean(props), ts: .now))
+                Task {
+                    try? await queue.append(event)
+                    if await queue.drain(max: 50).count >= 50 { await flush() }
+                }
+            }
+
+            func flush() async {
+                let batch = await queue.drain(max: 200)
+                guard !batch.isEmpty else { return }
+                do {
+                    try await API.shared.postGzipped("/events", body: batch)
+                    try await queue.remove(count: batch.count)
+                } catch { /* stays on disk; retried next time */ }
+            }
+
+            @MainActor func appDidEnterBackground() {
+                var task: UIBackgroundTaskIdentifier = .invalid
+                task = UIApplication.shared.beginBackgroundTask { UIApplication.shared.endBackgroundTask(task) }
+                Task { await flush(); UIApplication.shared.endBackgroundTask(task) }
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="analytics.dart" data-note="sqflite (or drift) table as the queue; flush from AppLifecycleListener.onHide.">
+        class Analytics {
+          Analytics(this._db, this._api, this._config);
+          final Database _db;
+          final ApiClient _api;
+          final RemoteConfigValues _config;
+          final _rand = Random();
+          bool consent = false;
+
+          Future<void> track(String name, {Map<String, Object?> props = const {}, bool verbose = false}) async {
+            if (!consent) return;
+            if (verbose && _rand.nextDouble() > _config.verboseSampleRate) return;
+            await _db.insert('events', {
+              'json': jsonEncode({'name': name, 'props': Redactor.clean(props), 'ts': DateTime.now().toIso8601String()}),
+            });
+            final count = Sqflite.firstIntValue(await _db.rawQuery('SELECT COUNT(*) FROM events')) ?? 0;
+            if (count >= 50) unawaited(flush());
+          }
+
+          bool _flushing = false;
+          Future<void> flush() async {
+            if (_flushing) return;
+            _flushing = true;
+            try {
+              final rows = await _db.query('events', orderBy: 'id', limit: 200);
+              if (rows.isEmpty) return;
+              await _api.postGzip('/events', '[${rows.map((r) => r['json']).join(',')}]');
+              await _db.delete('events', where: 'id <= ?', whereArgs: [rows.last['id']]);
+            } catch (_) {
+              // keep rows; retried on the next trigger
+            } finally {
+              _flushing = false;
+            }
+          }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="analytics.ts" data-note="React Native: MMKV (fast synchronous storage) as the persisted queue; AppState triggers a flush on background.">
+        import { MMKV } from 'react-native-mmkv';
+        import { AppState } from 'react-native';
+
+        const storage = new MMKV({ id: 'analytics' });
+        const KEY = 'queue';
+        let flushing = false;
+
+        type Event = { name: string; props?: Record<string, string | number>; verbose?: boolean };
+
+        export function track(e: Event, opts = { consent: true, verboseSampleRate: 1 }) {
+          if (!opts.consent) return;
+          if (e.verbose && Math.random() > opts.verboseSampleRate) return;
+          const queue: string[] = JSON.parse(storage.getString(KEY) ?? '[]');
+          queue.push(JSON.stringify({ ...e, props: redact(e.props), ts: Date.now() }));
+          storage.set(KEY, JSON.stringify(queue.slice(-5000)));      // cap
+          if (queue.length >= 50) void flush();
+        }
+
+        export async function flush() {
+          if (flushing) return;
+          flushing = true;
+          try {
+            const queue: string[] = JSON.parse(storage.getString(KEY) ?? '[]');
+            const batch = queue.slice(0, 200);
+            if (!batch.length) return;
+            await fetch('https://ingest.example.com/events', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: `[${batch.join(',')}]`,
+            });
+            const rest: string[] = JSON.parse(storage.getString(KEY) ?? '[]').slice(batch.length);
+            storage.set(KEY, JSON.stringify(rest));
+          } catch { /* keep for next time */ } finally { flushing = false; }
+        }
+
+        AppState.addEventListener('change', (s) => { if (s === 'background') void flush(); });
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="batching.js" data-run>
+        // 120 events in a 5-minute session: how many uploads does each policy make?
+        const events = Array.from({ length: 120 }, (_, i) => i * 2.5);  // one event every 2.5 s
+        function uploads(policy) {
+          let n = 0, pending = 0, lastFlush = 0;
+          for (const t of events) {
+            pending++;
+            if (policy === 'immediate') { n++; pending = 0; }
+            if (policy === 'batch' && (pending >= 50 || t - lastFlush >= 60)) { n++; pending = 0; lastFlush = t; }
+          }
+          if (policy !== 'immediate' && pending) n++;    // flush on background
+          return n;
+        }
+        for (const p of ['immediate', 'batch', 'background']) console.log(p.padEnd(10), uploads(p), 'uploads');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Send immediately</td><td>Rare critical events (purchase confirmation)</td><td>High-volume analytics</td><td>Fresh data</td><td>Radio always on, request overhead, server load</td></tr>
+          <tr><td>Batch + flush on background</td><td>Default for analytics</td><td>Real-time ops dashboards</td><td>Few uploads, small overhead</td><td>Minutes of delay</td></tr>
+          <tr><td>Persisted queue</td><td>Always</td><td>—</td><td>Survives kills and crashes</td><td>Disk I/O, needs a size cap</td></tr>
+          <tr><td>Sampling</td><td>Performance traces, verbose logs</td><td>Crashes, purchases, experiment exposures</td><td>Cuts cost and battery</td><td>Rare problems may go unseen</td></tr>
+          <tr><td>Vendor SDK (Firebase, Sentry, Amplitude)</td><td>Most teams</td><td>Strict privacy/residency rules</td><td>Batteries included, dashboards</td><td>App size, data shared with a third party, cost</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How do crash reporters capture a crash if the app is dying?</summary>
+      <div class="answer"><p>They install signal/exception handlers that write a minimal report (stack, thread states, breadcrumbs, device info) to disk using async-signal-safe code, then upload it on the next launch. Symbolication happens on the server using the dSYM or ProGuard/R8 mapping uploaded at build time.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why batch analytics events instead of sending each one?</summary>
+      <div class="answer"><p>Each request wakes the cellular radio for several seconds and carries headers/TLS overhead. Batching cuts battery and data use dramatically and reduces server load, at the cost of some delay. Persisting the batch keeps it from being lost when the app is killed.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you measure app startup time in production?</summary>
+      <div class="answer"><p>Measure from process start (Android: Process.getStartElapsedRealtime; iOS: process start via sysctl or MetricKit launch metrics) to the first meaningful frame (reportFullyDrawn / first content rendered), split cold/warm/hot, and report percentiles per app version and device class. Use Android vitals and MetricKit as a cross-check; sample traces to keep cost down.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What must you think about for privacy in analytics?</summary>
+      <div class="answer"><p>Data minimisation (collect only what answers a question), no PII or content in events, pseudonymous ids and reset on sign-out, consent and opt-out respected on the device before anything is queued, ATT for tracking across apps, store declarations (privacy manifest, nutrition labels, Data safety), retention limits, and auditing third-party SDKs.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Design an analytics pipeline for 50M DAU.</summary>
+      <div class="answer"><p>Typed event schema with a registry and validation in CI. Client: persisted, capped queue, batching, gzip, sampling via remote config, consent gating, idempotent batch ids so retries don't double count. Edge: ingest API behind a CDN/load balancer that accepts batches, validates and writes to a log (Kafka/Kinesis/PubSub) and returns quickly; 429 with Retry-After for back-pressure. Stream processing for real-time counters, a warehouse for analysis, dedupe by event id, late-arriving data handled by event timestamp, PII scrubbing at ingest as a second line of defence.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-15"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>The app must report on itself: crashes, performance, logs/breadcrumbs, product events.</li>
+      <li>Batch uploads and flush on background; every request wakes the radio.</li>
+      <li>Persist the queue so kills and crashes don't erase data; crash reports upload on next launch.</li>
+      <li>Sample verbose data, never crashes or key business events.</li>
+      <li>Privacy by design: no PII, consent before collection, declared and minimal.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Event batching lab
+     ------------------------------------------------------------------------
+     Per user per day: 4 sessions × 300 s. Events = epm × 5 × 4, where 60% are
+     verbose and kept with the sampling rate.
+     Uploads per session:
+       immediate → one per event
+       interval  → every 30 s (10) + background flush
+       batch     → max(events/50, 300/60) + background flush
+       background→ 1
+     Session endings: 75% background (flush succeeds 90%), 20% killed, 5% crash.
+     Lost events (in-memory queue): events still unsent when a session ends
+     without a successful flush. On disk they're retried next launch; only
+     users who never come back (~3%) lose them.
+     Radio: each upload adds up to 10 s awake, capped by session length.
+     ======================================================================== */
+  var SESS = 4, LEN = 300, EV_B = 400, OVERHEAD = 700;
+  function $(id) { return document.getElementById(id); }
+
+  function model(policy, epm, sample, disk, gzip) {
+    var evPerSession = epm * 5 * (0.4 + 0.6 * sample);
+    var uploads = policy === 'immediate' ? evPerSession
+      : policy === 'interval' ? LEN / 30 + 1
+      : policy === 'batch' ? Math.max(evPerSession / 50, LEN / 60) + 1
+      : 1;
+    // fraction of a session's events still unsent at its end
+    var unsent = policy === 'immediate' ? 0.002
+      : policy === 'interval' ? Math.min(1, (15 / LEN))
+      : policy === 'batch' ? Math.min(1, Math.min(25 / evPerSession, 30 / LEN))
+      : 1;
+    var badEnd = 0.20 + 0.05 + 0.75 * 0.10;            // sessions that end without a successful flush
+    var lost = disk ? badEnd * unsent * 0.03 : badEnd * unsent;
+    var radioSec = Math.min(LEN, uploads * 10) * SESS;
+    var bytes = (evPerSession * EV_B * (gzip ? 0.25 : 1) + uploads * OVERHEAD) * SESS * 30;
+    var delay = policy === 'immediate' ? 1 : policy === 'interval' ? 15 : policy === 'batch' ? Math.min(30, 25 / (evPerSession / LEN)) : LEN / 2;
+    return { evDay: evPerSession * SESS, uploadsDay: uploads * SESS, lost: lost, radioSec: radioSec, bytes: bytes, delay: delay, evPerSession: evPerSession };
+  }
+
+  function drawTimeline(policy, epm, sample, disk) {
+    var W = 720, L = 90, R = 16, x = function (t) { return (L + (W - L - R) * t / LEN).toFixed(1); };
+    var rng = SD.rng(3), evs = [], t = 0, rate = epm * (0.4 + 0.6 * sample) / 60;
+    while ((t += rng.exp(rate)) < LEN - 20) evs.push(t);
+    var killAt = LEN - 20, flushes = [], pending = [], sent = {}, lastFlush = 0;
+    evs.forEach(function (e, i) {
+      pending.push(i);
+      var doFlush = policy === 'immediate' || (policy === 'interval' && Math.floor(e / 30) > Math.floor(lastFlush / 30)) || (policy === 'batch' && (pending.length >= 50 || e - lastFlush >= 60));
+      if (policy === 'interval') { while (Math.floor(e / 30) > Math.floor(lastFlush / 30)) { lastFlush = (Math.floor(lastFlush / 30) + 1) * 30; } }
+      if (doFlush) { flushes.push(e); pending.forEach(function (k) { sent[k] = true; }); pending = []; if (policy !== 'interval') lastFlush = e; }
+    });
+    var s = '';
+    for (var m = 0; m <= 5; m++) s += '<line x1="' + x(m * 60) + '" x2="' + x(m * 60) + '" y1="14" y2="118" stroke="var(--border)"/><text x="' + x(m * 60) + '" y="136" text-anchor="middle" font-size="10" fill="var(--text-3)">' + m + ' min</text>';
+    s += '<text x="8" y="44" font-size="12" fill="var(--text-2)">Events</text><text x="8" y="94" font-size="12" fill="var(--text-2)">Uploads</text>';
+    evs.forEach(function (e, i) {
+      var lostEv = !sent[i];
+      s += '<circle cx="' + x(e) + '" cy="40" r="3" fill="' + (lostEv ? (disk ? 'var(--warn)' : 'var(--bad)') : 'var(--c-state)') + '"/>';
+    });
+    flushes.slice(0, 400).forEach(function (f) { s += '<rect x="' + (x(f) - 1) + '" y="80" width="3" height="20" fill="var(--c-queue)"/>'; });
+    s += '<line x1="' + x(killAt) + '" x2="' + x(killAt) + '" y1="14" y2="118" stroke="var(--bad)" stroke-width="2"/><text x="' + (x(killAt) - 4) + '" y="26" text-anchor="end" font-size="11" fill="var(--bad)">OS kills the app</text>';
+    var lostN = evs.filter(function (_, i) { return !sent[i]; }).length;
+    s += '<text x="' + L + '" y="62" font-size="10" fill="var(--text-3)">' + (lostN ? lostN + ' unsent at the kill → ' + (disk ? 'safe on disk, sent next launch (amber)' : 'lost from memory (red)') : 'nothing pending at the kill') + '</text>';
+    $('obs-svg').innerHTML = s;
+  }
+
+  function render() {
+    var policy = $('obs-policy').value, epm = +$('obs-epm').value, sample = +$('obs-sample').value / 100, disk = $('obs-disk').checked, gzip = $('obs-gzip').checked;
+    $('obs-sample-out').textContent = Math.round(sample * 100) + '%';
+    var r = model(policy, epm, sample, disk, gzip);
+    drawTimeline(policy, epm, sample, disk);
+
+    SD.setStat('obs-req', SD.fmt.num(r.uploadsDay, 0), r.uploadsDay > 200 ? 'bad' : r.uploadsDay > 50 ? 'warn' : 'ok');
+    SD.setStat('obs-radio', SD.fmt.duration(r.radioSec), r.radioSec > 900 ? 'bad' : r.radioSec > 300 ? 'warn' : 'ok');
+    SD.setStat('obs-data', SD.fmt.bytes(r.bytes), r.bytes > 50e6 ? 'bad' : r.bytes > 10e6 ? 'warn' : 'ok');
+    SD.setStat('obs-lost', SD.fmt.pct(r.lost, 1), r.lost > 0.05 ? 'bad' : r.lost > 0.01 ? 'warn' : 'ok');
+    SD.setStat('obs-delay', SD.fmt.duration(r.delay));
+    SD.setStat('obs-ingest', SD.fmt.num(r.uploadsDay * 1e6 / 86400 * 2.5) + ' req/s peak', null);
+
+    var notes = [];
+    if (policy === 'immediate') notes.push('Every event wakes the radio and pays ~700 B of request overhead: the radio barely sleeps during a session and your ingest servers see a request per event.');
+    if (policy === 'background') notes.push('Very cheap, but a session the OS kills (or a crash) takes all of its events with it unless they are on disk. Data also arrives minutes late.');
+    if (!disk) notes.push('The queue lives in memory: about 1 in 3 sessions ends without a successful flush (kill, crash, failed background flush), so those unsent events are gone.');
+    if (sample < 0.5) notes.push('Sampling verbose events cuts volume a lot. Scale counts back up in dashboards (÷ ' + sample.toFixed(2) + ') and never sample crashes or purchases.');
+    if (!gzip) notes.push('JSON events compress roughly 4×: turning gzip off mostly costs your users\' data plans.');
+    $('obs-note').textContent = notes.join(' ') || 'Balanced: few uploads, persisted queue, compressed. Data arrives within about a minute and very little is lost.';
+  }
+
+  ['obs-policy', 'obs-epm', 'obs-sample', 'obs-disk', 'obs-gzip'].forEach(function (id) { $(id).addEventListener('input', render); });
+  render();
+
+  SD.quiz('#quiz-15', {
+    questions: [
+      {
+        q: 'Why should the analytics queue be stored on disk?',
+        options: ['Disk is faster than memory', 'So events survive the OS killing the app or a crash and are sent next launch', 'Stores require it', 'To share it with other apps'],
+        answer: 1,
+        explain: 'Many sessions end with a kill; in-memory queues lose their pending events.'
+      },
+      {
+        q: 'Which data should never be sampled?',
+        options: ['Scroll performance traces', 'Debug logs', 'Crash reports and purchases', 'Screen render timings'],
+        answer: 2,
+        explain: 'Sample high-volume, low-value data; keep every crash and business-critical event.'
+      },
+      {
+        q: 'Sending each analytics event immediately mainly costs…',
+        options: ['CPU on the server only', 'Battery (radio wake-ups), data overhead and server load', 'Nothing if the payload is small', 'App size'],
+        answer: 1,
+        explain: 'Small requests are expensive on mobile because of radio tails and per-request overhead.'
+      },
+      {
+        q: 'What belongs in an analytics event?',
+        options: ['The user\'s email for easy lookup', 'Message content for context', 'A pseudonymous id, event name and non-personal properties', 'Precise GPS coordinates by default'],
+        answer: 2,
+        explain: 'Minimise and pseudonymise; PII in analytics creates legal and security risk.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

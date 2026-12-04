@@ -306,7 +306,9 @@
 
       var block = document.createElement('div');
       block.className = 'code-block';
-      block.setAttribute('data-lang', lang);
+      // data-tab (optional) files the block under another tab, e.g. a melos.yaml in the Flutter tab;
+      // data-lang still decides the highlighting.
+      block.setAttribute('data-lang', (src.getAttribute('data-tab') || lang).toLowerCase());
       block.innerHTML =
         '<div class="code-head">' +
         '<span class="lang">' + SD.esc(lang) + '</span>' +

@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>14 · Releases — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .rel-svg { display: block; width: 100%; height: auto; margin-top: var(--s-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+    .events { font-size: var(--fs-sm); margin: var(--s-3) 0 0; padding-left: 1.2em; }
+    .events li { margin: 2px 0; }
+  </style>
+</head>
+<body data-root="../" data-lesson="14">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Releasing a mobile app is one-way: once a version is on a phone, you can't take it back. Users can't downgrade, fixes wait for store review, and many users update only weeks later. So mobile teams release <strong>gradually</strong>, watch the numbers, and keep an emergency brake ready: halting a rollout, a remote kill switch (lesson 13), or a forced update (lesson 12).</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🍲</span>
+      <div><span class="title">Analogy: tasting the soup</span>
+        <p>A chef tastes a spoonful before serving the whole restaurant. If it's too salty, only one spoon is wasted. Shipping to 100% on day one is serving every table at once. If it's bad, every customer has already eaten it, and you can't take the soup back out of their stomachs (no downgrades).</p>
+      </div>
+    </div>
+
+    <h3>The release train</h3>
+    <ul>
+      <li>Most teams ship on a fixed schedule (weekly or every two weeks): cut a release branch, stabilise with QA and internal/beta testing (TestFlight, Play internal/closed tracks), then submit. Features that aren't ready ride along dark behind flags.</li>
+      <li><strong>Store review</strong>: Apple usually reviews within a day (expedited review exists for critical fixes); Google Play is often hours but can take longer for new apps or policy flags. Plan hotfix timelines around this.</li>
+    </ul>
+
+    <h3>Gradual rollout</h3>
+    <ul>
+      <li><strong>Google Play staged rollout</strong>: you choose the percentage (1% → 5% → 20% → 50% → 100%) and can <em>halt</em> at any time; users who already updated keep the version.</li>
+      <li><strong>App Store phased release</strong>: a fixed 7-day schedule for automatic updates (1, 2, 5, 10, 20, 50, 100%), pausable for up to 30 days. Users can still update manually from the store page at any time.</li>
+      <li>Watch per-version health: <strong>crash-free users/sessions</strong> (Crashlytics, Sentry, Play Console vitals, Xcode Organizer), ANR rate, startup time, key business funnels. Automate "halt if crash-free &lt; threshold".</li>
+    </ul>
+
+    <h3>When things go wrong</h3>
+    <ul>
+      <li>Halt the rollout to stop new installs.</li>
+      <li>Turn off the feature via flag, if it's flagged: minutes, no release.</li>
+      <li>Ship a hotfix as a new version (rollbacks don't exist; you "roll forward") and request expedited review.</li>
+      <li>For severe or security issues, raise the minimum supported version to force the update.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Adoption takes weeks</span>
+        <p>Even with auto-updates, a new version typically reaches about half of active users in the first week and keeps a long tail for months (lesson 12). Plan backend compatibility for that tail, and don't count on a hotfix reaching everyone quickly.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 220" role="img" aria-label="Release pipeline: release branch, CI build and tests, internal and beta testers, store review, staged rollout at 1, 5, 20, 50 and 100 percent with health checks between steps. A failing health check halts the rollout and triggers a hotfix or kill switch.">
+        <g class="node repo" transform="translate(10,80)"><rect width="100" height="44" rx="8"/><text x="50" y="17">Release</text><text class="sub" x="50" y="33">branch cut</text></g>
+        <g class="node queue" transform="translate(130,80)"><rect width="100" height="44" rx="8"/><text x="50" y="17">CI build</text><text class="sub" x="50" y="33">tests · signing</text></g>
+        <g class="node ui" transform="translate(250,80)"><rect width="100" height="44" rx="8"/><text x="50" y="17">Beta</text><text class="sub" x="50" y="33">TestFlight · tracks</text></g>
+        <g class="node external" transform="translate(370,80)"><rect width="100" height="44" rx="8"/><text x="50" y="17">Store review</text><text class="sub" x="50" y="33">hours – 1 day</text></g>
+        <path class="edge" d="M110 102 H128" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M230 102 H248" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M350 102 H368" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M470 102 H488" marker-end="url(#sd-arrow)"/>
+        <g transform="translate(490,60)">
+          <rect x="0" y="0" width="220" height="90" rx="10" fill="color-mix(in srgb, var(--c-state) 10%, var(--surface))" stroke="var(--c-state)"/>
+          <text x="110" y="18" text-anchor="middle" font-size="12" font-weight="650" fill="var(--text)">Staged rollout</text>
+          <g font-size="11" fill="var(--text-2)" text-anchor="middle">
+            <rect x="12" y="34" width="28" height="30" rx="4" fill="var(--c-state)" opacity="0.25"/><text x="26" y="53">1%</text>
+            <rect x="52" y="34" width="28" height="30" rx="4" fill="var(--c-state)" opacity="0.4"/><text x="66" y="53">5%</text>
+            <rect x="92" y="34" width="32" height="30" rx="4" fill="var(--c-state)" opacity="0.55"/><text x="108" y="53">20%</text>
+            <rect x="136" y="34" width="32" height="30" rx="4" fill="var(--c-state)" opacity="0.7"/><text x="152" y="53">50%</text>
+            <rect x="178" y="34" width="34" height="30" rx="4" fill="var(--c-state)" opacity="0.9"/><text x="195" y="53" fill="#fff">100%</text>
+          </g>
+          <text x="110" y="80" text-anchor="middle" font-size="10" fill="var(--text-3)">health check between every step</text>
+        </g>
+        <path class="edge bad dashed" d="M560 150 C 560 200, 300 200, 300 126" marker-end="url(#sd-arrow-bad)"/>
+        <text class="edge-label" x="430" y="206">crash-free &lt; 99.5% → halt · flag off · hotfix (roll forward)</text>
+      </svg>
+      <div class="legend" data-items="repo queue ui external"></div>
+      <figcaption>Figure 1 — Every release passes beta and review, then reaches users in steps, with a health gate between steps.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Version 4.2 passed QA, but it has a crash that only shows up on some real-world devices. You have 1 million daily users. Choose how you release it and what safety nets you have, and follow the next four weeks.</p>
+
+    <div class="sim" id="rel-sim">
+      <div class="sim-head"><h3>A hidden crash in v4.2</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Rollout</span>
+            <select id="rel-mode">
+              <option value="full">100% on day one</option>
+              <option value="play" selected>Play staged: 1 → 5 → 10 → 20 → 50 → 100%</option>
+              <option value="ios">App Store phased (7 days, +manual updates)</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">Crash severity (sessions affected)</span>
+            <select id="rel-sev">
+              <option value="0.005">0.5% of sessions</option>
+              <option value="0.02" selected>2% of sessions</option>
+              <option value="0.1">10% of sessions (crash on a common screen)</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">Hotfix review time</span>
+            <select id="rel-review">
+              <option value="0.5">Hours (typical Play)</option>
+              <option value="1" selected>1 day (typical App Store)</option>
+              <option value="3">3 days (busy period / rejected once)</option>
+            </select></label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="rel-alert" checked> Crash-free alert auto-halts the rollout</label>
+            <label class="check"><input type="checkbox" id="rel-flag"> The crashing code is behind a feature flag (kill switch)</label>
+          </div>
+        </div>
+        <svg class="rel-svg" id="rel-svg" viewBox="0 0 720 240" role="img" aria-label="28-day chart: share of users on v4.2 with the crash, and crashes per day"></svg>
+        <ol class="events" id="rel-events"></ol>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Users who installed the bad build</span><span class="stat-value" id="rel-ever">—</span></div>
+          <div class="stat"><span class="stat-label">Total crashes</span><span class="stat-value" id="rel-crashes">—</span></div>
+          <div class="stat"><span class="stat-label">Worst crash-free sessions</span><span class="stat-value" id="rel-cfs">—</span></div>
+          <div class="stat"><span class="stat-label">Crashes stopped on day</span><span class="stat-value" id="rel-stop">—</span></div>
+        </div>
+        <p class="muted" style="font-size: var(--fs-sm); margin: 0">Model: 3 sessions per user per day; 30% of eligible users auto-update each day; the alert fires on a full day of data once the new version has ≥ 200 crashes/day; without an alert, the team notices from reviews and support ~2 days after crashes pass 5,000/day.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The update prompt each platform offers, driven by a remote minimum/recommended version, plus a release-health gate that halts the rollout. The Kotlin tab ends with the fastlane lanes (Ruby) for a staged Play rollout.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="InAppUpdate.kt" data-note="Play Core in-app updates: IMMEDIATE (blocking) for critical fixes, FLEXIBLE (background download) otherwise. Pair with a remote 'min version' value.">
+        class UpdateManager(private val activity: ComponentActivity, private val flags: RemoteConfig) {
+            private val appUpdateManager = AppUpdateManagerFactory.create(activity)
+            private val launcher = activity.registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { }
+
+            fun checkForUpdate() {
+                appUpdateManager.appUpdateInfo.addOnSuccessListener { info ->
+                    if (info.updateAvailability() != UpdateAvailability.UPDATE_AVAILABLE) return@addOnSuccessListener
+                    val minVersion = flags.getLong("min_supported_version_code")
+                    val critical = BuildConfig.VERSION_CODE < minVersion
+                    val type = if (critical) AppUpdateType.IMMEDIATE else AppUpdateType.FLEXIBLE
+                    if (info.isUpdateTypeAllowed(type)) {
+                        appUpdateManager.startUpdateFlowForResult(info, launcher, AppUpdateOptions.defaultOptions(type))
+                    }
+                }
+            }
+        }
+
+        /* fastlane/Fastfile (Ruby) — staged rollout on Play:
+           lane :release do
+             gradle(task: "bundleRelease")
+             upload_to_play_store(track: "production", rollout: "0.01")   # 1%
+           end
+           lane :increase do |o|
+             upload_to_play_store(track: "production", rollout: o[:to], skip_upload_aab: true)
+           end
+           lane :halt do
+             upload_to_play_store(track: "production", release_status: "halted", skip_upload_aab: true)
+           end */
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="UpdateCheck.swift" data-note="iOS has no in-app update API: compare with a remote minimum version and open the App Store page. Phased release is configured in App Store Connect (or fastlane deliver phased_release: true).">
+        import UIKit
+
+        struct UpdatePolicy: Decodable {
+            let minimumVersion: String      // below → blocking screen
+            let recommendedVersion: String  // below → dismissible prompt
+        }
+
+        enum UpdateState { case upToDate, recommended, required }
+
+        func updateState(current: String, policy: UpdatePolicy) -> UpdateState {
+            if current.compare(policy.minimumVersion, options: .numeric) == .orderedAscending { return .required }
+            if current.compare(policy.recommendedVersion, options: .numeric) == .orderedAscending { return .recommended }
+            return .upToDate
+        }
+
+        @MainActor
+        func openAppStore(appID: String) {
+            if let url = URL(string: "itms-apps://apps.apple.com/app/id\(appID)") {
+                UIApplication.shared.open(url)
+            }
+        }
+
+        // At launch:
+        // let policy = try await api.get("/config/update-policy")   // cached, short timeout
+        // switch updateState(current: Bundle.main.shortVersion, policy: policy) {
+        // case .required: router.present(.forceUpdate)              // full-screen, only button opens the store
+        // case .recommended: banner.show("A new version is available")
+        // case .upToDate: break
+        // }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="update_check.dart" data-note="Flutter: in_app_update for Android's native flow; package_info_plus + a remote policy for both platforms.">
+        import 'dart:io';
+        import 'package:in_app_update/in_app_update.dart';
+        import 'package:package_info_plus/package_info_plus.dart';
+        import 'package:pub_semver/pub_semver.dart';
+
+        Future<void> checkForUpdates(UpdatePolicy policy) async {
+          final current = Version.parse((await PackageInfo.fromPlatform()).version);
+          final required = current < Version.parse(policy.minimumVersion);
+
+          if (Platform.isAndroid) {
+            final info = await InAppUpdate.checkForUpdate();
+            if (info.updateAvailability == UpdateAvailability.updateAvailable) {
+              required ? await InAppUpdate.performImmediateUpdate() : await InAppUpdate.startFlexibleUpdate();
+              return;
+            }
+          }
+          if (required) {
+            router.go('/force-update');               // blocking screen with a store link
+          } else if (current < Version.parse(policy.recommendedVersion)) {
+            showUpdateBanner();
+          }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="updateCheck.ts" data-note="React Native: sp-react-native-in-app-updates, or for JS-only fixes, over-the-air updates (expo-updates / CodePush) within store rules.">
+        import * as Updates from 'expo-updates';
+        import { Linking, Platform } from 'react-native';
+        import DeviceInfo from 'react-native-device-info';
+        import semver from 'semver';
+
+        export async function checkForUpdates(policy: { minimumVersion: string; recommendedVersion: string; storeUrl: string }) {
+          // 1) Over-the-air JS update (only JS/assets; native changes still need a store release)
+          try {
+            const ota = await Updates.checkForUpdateAsync();
+            if (ota.isAvailable) { await Updates.fetchUpdateAsync(); await Updates.reloadAsync(); return; }
+          } catch { /* offline: ignore */ }
+
+          // 2) Native store version policy
+          const current = DeviceInfo.getVersion();
+          if (semver.lt(current, policy.minimumVersion)) return showForceUpdate(() => Linking.openURL(policy.storeUrl));
+          if (semver.lt(current, policy.recommendedVersion)) showUpdateBanner(Platform.OS);
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="auto-halt.js" data-run data-note="The release-health gate, simulated. Real code reads Crashlytics/Sentry/Play vitals and calls the Play Developer API or App Store Connect API.">
+        const steps = [1, 5, 10, 20, 50, 100];
+        const THRESHOLD = 0.995;           // crash-free sessions
+        const MIN_SESSIONS = 2000;         // don't decide on noise
+
+        // Fake daily metrics for the new version: crash-free degrades once it reaches more device types.
+        const metrics = (pct) => ({ sessions: pct * 3000, crashFree: pct < 10 ? 0.998 : 0.991 });
+
+        for (const pct of steps) {
+          const m = metrics(pct);
+          if (m.sessions < MIN_SESSIONS) { console.log(`${pct}%: only ${m.sessions} sessions, wait another day`); continue; }
+          if (m.crashFree < THRESHOLD) {
+            console.log(`${pct}%: crash-free ${(m.crashFree * 100).toFixed(1)}% < ${THRESHOLD * 100}% → HALT rollout, page on-call`);
+            break;
+          }
+          console.log(`${pct}%: crash-free ${(m.crashFree * 100).toFixed(1)}% ✓ → next step`);
+        }
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Practice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Staged / phased rollout</td><td>Every production release</td><td>Urgent hotfix for a crash (go wide quickly)</td><td>Limits blast radius, real-world signal early</td><td>Features reach users slower; needs monitoring</td></tr>
+          <tr><td>Fixed release train</td><td>Teams with several squads</td><td>Very small teams shipping rarely</td><td>Predictable, less pressure per release</td><td>Features wait for the next train (flags help)</td></tr>
+          <tr><td>Forced update</td><td>Security issues, API breaks you can't bridge</td><td>Routine releases</td><td>Removes old versions quickly</td><td>Blocks users, especially on old OS versions</td></tr>
+          <tr><td>Over-the-air JS updates (RN/Expo)</td><td>JS-only bug fixes</td><td>Native changes, changing app purpose (store rules)</td><td>Minutes, no review</td><td>Version skew between JS and native; store policy limits</td></tr>
+          <tr><td>Beta programs (TestFlight, Play tracks)</td><td>Before every release</td><td>—</td><td>Real devices, early feedback</td><td>Small, unrepresentative audience</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Can you roll back a mobile release?</summary>
+      <div class="answer"><p>No. Users who installed it keep it; there's no downgrade. You halt the rollout to stop new installs, disable the feature via a flag if possible, and roll forward with a hotfix (a new version number), optionally forcing the update.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How do Play staged rollouts and App Store phased releases differ?</summary>
+      <div class="answer"><p>Play lets you pick any percentage and change or halt it at any time. App Store phased release follows a fixed 7-day schedule for automatic updates, can be paused (up to 30 days total) or released to everyone, and users can always update manually from the store page.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What metrics gate the next rollout step?</summary>
+      <div class="answer"><p>Per-version crash-free users and sessions, ANR/hang rate, startup time, key API error rates and business funnels (sign-in success, checkout conversion) compared with the previous version, with enough sessions to be meaningful. Automate halts on hard thresholds and require a human for the rest.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> A crash affects 5% of sessions in a release at 20%. Walk through your response.</summary>
+      <div class="answer"><p>Halt the rollout. If the code path is flagged, turn it off and confirm crash rate drops. Find the cause (stack traces, affected devices/OS), fix it, add a test, build a hotfix, request expedited review, and roll it out quickly (it's a fix). Communicate status, consider a minimum-version bump if the crash corrupts data, and do a blameless postmortem: why didn't beta or monitoring catch it earlier?</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Design the release process for a 40-engineer mobile team.</summary>
+      <div class="answer"><p>Trunk-based development with feature flags; a weekly train with automated branch cut, CI (tests, lint, size and performance budgets), internal dogfood builds daily, beta tracks, and a release captain rotation. Automated staged rollout with health gates and auto-halt, release notes generation, crash triage on-call, and dashboards per version. Hotfix path: cherry-pick to the release branch, expedited review. Track adoption to drive minimum-version policy and API deprecations.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-14"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Mobile releases can't be rolled back; you halt and roll forward.</li>
+      <li>Release gradually (staged/phased) and gate each step on per-version health.</li>
+      <li>Automate the halt; humans notice too late.</li>
+      <li>Kill switches stop a flagged crash in minutes; hotfixes take days.</li>
+      <li>Adoption is slow; your backend and support policy must cover the long tail.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Hidden crash in v4.2 (day-by-day model, 28 days)
+     ------------------------------------------------------------------------
+     eligible(d): rollout share offered v4.2 (schedule per strategy; frozen
+                  when halted). iOS adds ~1%/day manual updates.
+     installed:   B += 0.30 × (eligible − B) while v4.2 is current;
+                  once the hotfix is out, B shrinks 30%/day (users move on).
+     crashes/day = B × DAU × 3 sessions × severity (0 after the kill switch).
+     detection:   alert → the day after crashes first reach 200/day;
+                  no alert → 2 days after crashes/day first exceed 5,000.
+     hotfix:      available on detection + 1 day (fix + build) + review.
+     ======================================================================== */
+  var DAU = 1000000, SESS = 3, DAYS = 28, ADOPT = 0.3;
+  var SCHED = {
+    full: [1],
+    play: [0.01, 0.05, 0.10, 0.20, 0.20, 0.50, 0.50, 1],
+    ios: [0.01, 0.02, 0.05, 0.10, 0.20, 0.50, 1]
+  };
+  function $(id) { return document.getElementById(id); }
+
+  function simulate(mode, sev, review, alert, flag) {
+    var B = 0, ever = 0, halted = false, detected = null, hotfixDay = null, killDay = null, manual = 0;
+    var days = [], events = [];
+    for (var d = 0; d < DAYS; d++) {
+      var sched = SCHED[mode], elig = halted ? B : sched[Math.min(d, sched.length - 1)];
+      if (mode === 'ios' && !halted && hotfixDay === null) { manual = Math.min(0.15, manual + 0.01); elig = Math.min(1, elig + manual); }
+      if (hotfixDay !== null && d >= hotfixDay) B = B * (1 - ADOPT);
+      else if (elig > B) { var add = ADOPT * (elig - B); B += add; ever += add; }
+      var stopped = killDay !== null && d >= killDay;
+      var crashes = stopped ? 0 : B * DAU * SESS * sev;
+      days.push({ B: B, crashes: crashes, elig: elig, cfs: 1 - (stopped ? 0 : sev) * (B) - 0.001 * (1 - B) - 0.001 * B });
+
+      if (detected === null) {
+        var sessions = B * DAU * SESS;
+        if (alert && days._firstSignal === undefined && crashes >= 200) days._firstSignal = d;   // enough crashes to trust
+        if (alert && days._firstSignal !== undefined && d >= days._firstSignal + 1) detected = d; // a day of data, then act
+        if (!alert) {
+          if (days._firstBig === undefined && crashes > 5000) days._firstBig = d;
+          if (days._firstBig !== undefined && d >= days._firstBig + 2) detected = d;
+        }
+        if (detected !== null) {
+          events.push('Day ' + d + ': ' + (alert ? 'crash-free alert fires on yesterday\'s data (' + SD.fmt.num(sessions) + ' sessions/day on 4.2)' : 'support tickets and 1★ reviews pile up; the team investigates') + '.');
+          halted = true; events.push('Day ' + d + ': rollout halted at ' + SD.fmt.pct(elig, 0) + ' eligible; ' + SD.fmt.pct(B, 1) + ' already installed (no downgrades).');
+          if (flag) { killDay = d + 1; events.push('Day ' + d + ': feature flag turned off; crashes stop as devices fetch the new config.'); }
+          hotfixDay = d + 1 + Math.ceil(review);
+          events.push('Day ' + hotfixDay + ': hotfix 4.2.1 approved after review and rolled out to 100%.');
+        }
+      }
+      if (killDay === null && hotfixDay !== null && d >= hotfixDay && B < 0.01) killDay = d;
+    }
+    var total = days.reduce(function (a, x) { return a + x.crashes; }, 0);
+    var worst = days.reduce(function (m, x) { return Math.min(m, x.cfs); }, 1);
+    var stopDay = killDay !== null ? killDay : (function () { for (var i = DAYS - 1; i >= 0; i--) if (days[i].crashes > 100) return i + 1; return 0; })();
+    return { days: days, ever: ever, total: total, worst: worst, stopDay: stopDay, events: events, detected: detected };
+  }
+
+  function render() {
+    var mode = $('rel-mode').value, sev = +$('rel-sev').value, review = +$('rel-review').value;
+    var r = simulate(mode, sev, review, $('rel-alert').checked, $('rel-flag').checked);
+    var W = 720, H = 240, L = 48, R = 48, T = 16, B = 30, pw = (W - L - R) / DAYS;
+    var maxC = Math.max(1, r.days.reduce(function (m, x) { return Math.max(m, x.crashes); }, 0));
+    var s = '';
+    [0, 0.25, 0.5, 0.75, 1].forEach(function (g) {
+      var y = T + (H - T - B) * (1 - g);
+      s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y + '" y2="' + y + '" stroke="var(--border)"/>' +
+        '<text x="' + (L - 6) + '" y="' + (y + 4) + '" text-anchor="end" font-size="10" fill="var(--text-3)">' + g * 100 + '%</text>' +
+        '<text x="' + (W - R + 6) + '" y="' + (y + 4) + '" font-size="10" fill="var(--text-3)">' + SD.fmt.num(maxC * g) + '</text>';
+    });
+    r.days.forEach(function (d, i) {
+      var h = (H - T - B) * d.crashes / maxC;
+      s += '<rect x="' + (L + i * pw + 2) + '" y="' + (H - B - h) + '" width="' + (pw - 4) + '" height="' + h + '" rx="2" fill="color-mix(in srgb, var(--bad) 55%, var(--surface))"><title>Day ' + i + ': ' + SD.fmt.int(d.crashes) + ' crashes</title></rect>';
+      if (i % 7 === 0) s += '<text x="' + (L + i * pw + pw / 2) + '" y="' + (H - 10) + '" text-anchor="middle" font-size="10" fill="var(--text-3)">day ' + i + '</text>';
+    });
+    var pts = r.days.map(function (d, i) { return (L + i * pw + pw / 2).toFixed(1) + ',' + (T + (H - T - B) * (1 - d.B)).toFixed(1); }).join(' ');
+    s += '<polyline points="' + pts + '" fill="none" stroke="var(--c-state)" stroke-width="2.5"/>';
+    if (r.detected !== null) s += '<line x1="' + (L + r.detected * pw + pw / 2) + '" x2="' + (L + r.detected * pw + pw / 2) + '" y1="' + T + '" y2="' + (H - B) + '" stroke="var(--warn)" stroke-dasharray="4 3"/><text x="' + (L + r.detected * pw + pw / 2 + 4) + '" y="' + (T + 10) + '" font-size="10" fill="var(--warn)">detected</text>';
+    s += '<text x="' + (W - R - 190) + '" y="' + (T + 14) + '" font-size="11" fill="var(--c-state)">— users on v4.2 (left axis)</text><text x="' + (W - R - 190) + '" y="' + (T + 28) + '" font-size="11" fill="var(--bad)">▮ crashes per day (right axis)</text>';
+    $('rel-svg').innerHTML = s;
+
+    $('rel-events').innerHTML = (r.events.length ? r.events : ['Nobody noticed within 4 weeks.']).map(function (e) { return '<li>' + e + '</li>'; }).join('');
+    SD.setStat('rel-ever', SD.fmt.num(r.ever * DAU) + ' (' + SD.fmt.pct(r.ever, 0) + ')', r.ever > 0.2 ? 'bad' : r.ever > 0.05 ? 'warn' : 'ok');
+    SD.setStat('rel-crashes', SD.fmt.num(r.total), r.total > 1e6 ? 'bad' : r.total > 1e5 ? 'warn' : 'ok');
+    SD.setStat('rel-cfs', SD.fmt.pct(r.worst, 2), r.worst < 0.99 ? 'bad' : r.worst < 0.995 ? 'warn' : 'ok');
+    SD.setStat('rel-stop', r.stopDay >= DAYS ? 'not within 28 days' : 'day ' + r.stopDay, r.stopDay > 14 ? 'bad' : r.stopDay > 5 ? 'warn' : 'ok');
+  }
+
+  ['rel-mode', 'rel-sev', 'rel-review', 'rel-alert', 'rel-flag'].forEach(function (id) { $(id).addEventListener('input', render); });
+  render();
+
+  SD.quiz('#quiz-14', {
+    questions: [
+      {
+        q: 'A release crashes for 3% of sessions. Which action stops new users from getting it?',
+        options: ['Rolling back to the previous version on users\' phones', 'Halting the staged rollout', 'Deleting the app from the store', 'Clearing the CDN'],
+        answer: 1,
+        explain: 'Halting stops new installs. Existing installs stay until a hotfix (or a kill switch if flagged).'
+      },
+      {
+        q: 'Why does staged rollout reduce damage even if you detect the crash on the same day as with a full rollout?',
+        options: ['Smaller builds', 'Fewer users have installed the bad version when you detect it', 'Store review is faster', 'Crashes are smaller'],
+        answer: 1,
+        explain: 'Blast radius: detection at 1–5% exposure means most users never get the bad build.'
+      },
+      {
+        q: 'Fastest way to stop a crash in a feature that\'s behind a remote flag?',
+        options: ['Hotfix with expedited review', 'Turn the flag off', 'Ask users to reinstall', 'Phased release pause'],
+        answer: 1,
+        explain: 'Minutes instead of days, as long as config updates reach devices quickly.'
+      },
+      {
+        q: 'App Store phased release is at day 2 (2%). Can a user still get the new version?',
+        options: ['No, never', 'Yes, by updating manually from the App Store', 'Only beta testers', 'Only on iPad'],
+        answer: 1,
+        explain: 'Phased release only throttles automatic updates.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>
