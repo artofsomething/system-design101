@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Component showcase — Rust 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .prog { list-style: none; padding: 0; margin: 0; font-family: var(--font-mono); font-size: 13px; counter-reset: ln; }
+    .prog li { counter-increment: ln; padding: 3px 10px 3px 38px; position: relative; border-radius: 6px; color: var(--text-2); }
+    .prog li::before { content: counter(ln); position: absolute; left: 10px; color: var(--text-3); }
+    .prog li.done { color: var(--text); }
+    .prog li.now { background: var(--accent-soft); color: var(--text); font-weight: 600; }
+    .prog li.err { background: var(--bad-soft); color: var(--bad); }
+    .own-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: var(--s-4); margin-top: var(--s-4); }
+    @media (max-width: 760px) { .own-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<!--
+  LESSON TEMPLATE (Rust course)
+  A real lesson sets data-lesson="NN" (an id from course-data.js); core.js then
+  builds the header, section pills, "mark complete" button and pager.
+  Rust snippets that are complete programs get data-playground (opens the
+  official Rust Playground in a new tab). Comparisons go in the same
+  <div class="code-group"> as extra tabs (go, ts, kotlin, swift, dart).
+-->
+<body data-root="../" data-page="showcase">
+
+<article class="lesson">
+  <header class="lesson-head">
+    <p class="eyebrow">Phase 1 · Shared components</p>
+    <h1>Component showcase</h1>
+    <p class="lede">Every lesson is built from the same parts: concept with an analogy, an SVG diagram, a simulation, Rust code (runnable in the Rust Playground) with comparisons in languages you know, trade-offs, interview questions, a quiz and key takeaways. The example topic is a preview of lesson 03: <strong>ownership</strong>.</p>
+    <nav class="section-pills" aria-label="Sections">
+      <a href="#concept">Concept</a><a href="#diagram">Diagram</a><a href="#simulation">Simulation</a><a href="#code">Code</a>
+      <a href="#tradeoffs">Trade-offs</a><a href="#interview">Interview</a><a href="#quiz">Quiz</a><a href="#takeaways">Takeaways</a>
+    </nav>
+  </header>
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Go, Java, Kotlin, Swift, Dart and JavaScript free memory for you with a garbage collector or reference counting at runtime. C and C++ make you free it yourself, which causes use-after-free and double-free bugs. Rust does neither: every value has exactly <strong>one owner</strong>, and when the owner goes out of scope the value is dropped. The compiler checks these rules, so there is no garbage collector and no manual <code>free</code>.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🔑</span>
+      <div><span class="title">Analogy: a house key</span>
+        <p>A house has one key holder. If you <em>give</em> the key to a friend (a move), you no longer have it and can't open the door. You can have a copy cut (a clone), and then there are two keys and two separate locks to look after. Or you can <em>lend</em> the key for an afternoon (a borrow): your friend uses it, but must give it back, and can't lend it on.</p>
+      </div>
+    </div>
+
+    <div class="callout tip"><span class="ico" aria-hidden="true">✅</span><div><span class="title">Tip</span><p>Small, fixed-size values like <code>i32</code>, <code>bool</code> and <code>char</code> are <code>Copy</code>: assigning them copies the bits and both stay usable. Moves matter for values that own heap memory, like <code>String</code> and <code>Vec</code>.</p></div></div>
+    <div class="callout warn"><span class="ico" aria-hidden="true">⚠️</span><div><span class="title">Watch out</span><p>Reaching for <code>.clone()</code> to silence every borrow-checker error works, but copies data each time. Borrowing (<code>&amp;</code>) is usually what you want.</p></div></div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 250" role="img" aria-label="A String in memory: the stack holds a pointer, length and capacity; the heap holds the bytes. After a move, the new variable owns the heap data and the old one can no longer be used. A borrow points at the owner without taking ownership.">
+        <text class="zone-label" x="20" y="22">Stack</text>
+        <text class="zone-label" x="430" y="22">Heap</text>
+        <g class="node moved" transform="translate(20,40)"><rect width="200" height="50" rx="8"/><text x="100" y="17">s1 (moved out)</text><text class="sub" x="100" y="34">ptr · len 5 · cap 5</text></g>
+        <g class="node stack" transform="translate(20,110)"><rect width="200" height="50" rx="8"/><text x="100" y="17">s2: String (owner)</text><text class="sub" x="100" y="34">ptr · len 5 · cap 5</text></g>
+        <g class="node borrow" transform="translate(20,180)"><rect width="200" height="50" rx="8"/><text x="100" y="17">r: &amp;String</text><text class="sub" x="100" y="34">borrow of s2</text></g>
+        <g class="node heap" transform="translate(430,110)"><rect width="200" height="50" rx="8"/><text x="100" y="17">"hello"</text><text class="sub" x="100" y="34">5 bytes, freed when s2 drops</text></g>
+        <path class="ptr" d="M220 135 H428" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="324" y="126">owns</text>
+        <path class="ptr borrow" d="M220 205 C 260 205, 260 150, 222 145" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="290" y="212">borrows (no ownership)</text>
+        <text class="label muted" x="324" y="58" text-anchor="middle">let s2 = s1;  // move: s1 is now unusable</text>
+      </svg>
+      <div class="legend" data-items="stack heap borrow"></div>
+      <figcaption>Figure 1 — One owner per heap allocation. Moves transfer ownership; borrows point without owning.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Pick a program and step through it line by line. Watch the stack and the heap, and see what the compiler says when a rule is broken.</p>
+
+    <div class="sim" id="own-sim">
+      <div class="sim-head">
+        <h3>Ownership, step by step</h3>
+        <span class="spacer"></span>
+        <div class="seg" id="own-prog" role="group" aria-label="Program">
+          <button type="button" data-v="move" aria-pressed="true">Move</button>
+          <button type="button" data-v="clone" aria-pressed="false">Clone</button>
+          <button type="button" data-v="borrow" aria-pressed="false">Borrow</button>
+        </div>
+        <button type="button" class="btn btn-sm" id="own-prev">← Back</button>
+        <button type="button" class="btn btn-sm btn-primary" id="own-next">Next line →</button>
+      </div>
+      <div class="sim-body">
+        <div class="own-grid">
+          <div>
+            <ol class="prog" id="own-code"></ol>
+            <div id="own-msg" aria-live="polite"></div>
+          </div>
+          <div class="sim-stage" style="min-height: 0">
+            <svg id="own-svg" class="diagram" viewBox="0 0 460 250" role="img" aria-label="Stack and heap for the current line"></svg>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The Rust tab opens the official Rust Playground in a new tab, so you can run it without installing anything. The Go and TypeScript tabs show the same code in languages you know: both compile and run, because their garbage collectors let two variables share one object.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="rust" data-title="main.rs" data-playground data-note="Run it, then uncomment the marked line to see compiler error E0382.">
+        fn main() {
+            let s1 = String::from("hello");
+            let s2 = s1;                 // ownership moves to s2
+            // println!("{s1}");         // error[E0382]: borrow of moved value: `s1`
+            println!("{s2}");
+
+            let a = String::from("hi");
+            let b = a.clone();           // deep copy: two owners, two heap allocations
+            println!("{a} {b}");
+
+            let len = calculate_length(&b); // borrow: b stays the owner
+            println!("{b} has {len} bytes");
+        } // b, a and s2 are dropped here, in reverse order: no GC, no free()
+
+        fn calculate_length(s: &String) -> usize {
+            s.len()
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="go" data-title="main.go" data-note="Compiles and runs: both variables point at the same data and the GC frees it later.">
+        package main
+
+        import "fmt"
+
+        func main() {
+            s1 := []byte("hello")
+            s2 := s1          // both slices share the same backing array
+            s2[0] = 'j'
+            fmt.Println(string(s1), string(s2)) // "jello jello": aliasing, decided at runtime
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="main.ts" data-note="Objects are shared by reference; the GC frees them when nothing points at them.">
+        const s1 = { text: 'hello' };
+        const s2 = s1;          // same object, two names
+        s2.text = 'jello';
+        console.log(s1.text);   // "jello": surprise mutations are possible anywhere
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="aliasing.js" data-run>
+        // Runnable here: the aliasing that Rust's ownership rules rule out.
+        const cart = { items: ['book'] };
+        const saved = cart;            // meant as a "copy" for undo…
+        cart.items.push('laptop');
+        console.log('saved:', JSON.stringify(saved.items)); // ["book","laptop"]: not a copy at all
+        const real = structuredClone(cart);                  // an explicit clone, like .clone() in Rust
+        cart.items.push('phone');
+        console.log('clone:', JSON.stringify(real.items));
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Approach</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Move</td><td>Handing a value to its next owner (into a function, a struct, a thread)</td><td>You still need the value afterwards</td><td>Zero cost: only the pointer moves</td><td>The old variable can't be used</td></tr>
+          <tr><td>Borrow (&amp; / &amp;mut)</td><td>Reading or changing a value temporarily</td><td>The callee must keep the value beyond the call</td><td>No copy, owner keeps control</td><td>Borrow rules and lifetimes to satisfy</td></tr>
+          <tr><td>Clone</td><td>You truly need an independent copy</td><td>Silencing the borrow checker in hot paths</td><td>Simple, independent values</td><td>Allocation and copying cost</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How does Rust manage memory without a garbage collector?</summary>
+      <div class="answer"><p>Ownership: every value has one owner, and the value is dropped (its memory freed) when the owner goes out of scope. Ownership can move, and values can be borrowed through references under rules the compiler checks: many shared references or one mutable reference, never outliving the owner. Memory is freed at a predictable point, with no runtime collector.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What is the difference between Copy and Clone?</summary>
+      <div class="answer"><p><code>Copy</code> types are duplicated implicitly with a bitwise copy on assignment (integers, bool, char, tuples of Copy types); they can't own heap data. <code>Clone</code> is an explicit, possibly expensive deep copy via <code>.clone()</code>, used for types like <code>String</code> and <code>Vec</code>.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-showcase"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Every value has one owner; it's dropped when the owner goes out of scope.</li>
+      <li>Assigning a heap-owning value moves it; the old variable becomes unusable.</li>
+      <li>Borrow with &amp; to use a value without taking it; clone only when you need a real copy.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+/* ==========================================================================
+   Ownership, step by step
+   --------------------------------------------------------------------------
+   Each program is a list of lines. Each line produces a full memory state:
+     stack: [{ name, type, kind: 'stack' | 'borrow' | 'moved', points: heapId | slotName }]
+     heap:  [{ id, text, freed? }]
+   plus an optional compiler message. Rendering just draws the state of the
+   current line, so stepping back is free.
+   ========================================================================== */
+SD.ready(function () {
+  var PROGRAMS = {
+    move: [
+      { code: 'let s1 = String::from("hello");', stack: [{ name: 's1', type: 'String', kind: 'stack', points: 'h1' }], heap: [{ id: 'h1', text: '"hello"' }],
+        note: 's1 owns a heap allocation holding "hello".' },
+      { code: 'let s2 = s1;', stack: [{ name: 's1', type: 'String', kind: 'moved' }, { name: 's2', type: 'String', kind: 'stack', points: 'h1' }], heap: [{ id: 'h1', text: '"hello"' }],
+        note: 'Ownership moves to s2. Only the pointer, length and capacity were copied; the heap data stayed put. s1 is now unusable.' },
+      { code: 'println!("{s1}");', stack: [{ name: 's1', type: 'String', kind: 'moved' }, { name: 's2', type: 'String', kind: 'stack', points: 'h1' }], heap: [{ id: 'h1', text: '"hello"' }],
+        error: 'error[E0382]: borrow of moved value: `s1`\n  |\n2 | let s2 = s1;\n  |          -- value moved here\n3 | println!("{s1}");\n  |           ^^^^ value borrowed here after move\n  = help: consider cloning: `s1.clone()`' },
+      { code: '}  // end of scope', stack: [], heap: [{ id: 'h1', text: '"hello"', freed: true }],
+        note: 's2 goes out of scope and drops the String: the heap memory is freed exactly once. (s1 was moved, so it drops nothing: no double free.)' }
+    ],
+    clone: [
+      { code: 'let s1 = String::from("hello");', stack: [{ name: 's1', type: 'String', kind: 'stack', points: 'h1' }], heap: [{ id: 'h1', text: '"hello"' }],
+        note: 's1 owns "hello".' },
+      { code: 'let s2 = s1.clone();', stack: [{ name: 's1', type: 'String', kind: 'stack', points: 'h1' }, { name: 's2', type: 'String', kind: 'stack', points: 'h2' }], heap: [{ id: 'h1', text: '"hello"' }, { id: 'h2', text: '"hello" (copy)' }],
+        note: 'clone() allocates a second heap buffer and copies the bytes. Two owners, two allocations.' },
+      { code: 'println!("{s1} {s2}");', stack: [{ name: 's1', type: 'String', kind: 'stack', points: 'h1' }, { name: 's2', type: 'String', kind: 'stack', points: 'h2' }], heap: [{ id: 'h1', text: '"hello"' }, { id: 'h2', text: '"hello" (copy)' }],
+        note: 'Both are valid: prints "hello hello".' },
+      { code: '}  // end of scope', stack: [], heap: [{ id: 'h1', text: '"hello"', freed: true }, { id: 'h2', text: '"hello" (copy)', freed: true }],
+        note: 'Dropped in reverse order of declaration: s2 first, then s1. Each frees its own allocation.' }
+    ],
+    borrow: [
+      { code: 'let s1 = String::from("hello");', stack: [{ name: 's1', type: 'String', kind: 'stack', points: 'h1' }], heap: [{ id: 'h1', text: '"hello"' }],
+        note: 's1 owns "hello".' },
+      { code: 'let len = calculate_length(&s1);', stack: [{ name: 's1', type: 'String', kind: 'stack', points: 'h1' }, { name: 's (param)', type: '&String', kind: 'borrow', points: 's1' }, { name: 'len', type: 'usize', kind: 'stack', value: '5' }], heap: [{ id: 'h1', text: '"hello"' }],
+        note: 'The function receives &s1: a reference that points at s1 without owning it. When the function returns, the reference ends; nothing is dropped.' },
+      { code: 'println!("{s1} has {len} bytes");', stack: [{ name: 's1', type: 'String', kind: 'stack', points: 'h1' }, { name: 'len', type: 'usize', kind: 'stack', value: '5' }], heap: [{ id: 'h1', text: '"hello"' }],
+        note: 's1 is still the owner and still usable. len is a usize, which is Copy: no heap involved.' },
+      { code: '}  // end of scope', stack: [], heap: [{ id: 'h1', text: '"hello"', freed: true }],
+        note: 's1 drops and frees the heap buffer.' }
+    ]
+  };
+
+  var prog = 'move', line = 0;
+  var svg = document.getElementById('own-svg');
+
+  function render() {
+    var lines = PROGRAMS[prog];
+    var codeEl = document.getElementById('own-code');
+    codeEl.innerHTML = '';
+    lines.forEach(function (l, i) {
+      var cls = i < line ? 'done' : i === line ? (l.error ? 'err' : 'now') : '';
+      codeEl.appendChild(SD.h('li', { class: cls, text: l.code }));
+    });
+    var cur = lines[line];
+    var msg = document.getElementById('own-msg');
+    msg.innerHTML = cur.error
+      ? '<pre class="rustc"><span class="e">' + SD.esc(cur.error.split('\n')[0]) + '</span>\n' + SD.esc(cur.error.split('\n').slice(1).join('\n')) + '</pre>'
+      : '<p class="compile-ok" style="font-size: var(--fs-sm); margin: var(--s-3) 0 0">✓ compiles · ' + SD.esc(cur.note) + '</p>';
+
+    // Draw stack (left) and heap (right).
+    svg.innerHTML = '';
+    svg.appendChild(SD.s('text', { class: 'zone-label', x: 10, y: 18, text: 'Stack' }));
+    svg.appendChild(SD.s('text', { class: 'zone-label', x: 290, y: 18, text: 'Heap' }));
+    var heapPos = {}, slotPos = {};
+    cur.heap.forEach(function (hp, i) {
+      var y = 40 + i * 70;
+      var g = SD.svgNode({ type: 'heap', x: 290, y: y, w: 160, h: 46, label: hp.text, sub: hp.freed ? 'freed' : 'heap allocation' });
+      if (hp.freed) g.classList.add('moved');
+      svg.appendChild(g);
+      heapPos[hp.id] = { x: 290, y: y + 23 };
+    });
+    var edges = SD.s('g');
+    svg.insertBefore(edges, svg.firstChild);
+    cur.stack.forEach(function (sl, i) {
+      var y = 30 + i * 56;
+      var kind = sl.kind === 'moved' ? 'stack' : sl.kind;
+      var g = SD.svgNode({ type: kind, x: 10, y: y, w: 170, h: 44, label: sl.name + ': ' + sl.type, sub: sl.kind === 'moved' ? 'moved out' : sl.value ? 'value ' + sl.value : sl.kind === 'borrow' ? 'reference' : 'ptr · len · cap' });
+      if (sl.kind === 'moved') g.classList.add('moved');
+      svg.appendChild(g);
+      slotPos[sl.name] = { x: 180, y: y + 22 };
+      if (sl.points && heapPos[sl.points]) {
+        edges.appendChild(SD.s('path', { class: 'ptr', d: 'M180 ' + (y + 22) + ' C 230 ' + (y + 22) + ', 240 ' + heapPos[sl.points].y + ', 288 ' + heapPos[sl.points].y, 'marker-end': 'url(#sd-arrow)' }));
+      }
+    });
+    cur.stack.forEach(function (sl, i) {
+      if (sl.kind === 'borrow' && slotPos[sl.points]) {
+        var y = 30 + i * 56 + 22, ty = slotPos[sl.points].y;
+        // Curve on the right edge of the stack column, back up to the owner slot.
+        edges.appendChild(SD.s('path', { class: 'ptr borrow', d: 'M180 ' + y + ' C 225 ' + y + ', 225 ' + (ty + 8) + ', 182 ' + (ty + 8), 'marker-end': 'url(#sd-arrow)' }));
+        edges.appendChild(SD.s('text', { class: 'edge-label', x: 236, y: (y + ty) / 2 + 4, text: '&' }));
+      }
+    });
+    if (!cur.stack.length) svg.appendChild(SD.s('text', { class: 'label muted', x: 20, y: 60, text: '(stack frame gone)' }));
+    document.getElementById('own-prev').disabled = line === 0;
+    document.getElementById('own-next').disabled = line === lines.length - 1;
+  }
+
+  document.getElementById('own-prev').addEventListener('click', function () { if (line > 0) { line--; render(); } });
+  document.getElementById('own-next').addEventListener('click', function () { if (line < PROGRAMS[prog].length - 1) { line++; render(); } });
+  document.getElementById('own-prog').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    SD.$$('#own-prog button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+    prog = b.getAttribute('data-v'); line = 0; render();
+  });
+  render();
+
+  SD.quiz('#quiz-showcase', {
+    id: 'showcase',
+    questions: [
+      {
+        q: 'After <code>let s2 = s1;</code> where s1 is a String, what happens if you use s1?',
+        options: ['It prints "hello"', 'Compile error: s1 was moved', 'It prints an empty string', 'Runtime panic'],
+        answer: 1,
+        explain: 'Ownership moved to s2. The compiler rejects any later use of s1 (error E0382), so there\'s never a double free or use-after-free.'
+      },
+      {
+        q: 'What does <code>s1.clone()</code> do for a String?',
+        options: ['Copies only the pointer', 'Allocates new heap memory and copies the bytes', 'Creates a reference', 'Moves s1'],
+        answer: 1,
+        explain: 'Clone is a deep copy: two independent owners and two heap allocations.'
+      },
+      {
+        q: 'Why is <code>let y = x;</code> fine to follow with a use of x when x is an i32?',
+        options: ['i32 is Copy, so the bits are copied and both stay valid', 'Rust ignores integers', 'i32 lives on the heap', 'It isn\'t fine'],
+        answer: 0,
+        explain: 'Copy types are duplicated implicitly. Moves only matter for types that own resources.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

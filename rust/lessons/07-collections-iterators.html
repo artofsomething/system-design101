@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>07 · Collections, Strings, Iterators and Closures — Rust 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .pipe { display: grid; grid-template-columns: repeat(5, 1fr); gap: var(--s-2); margin-top: var(--s-4); align-items: stretch; }
+    .stage { border: 1.6px solid var(--c); border-radius: var(--radius); padding: var(--s-2) var(--s-3); background: color-mix(in srgb, var(--c) 8%, var(--surface)); font-size: var(--fs-sm); min-height: 96px; transition: box-shadow var(--dur-fast); }
+    .stage.flash { box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 45%, transparent); }
+    .stage .t { font-family: var(--font-mono); font-weight: 650; font-size: 12.5px; }
+    .stage .n { font-size: var(--fs-xl); font-weight: 700; font-variant-numeric: tabular-nums; }
+    .stage .cur { font-family: var(--font-mono); font-size: 12px; color: var(--text-3); min-height: 1.4em; }
+    .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: var(--s-2); }
+    .chip { font-family: var(--font-mono); font-size: 11.5px; padding: 2px 7px; border-radius: 99px; background: var(--surface-3); color: var(--text-2); }
+    .chip.done { opacity: 0.35; }
+    .chip.now { background: var(--accent); color: var(--on-accent); }
+    .chip.out { background: var(--ok-soft); color: var(--ok); }
+    .trace { font-family: var(--font-mono); font-size: 12px; max-height: 190px; overflow-y: auto; margin-top: var(--s-3); padding: var(--s-2) var(--s-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--code-bg); line-height: 1.7; }
+    .trace .x { color: var(--bad); }
+    .trace .y { color: var(--ok); }
+    @media (max-width: 760px) { .pipe { grid-template-columns: 1fr 1fr; } }
+  </style>
+</head>
+<body data-root="../" data-lesson="07">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Most real code is about collections: lists of users, maps of settings, strings of text. Rust's standard collections (<code>Vec</code>, <code>String</code>, <code>HashMap</code>) plus <strong>iterators</strong> and <strong>closures</strong> let you write <code>filter</code>/<code>map</code>/<code>sum</code> chains like in Kotlin or TypeScript, but they compile down to the same machine code as a hand-written loop. That's what Rust means by a <em>zero-cost abstraction</em>.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🏭</span>
+      <div><span class="title">Analogy: an assembly line vs batch processing</span>
+        <p>JavaScript's <code>array.map().filter()</code> is batch processing: paint <em>every</em> part, put them all in a crate, then inspect the whole crate. Rust iterators are an assembly line: each part goes through painting and inspection one at a time, and when you've got the 3 good parts you asked for, the line stops. No intermediate crates, and no work wasted on parts nobody needed.</p>
+      </div>
+    </div>
+
+    <h3>The three collections you'll use daily</h3>
+    <ul>
+      <li><strong><code>Vec&lt;T&gt;</code></strong>: a growable array. <code>vec![1, 2, 3]</code>, <code>push</code>, <code>pop</code>, <code>len</code>, indexing (<code>v[0]</code> panics if out of bounds; <code>v.get(0)</code> returns an <code>Option</code>), <code>sort</code>, <code>retain</code>, <code>dedup</code>.</li>
+      <li><strong><code>String</code> vs <code>&amp;str</code></strong>: <code>String</code> is an owned, growable UTF-8 buffer; <code>&amp;str</code> is a borrowed view into one, or a literal. Functions take <code>&amp;str</code> and return <code>String</code> when they create new text. Strings can't be indexed by position (<code>s[0]</code>), because characters vary from 1 to 4 bytes; use <code>chars()</code>, <code>bytes()</code> or slicing on boundaries (lesson 04).</li>
+      <li><strong><code>HashMap&lt;K, V&gt;</code></strong>: key-value storage. The <em>entry API</em> handles insert-or-update in one lookup: <code>*counts.entry(word).or_insert(0) += 1;</code>. Use <code>BTreeMap</code> for sorted keys and <code>HashSet</code> for uniqueness.</li>
+    </ul>
+
+    <h3>Iterators</h3>
+    <ul>
+      <li>Three ways to iterate: <code>iter()</code> borrows items (<code>&amp;T</code>), <code>iter_mut()</code> borrows them mutably (<code>&amp;mut T</code>), <code>into_iter()</code> takes ownership (<code>T</code>, consuming the collection). <code>for x in &amp;v</code> is <code>v.iter()</code>.</li>
+      <li><strong>Adapters</strong> (<code>map</code>, <code>filter</code>, <code>enumerate</code>, <code>zip</code>, <code>take</code>, <code>skip</code>, <code>flat_map</code>, <code>chain</code>) are <strong>lazy</strong>: they do nothing until a <strong>consumer</strong> (<code>collect</code>, <code>sum</code>, <code>count</code>, <code>find</code>, <code>any</code>, <code>fold</code>, <code>for</code>) pulls values through.</li>
+      <li><code>collect()</code> builds whatever you ask for: <code>Vec</code>, <code>HashMap</code>, <code>String</code>, even <code>Result&lt;Vec&lt;T&gt;, E&gt;</code> (it stops at the first error).</li>
+    </ul>
+
+    <h3>Closures</h3>
+    <ul>
+      <li><code>|x| x * 2</code>, <code>|a, b| a.cmp(b)</code>: anonymous functions that can capture variables from their surroundings.</li>
+      <li>They capture as little as needed: by reference, by mutable reference, or by value with <code>move</code> (needed when the closure outlives the scope, e.g. sent to a thread or async task, lessons 12–13).</li>
+      <li>Traits <code>Fn</code> / <code>FnMut</code> / <code>FnOnce</code> describe how a closure uses what it captured.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Iterators are often faster than indexing loops</span>
+        <p>A <code>for i in 0..v.len() { v[i] }</code> loop does a bounds check on every access. <code>v.iter()</code> doesn't need one, and the optimiser can vectorise it. Prefer iterator chains; they're the idiomatic and usually the fastest option.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 250" role="img" aria-label="Lazy iterator pipeline: collect pulls one item at a time through filter and map from the source vector; nothing runs until collect asks. An eager array chain instead builds a full intermediate array at each step.">
+        <text class="zone-label" x="20" y="22">Rust: lazy, pull-based, one item at a time</text>
+        <g class="node stack" transform="translate(20,40)"><rect width="110" height="46" rx="9"/><text x="55" y="16">v.iter()</text><text class="sub" x="55" y="32">1, 2, 3, 4 …</text></g>
+        <g class="node borrow" transform="translate(170,40)"><rect width="120" height="46" rx="9"/><text x="60" y="16">.map(|x| x * x)</text><text class="sub" x="60" y="32">adapter (lazy)</text></g>
+        <g class="node borrow" transform="translate(330,40)"><rect width="130" height="46" rx="9"/><text x="65" y="16">.filter(|x| x % 2 == 0)</text><text class="sub" x="65" y="32">adapter (lazy)</text></g>
+        <g class="node borrow" transform="translate(500,40)"><rect width="80" height="46" rx="9"/><text x="40" y="16">.take(3)</text><text class="sub" x="40" y="32">stops early</text></g>
+        <g class="node server" transform="translate(610,40)"><rect width="100" height="46" rx="9"/><text x="50" y="16">.collect()</text><text class="sub" x="50" y="32">consumer pulls</text></g>
+        <path class="edge" d="M130 63 H168" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M290 63 H328" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M460 63 H498" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M580 63 H608" marker-end="url(#sd-arrow)"/>
+        <path class="edge accent dashed" d="M660 90 C 660 120, 80 120, 75 92" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="370" y="126">next()? next()? next()? — demand flows backwards, one item at a time</text>
+
+        <text class="zone-label" x="20" y="166">JavaScript arrays: eager, a full array per step</text>
+        <g class="node external" transform="translate(20,180)"><rect width="150" height="44" rx="9"/><text x="75" y="22">[1 … 20]</text></g>
+        <g class="node heap" transform="translate(210,180)"><rect width="150" height="44" rx="9"/><text x="75" y="15">.map → new array</text><text class="sub" x="75" y="31">20 calls, 20 items</text></g>
+        <g class="node heap" transform="translate(400,180)"><rect width="150" height="44" rx="9"/><text x="75" y="15">.filter → new array</text><text class="sub" x="75" y="31">20 calls, 10 items</text></g>
+        <g class="node external" transform="translate(590,180)"><rect width="120" height="44" rx="9"/><text x="60" y="22">.slice(0, 3)</text></g>
+        <path class="edge" d="M170 202 H208" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M360 202 H398" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M550 202 H588" marker-end="url(#sd-arrow)"/>
+      </svg>
+      <div class="legend" data-items="stack borrow server heap"></div>
+      <figcaption>Figure 1 — Lazy iterators fuse into one loop with no intermediate allocations, and stop as soon as the consumer has enough.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Run <code>(1..=20).map(|x| x * x).filter(|x| x % 2 == 0).take(n)</code> both ways and count the work. Watch the lazy version pull one item at a time and stop the moment <code>take</code> is satisfied.</p>
+
+    <div class="sim" id="it-sim">
+      <div class="sim-head"><h3>Iterator pipeline</h3><span class="spacer"></span>
+        <div class="seg" id="it-mode" role="group" aria-label="Evaluation">
+          <button type="button" data-v="lazy" aria-pressed="true">Rust (lazy)</button>
+          <button type="button" data-v="eager" aria-pressed="false">JS arrays (eager)</button>
+        </div>
+        <button type="button" class="btn btn-sm btn-primary" id="it-run">▶ Run</button>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">take(n) <output for="it-take"></output></span><input type="range" id="it-take" min="1" max="10" value="3"></label>
+          <label class="ctl"><span class="ctl-label">Source size <output for="it-size"></output></span><input type="range" id="it-size" min="10" max="1000" step="10" value="20"></label>
+          <label class="ctl"><span class="ctl-label">Speed <output for="it-speed"></output></span><input type="range" id="it-speed" min="1" max="10" value="4" data-format="x"></label>
+        </div>
+        <div class="pipe">
+          <div class="stage" id="st-src" style="--c: var(--c-stack)"><div class="t">(1..=N)</div><div class="n" id="n-src">0</div><div class="cur">items produced</div></div>
+          <div class="stage" id="st-map" style="--c: var(--c-borrow)"><div class="t">.map(|x| x * x)</div><div class="n" id="n-map">0</div><div class="cur" id="c-map">closure calls</div></div>
+          <div class="stage" id="st-filter" style="--c: var(--c-borrow)"><div class="t">.filter(even)</div><div class="n" id="n-filter">0</div><div class="cur" id="c-filter">closure calls</div></div>
+          <div class="stage" id="st-take" style="--c: var(--c-mutb)"><div class="t">.take(n)</div><div class="n" id="n-take">0</div><div class="cur">items let through</div></div>
+          <div class="stage" id="st-out" style="--c: var(--c-server)"><div class="t">.collect()</div><div class="n" id="n-alloc">0</div><div class="cur">intermediate items allocated</div></div>
+        </div>
+        <div class="chips" id="it-chips"></div>
+        <div class="trace" id="it-trace" aria-live="polite"></div>
+        <p class="muted" id="it-summary" style="font-size: var(--fs-sm); margin: var(--s-3) 0 0"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Everyday collection work: a word count with <code>HashMap</code> and the entry API, iterator chains with closures, <code>String</code> vs <code>&amp;str</code>, and collecting into a <code>Result</code>.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="rust" data-title="main.rs" data-playground>
+        use std::collections::HashMap;
+
+        #[derive(Debug)]
+        struct Product { name: String, price_cents: u32, in_stock: bool }
+
+        fn shout(s: &str) -> String {                 // take &str, return a new String
+            format!("{}!", s.to_uppercase())
+        }
+
+        fn main() {
+            // Vec + iterator chain: lazy adapters, one consumer.
+            let products = vec![
+                Product { name: "Keyboard".into(), price_cents: 4_999, in_stock: true },
+                Product { name: "Mouse".into(), price_cents: 1_999, in_stock: false },
+                Product { name: "Monitor".into(), price_cents: 19_999, in_stock: true },
+            ];
+            let available: Vec<&str> = products.iter()
+                .filter(|p| p.in_stock)                // closure borrows each &Product
+                .map(|p| p.name.as_str())
+                .collect();
+            let total: u32 = products.iter().filter(|p| p.in_stock).map(|p| p.price_cents).sum();
+            println!("available {available:?}, total €{}.{:02}", total / 100, total % 100);
+
+            // Closures capture their environment.
+            let discount = 10;
+            let apply = |cents: u32| cents * (100 - discount) / 100;   // borrows `discount`
+            println!("monitor on sale: {}", apply(products[2].price_cents));
+
+            // HashMap word count with the entry API (one lookup per word).
+            let text = "the quick brown fox jumps over the lazy dog the end";
+            let mut counts: HashMap<&str, usize> = HashMap::new();
+            for word in text.split_whitespace() {
+                *counts.entry(word).or_insert(0) += 1;
+            }
+            let mut top: Vec<(&str, usize)> = counts.into_iter().collect();
+            top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));  // by count desc, then word
+            println!("top 3: {:?}", &top[..3]);
+
+            // String vs &str.
+            let mut greeting = String::from("hello");
+            greeting.push_str(", world");             // String grows
+            let first: &str = &greeting[..5];          // &str borrows part of it
+            println!("{} / {} / {} chars", shout(first), greeting, greeting.chars().count());
+
+            // collect into Result: stops at the first parse error.
+            let good: Result<Vec<u32>, _> = ["1", "2", "3"].iter().map(|s| s.parse::<u32>()).collect();
+            let bad: Result<Vec<u32>, _> = ["1", "x", "3"].iter().map(|s| s.parse::<u32>()).collect();
+            println!("{good:?} {bad:?}");
+
+            // Laziness: nothing runs until a consumer pulls.
+            let lazy = (1..).map(|x| x * x).filter(|x| x % 2 == 0);   // infinite, but fine
+            let first_three: Vec<u64> = lazy.take(3).collect();
+            println!("first three even squares: {first_three:?}");
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="go" data-title="main.go" data-note="Go 1.23 has iterator functions (iter.Seq) and slices/maps helpers, but most code still uses plain loops.">
+        package main
+
+        import (
+            "fmt"
+            "sort"
+            "strings"
+        )
+
+        func main() {
+            text := "the quick brown fox jumps over the lazy dog the end"
+            counts := map[string]int{}
+            for _, w := range strings.Fields(text) {
+                counts[w]++ // zero value makes counting easy
+            }
+            type kv struct {
+                word  string
+                count int
+            }
+            var top []kv
+            for w, c := range counts {
+                top = append(top, kv{w, c})
+            }
+            sort.Slice(top, func(i, j int) bool {
+                if top[i].count != top[j].count {
+                    return top[i].count > top[j].count
+                }
+                return top[i].word < top[j].word
+            })
+            fmt.Println(top[:3])
+
+            var evens []int // "first three even squares" as an explicit loop
+            for x := 1; len(evens) < 3; x++ {
+                if sq := x * x; sq%2 == 0 {
+                    evens = append(evens, sq)
+                }
+            }
+            fmt.Println(evens)
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="main.ts" data-note="Array methods are eager: each step allocates a full new array. Generators can be lazy, at a cost.">
+        const text = 'the quick brown fox jumps over the lazy dog the end';
+        const counts = new Map<string, number>();
+        for (const w of text.split(/\s+/)) counts.set(w, (counts.get(w) ?? 0) + 1);
+        const top = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 3);
+        console.log(top);
+
+        // Eager: squares ALL numbers, filters ALL, then keeps 3.
+        const firstThree = Array.from({ length: 1000 }, (_, i) => i + 1)
+          .map((x) => x * x)
+          .filter((x) => x % 2 === 0)
+          .slice(0, 3);
+        console.log(firstThree);
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="lazy-vs-eager.js" data-run>
+        // Count closure calls: eager array chain vs a lazy generator chain (like Rust iterators).
+        let calls = 0;
+        const sq = (x) => { calls++; return x * x; };
+        const even = (x) => { calls++; return x % 2 === 0; };
+        const src = Array.from({ length: 1000 }, (_, i) => i + 1);
+
+        calls = 0;
+        src.map(sq).filter(even).slice(0, 3);
+        console.log('eager closure calls:', calls);
+
+        function* map(it, f) { for (const x of it) yield f(x); }
+        function* filter(it, p) { for (const x of it) if (p(x)) yield x; }
+        function* take(it, n) { if (n <= 0) return; for (const x of it) { yield x; if (--n === 0) return; } }
+
+        calls = 0;
+        const out = [...take(filter(map(src, sq), even), 3)];
+        console.log('lazy closure calls: ', calls, '→', out);
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Iterator chains</td><td>Transforming, filtering, aggregating collections</td><td>Logic with many early exits and side effects (a plain loop may read better)</td><td>Concise, no bounds checks, fused into one loop, no temporaries</td><td>Long chains with complex closures can be hard to debug</td></tr>
+          <tr><td><code>Vec</code></td><td>The default sequence</td><td>Frequent inserts/removals at the front (use VecDeque)</td><td>Contiguous memory, cache-friendly, fast</td><td>Growth reallocates; reserve capacity when the size is known</td></tr>
+          <tr><td><code>HashMap</code></td><td>Lookups by key</td><td>Needing sorted iteration (BTreeMap) or tiny maps (a Vec of pairs can be faster)</td><td>O(1) average lookups; entry API</td><td>Random iteration order; DoS-resistant default hasher is a bit slower</td></tr>
+          <tr><td><code>String</code> / <code>&amp;str</code></td><td>Owned text / borrowed text</td><td>Indexing by character position (use chars())</td><td>UTF-8 correct by construction</td><td>Byte vs char distinctions to learn</td></tr>
+          <tr><td><code>into_iter()</code> (consuming)</td><td>You're done with the collection and want owned items</td><td>You still need the collection</td><td>No clones needed</td><td>The collection is gone afterwards</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What's the difference between String and &amp;str?</summary>
+      <div class="answer"><p>String is an owned, heap-allocated, growable UTF-8 buffer. &amp;str is a borrowed slice of UTF-8 bytes (pointer + length), pointing into a String, a literal in the binary, or other memory. Take &amp;str in parameters; return String when you create new text.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What's the difference between iter(), iter_mut() and into_iter()?</summary>
+      <div class="answer"><p>iter() yields &amp;T (the collection is borrowed), iter_mut() yields &amp;mut T (you can modify items in place), into_iter() yields T and consumes the collection (ownership of each item moves out). A for loop over v, &amp;v and &amp;mut v uses into_iter, iter and iter_mut respectively.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Why are Rust iterators called zero-cost abstractions?</summary>
+      <div class="answer"><p>Adapters are lazy structs that the compiler inlines and fuses into a single loop: no intermediate collections, no virtual calls, often no bounds checks, and sometimes SIMD vectorisation. The generated code matches, or beats, a hand-written loop.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you count word frequencies efficiently?</summary>
+      <div class="answer"><p>A HashMap&lt;&amp;str, usize&gt; and the entry API: <code>*map.entry(word).or_insert(0) += 1;</code>. One hash lookup per word, borrowing words from the input instead of allocating Strings. Sort the entries at the end if you need a top-N, or use a BinaryHeap for large inputs.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> What are Fn, FnMut and FnOnce, and why do they matter for APIs?</summary>
+      <div class="answer"><p>They describe how a closure uses its captures: Fn only reads (callable many times, even concurrently), FnMut mutates captured state (callable many times, exclusively), FnOnce consumes captures (callable once). APIs should ask for the least restrictive bound they need: thread::spawn takes FnOnce + Send + 'static, iterator map takes FnMut, a shared callback might need Fn + Send + Sync.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-07"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Vec, String and HashMap cover most needs; the entry API makes insert-or-update a single lookup.</li>
+      <li>String owns text; &amp;str borrows it. Strings are UTF-8, so no indexing by character position.</li>
+      <li>Iterator adapters are lazy; a consumer pulls items one at a time, and take/find stop early.</li>
+      <li>iter() borrows, iter_mut() borrows mutably, into_iter() consumes.</li>
+      <li>Closures capture their environment; move makes them own what they capture.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Iterator pipeline
+     ------------------------------------------------------------------------
+     build(): turns the pipeline into a list of events.
+       lazy:  for each source item, map → filter → take, stopping when take
+              has n items (that's what pulling through next() does)
+       eager: map over ALL items (allocating a new array), filter ALL
+              (another array), then slice the first n
+     play(): replays the events with a delay so you can watch them.
+     ======================================================================== */
+  var timer = null;
+  function mode() { return SD.$('#it-mode button[aria-pressed="true"]').getAttribute('data-v'); }
+  function val(id) { return +document.getElementById(id).value; }
+
+  function build() {
+    var n = val('it-take'), size = val('it-size'), ev = [];
+    if (mode() === 'lazy') {
+      var got = 0;
+      for (var x = 1; x <= size && got < n; x++) {
+        var sq = x * x, keep = sq % 2 === 0;
+        ev.push({ src: x, map: sq, filter: keep, take: keep ? ++got : null });
+      }
+    } else {
+      for (var a = 1; a <= size; a++) ev.push({ src: a, map: a * a, phase: 'map' });
+      var squares = [];
+      for (var b = 1; b <= size; b++) squares.push(b * b);
+      var evens = [];
+      squares.forEach(function (s) { var k = s % 2 === 0; ev.push({ src: Math.sqrt(s), mapVal: s, filter: k, phase: 'filter' }); if (k) evens.push(s); });
+      evens.slice(0, n).forEach(function (s, i) { ev.push({ take: i + 1, mapVal: s, phase: 'take' }); });
+    }
+    return ev;
+  }
+
+  function flash(id) { var e = document.getElementById(id); e.classList.add('flash'); setTimeout(function () { e.classList.remove('flash'); }, 140); }
+
+  function play() {
+    clearInterval(timer);
+    var ev = build(), i = 0, size = val('it-size'), n = val('it-take');
+    var c = { src: 0, map: 0, filter: 0, take: 0, alloc: 0 };
+    var out = [], trace = document.getElementById('it-trace'), chips = document.getElementById('it-chips');
+    trace.innerHTML = '';
+    chips.innerHTML = '';
+    var showChips = Math.min(size, 40);
+    for (var k = 1; k <= showChips; k++) chips.appendChild(SD.h('span', { class: 'chip', id: 'chip-' + k, text: String(k) }));
+    if (size > showChips) chips.appendChild(SD.h('span', { class: 'chip', text: '… ' + size }));
+    ['n-src', 'n-map', 'n-filter', 'n-take', 'n-alloc'].forEach(function (id) { document.getElementById(id).textContent = '0'; });
+
+    function stepOne() {
+      if (i >= ev.length) { clearInterval(timer); finish(); return; }
+      var e = ev[i++], line = '';
+      if (mode() === 'lazy') {
+        c.src++; c.map++; c.filter++;
+        var chip = document.getElementById('chip-' + e.src);
+        SD.$$('.chip.now').forEach(function (x) { x.classList.remove('now'); x.classList.add('done'); });
+        if (chip) chip.className = 'chip now';
+        flash('st-src'); flash('st-map'); flash('st-filter');
+        document.getElementById('c-map').textContent = e.src + ' → ' + e.map;
+        document.getElementById('c-filter').textContent = e.map + (e.filter ? ' ✓ even' : ' ✗ odd');
+        line = 'next() → ' + e.src + ' → map → ' + e.map + ' → filter ' + (e.filter ? '<span class="y">✓</span>' : '<span class="x">✗</span>');
+        if (e.take) { c.take++; out.push(e.map); flash('st-take'); line += ' → take (' + e.take + '/' + n + ')'; if (chip) chip.className = 'chip out'; }
+      } else if (e.phase === 'map') {
+        c.src++; c.map++; c.alloc++;
+        flash('st-map'); document.getElementById('c-map').textContent = e.src + ' → ' + e.map;
+        var ch = document.getElementById('chip-' + e.src); if (ch) ch.className = 'chip done';
+        line = 'map: ' + e.src + ' → ' + e.map + ' (pushed into new array)';
+      } else if (e.phase === 'filter') {
+        c.filter++; if (e.filter) c.alloc++;
+        flash('st-filter'); document.getElementById('c-filter').textContent = e.mapVal + (e.filter ? ' ✓' : ' ✗');
+        line = 'filter: ' + e.mapVal + ' ' + (e.filter ? '<span class="y">✓ kept (pushed into another array)</span>' : '<span class="x">✗</span>');
+      } else {
+        c.take++; out.push(e.mapVal); flash('st-take');
+        line = 'slice(0, ' + n + '): ' + e.mapVal;
+      }
+      trace.insertAdjacentHTML('afterbegin', '<div>' + line + '</div>');
+      document.getElementById('n-src').textContent = c.src;
+      document.getElementById('n-map').textContent = c.map;
+      document.getElementById('n-filter').textContent = c.filter;
+      document.getElementById('n-take').textContent = c.take;
+      document.getElementById('n-alloc').textContent = c.alloc;
+    }
+
+    function finish() {
+      var calls = c.map + c.filter;
+      document.getElementById('it-summary').innerHTML = (mode() === 'lazy'
+        ? '<strong>Lazy:</strong> ' + calls + ' closure calls, 0 intermediate allocations. Stopped after item ' + c.src + ' of ' + size + '.'
+        : '<strong>Eager:</strong> ' + calls + ' closure calls and ' + c.alloc + ' items copied into temporary arrays, to keep ' + n + '.') +
+        ' Result: [' + out.join(', ') + '].';
+    }
+
+    var delay = SD.reducedMotion() ? 0 : Math.max(15, 600 / val('it-speed'));
+    // Big sources: skip the animation and jump to the result.
+    if (delay === 0 || ev.length > 400) { while (i < ev.length) stepOne(); finish(); return; }
+    timer = setInterval(stepOne, delay);
+  }
+
+  document.getElementById('it-run').addEventListener('click', play);
+  document.getElementById('it-mode').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    SD.$$('#it-mode button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+    play();
+  });
+  ['it-take', 'it-size'].forEach(function (id) { document.getElementById(id).addEventListener('change', play); });
+
+  SD.quiz('#quiz-07', {
+    questions: [
+      {
+        q: 'What does <code>v.iter().map(|x| x * 2);</code> on its own do?',
+        options: ['Doubles every element in place', 'Nothing: adapters are lazy until consumed (the compiler even warns about an unused iterator)', 'Returns a new Vec', 'Panics'],
+        answer: 1,
+        explain: 'Iterator adapters are lazy. Add .collect(), .sum(), a for loop or another consumer.'
+      },
+      {
+        q: 'How many times does the map closure run in <code>(1..=1000).map(|x| x * x).filter(|x| x % 2 == 0).take(3).collect::&lt;Vec&lt;_&gt;&gt;()</code>?',
+        options: ['1000', '6', '3', '500'],
+        answer: 1,
+        explain: 'Even squares come from even x: 2, 4, 6. The pipeline pulls x = 1..6, then take(3) is satisfied and it stops.'
+      },
+      {
+        q: 'Which call yields owned items and consumes the Vec?',
+        options: ['iter()', 'iter_mut()', 'into_iter()', 'as_slice()'],
+        answer: 2,
+        explain: 'into_iter() moves each element out; the Vec can\'t be used afterwards.'
+      },
+      {
+        q: 'Why can\'t you write <code>let c = s[0];</code> for a String s?',
+        options: ['Strings are immutable', 'Characters are variable-width UTF-8, so a byte index isn\'t a character; use s.chars().next()', 'Indexing is too slow', 'You need unsafe'],
+        answer: 1,
+        explain: 'Rust refuses to pretend bytes are characters. chars(), bytes() and slicing on boundaries make the intent explicit.'
+      },
+      {
+        q: 'What does <code>*map.entry(word).or_insert(0) += 1;</code> do?',
+        options: ['Overwrites the count with 1', 'Inserts 0 if the word is missing, then increments the count, with a single lookup', 'Panics if the word is missing', 'Creates a new map'],
+        answer: 1,
+        explain: 'The entry API gives you a mutable reference to the existing or newly inserted value.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

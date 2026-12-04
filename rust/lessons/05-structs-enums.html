@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>05 · Structs, Enums and Pattern Matching — Rust 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .sm-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s-4); margin-top: var(--s-4); }
+    .state-value { font-family: var(--font-mono); font-size: var(--fs-md); font-weight: 700; padding: var(--s-3) var(--s-4); border-radius: var(--radius); background: var(--code-bg); border: 1px solid var(--code-border); }
+    .arms { list-style: none; padding: 0; margin: 0; font-family: var(--font-mono); font-size: 12.5px; }
+    .arms li { padding: 3px 8px; border-radius: 5px; color: var(--text-2); white-space: pre; }
+    .arms li.hit { background: var(--accent-soft); color: var(--text); font-weight: 600; }
+    .arms li.miss { background: var(--bad-soft); color: var(--bad); }
+    .history { font-family: var(--font-mono); font-size: 12px; color: var(--text-3); margin-top: var(--s-3); line-height: 1.7; }
+    @media (max-width: 760px) { .sm-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body data-root="../" data-lesson="05">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Rust models data with two building blocks: <strong>structs</strong> (a value that has <em>all</em> of these fields) and <strong>enums</strong> (a value that is <em>exactly one</em> of these variants, each with its own data). Together with <strong>pattern matching</strong>, they let you make invalid states impossible to represent, and have the compiler check that every case is handled.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">📦</span>
+      <div><span class="title">Analogy: a parcel and its tracking status</span>
+        <p>A parcel (struct) always has a sender, a recipient and a weight. Its status (enum) is exactly one of: label created, in transit (with a location), delivered (with a signature), returned (with a reason). It can't be "delivered" and "in transit" at once, and a signature only exists for "delivered". Model that with booleans and optional fields and nothing stops nonsense combinations.</p>
+      </div>
+    </div>
+
+    <h3>Structs and methods</h3>
+    <ul>
+      <li><code>struct User { id: u64, email: String, active: bool }</code>: named fields. Tuple structs: <code>struct Meters(f64);</code> (the newtype pattern, which gives units a distinct type).</li>
+      <li>Behaviour goes in <code>impl User { … }</code>. Methods take <code>&amp;self</code> (read), <code>&amp;mut self</code> (modify) or <code>self</code> (consume). <code>fn new(…) -&gt; Self</code> is the conventional constructor, an associated function called as <code>User::new(…)</code>.</li>
+      <li><code>#[derive(Debug, Clone, PartialEq)]</code> generates common trait implementations: printing with <code>{:?}</code>, cloning, comparing.</li>
+    </ul>
+
+    <h3>Enums carry data</h3>
+    <ul>
+      <li>Rust enums are <strong>sum types</strong> (tagged unions), like Kotlin/Swift sealed classes or TypeScript discriminated unions, and far more than C-style numbered constants: <code>enum Payment { Card { last4: String }, Cash, Voucher(u32) }</code>.</li>
+      <li><code>Option&lt;T&gt;</code> = <code>Some(T)</code> | <code>None</code> replaces null. <code>Result&lt;T, E&gt;</code> = <code>Ok(T)</code> | <code>Err(E)</code> replaces exceptions (lesson 06). Both are ordinary enums.</li>
+    </ul>
+
+    <h3>Pattern matching</h3>
+    <ul>
+      <li><code>match</code> must be <strong>exhaustive</strong>: every variant handled (or a <code>_</code> catch-all). Add a variant later and every incomplete <code>match</code> fails to compile, pointing at each place to update.</li>
+      <li>Patterns destructure: <code>Payment::Card { last4 } =&gt; …</code>, match on tuples <code>(state, event)</code>, ranges <code>1..=9</code>, guards <code>Some(n) if n &gt; 10</code>, and bindings <code>id @ 100..=199</code>.</li>
+      <li><code>if let Some(user) = find(id) { … }</code> and <code>let Some(user) = find(id) else { return; };</code> handle one case concisely.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Avoid _ for enums you own</span>
+        <p>A catch-all <code>_ =&gt;</code> arm silences the exhaustiveness check. When someone adds a variant, the compiler can't warn you. List the variants explicitly in important matches (state machines, permissions, billing).</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 230" role="img" aria-label="Order state machine: Draft to Placed to Paid to Shipped to Delivered. Draft, Placed and Paid can go to Cancelled; cancelling a paid order issues a refund. Each state carries its own data.">
+        <g class="node external" transform="translate(10,80)"><rect width="100" height="52" rx="10"/><text x="50" y="26">Draft</text></g>
+        <g class="node stack" transform="translate(150,80)"><rect width="110" height="52" rx="10"/><text x="55" y="18">Placed</text><text class="sub" x="55" y="36">{ items }</text></g>
+        <g class="node borrow" transform="translate(300,80)"><rect width="110" height="52" rx="10"/><text x="55" y="18">Paid</text><text class="sub" x="55" y="36">{ amount_cents }</text></g>
+        <g class="node heap" transform="translate(450,80)"><rect width="110" height="52" rx="10"/><text x="55" y="18">Shipped</text><text class="sub" x="55" y="36">{ tracking }</text></g>
+        <g class="node server" transform="translate(600,80)"><rect width="110" height="52" rx="10"/><text x="55" y="26">Delivered</text></g>
+        <g class="node mutb" transform="translate(220,170)"><rect width="160" height="48" rx="10"/><text x="80" y="16">Cancelled</text><text class="sub" x="80" y="33">{ reason, refunded }</text></g>
+        <path class="edge" d="M110 106 H148" marker-end="url(#sd-arrow)"/><text class="edge-label" x="129" y="98">place</text>
+        <path class="edge" d="M260 106 H298" marker-end="url(#sd-arrow)"/><text class="edge-label" x="279" y="98">pay</text>
+        <path class="edge" d="M410 106 H448" marker-end="url(#sd-arrow)"/><text class="edge-label" x="429" y="98">ship</text>
+        <path class="edge" d="M560 106 H598" marker-end="url(#sd-arrow)"/><text class="edge-label" x="579" y="98">deliver</text>
+        <path class="edge dashed" d="M60 132 C 60 190, 150 194, 218 194" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M205 132 L250 168" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M355 132 L330 168" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="410" y="160">cancel (refund if paid)</text>
+        <text class="label muted" x="360" y="40" text-anchor="middle">One enum, one variant at a time; each variant holds only the data that makes sense in that state.</text>
+      </svg>
+      <figcaption>Figure 1 — A state machine as an enum. Invalid combinations (shipped without payment, a tracking number on a draft) can't be constructed.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Drive an order through its lifecycle. Each event runs the <code>transition</code> function: watch which <code>match</code> arm fires, and what happens with an invalid event. Then add a new variant and see the compiler find every match that forgot it.</p>
+
+    <div class="sim" id="sm-sim">
+      <div class="sim-head"><h3>Order state machine</h3><span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="sm-reset">Reset order</button></div>
+      <div class="sim-body">
+        <div class="btn-row" id="sm-events"></div>
+        <div class="sm-grid">
+          <div>
+            <div class="muted" style="font-size: var(--fs-xs); margin-bottom: 4px">let state: OrderState =</div>
+            <div class="state-value" id="sm-state"></div>
+            <div id="sm-result" aria-live="polite"></div>
+            <div class="history" id="sm-history"></div>
+          </div>
+          <div>
+            <div class="muted" style="font-size: var(--fs-xs); margin-bottom: 4px">fn transition(state, event) -&gt; Result&lt;OrderState, Error&gt; { match (state, event) {</div>
+            <ul class="arms" id="sm-arms"></ul>
+          </div>
+        </div>
+        <hr>
+        <h4>Evolving the enum</h4>
+        <div class="btn-row">
+          <button type="button" class="btn btn-sm" id="sm-addvariant">Add variant Returned { reason }</button>
+          <button type="button" class="btn btn-sm" id="sm-fix" disabled>Handle Returned in every match</button>
+        </div>
+        <div id="sm-compile" aria-live="polite"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The state machine from the simulation, runnable. The Go tab shows the same model with constants and a switch: it compiles even when a case is missing. TypeScript's discriminated unions with a <code>never</code> check are the closest equivalent.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="rust" data-title="main.rs" data-playground>
+        #[derive(Debug, Clone, PartialEq)]
+        enum OrderState {
+            Draft,
+            Placed { items: u32 },
+            Paid { amount_cents: u64 },
+            Shipped { tracking: String },
+            Delivered,
+            Cancelled { reason: String, refunded: bool },
+        }
+
+        #[derive(Debug)]
+        enum Event { Place(u32), Pay(u64), Ship(String), Deliver, Cancel(String) }
+
+        #[derive(Debug)]
+        struct Order { id: u64, state: OrderState }
+
+        impl Order {
+            fn new(id: u64) -> Self {
+                Order { id, state: OrderState::Draft }
+            }
+
+            // &mut self: modifies the order in place. Returns an error for invalid transitions.
+            fn apply(&mut self, event: Event) -> Result<(), String> {
+                use OrderState::*;
+                let next = match (&self.state, event) {
+                    (Draft, Event::Place(items)) if items > 0 => Placed { items },
+                    (Placed { .. }, Event::Pay(amount)) => Paid { amount_cents: amount },
+                    (Paid { .. }, Event::Ship(tracking)) => Shipped { tracking },
+                    (Shipped { .. }, Event::Deliver) => Delivered,
+                    (Draft | Placed { .. }, Event::Cancel(reason)) => Cancelled { reason, refunded: false },
+                    (Paid { .. }, Event::Cancel(reason)) => Cancelled { reason, refunded: true },
+                    (state, event) => return Err(format!("cannot {event:?} when {state:?}")),
+                };
+                self.state = next;
+                Ok(())
+            }
+
+            // Exhaustive: adding a variant to OrderState breaks this until it's handled.
+            fn label(&self) -> &'static str {
+                match self.state {
+                    OrderState::Draft => "Draft",
+                    OrderState::Placed { .. } => "Awaiting payment",
+                    OrderState::Paid { .. } => "Preparing",
+                    OrderState::Shipped { .. } => "On the way",
+                    OrderState::Delivered => "Delivered",
+                    OrderState::Cancelled { refunded: true, .. } => "Cancelled (refunded)",
+                    OrderState::Cancelled { .. } => "Cancelled",
+                }
+            }
+        }
+
+        fn main() {
+            let mut order = Order::new(42);
+            let events = vec![Event::Place(2), Event::Ship("X1".into()), Event::Pay(4_999), Event::Ship("NL-123".into())];
+            for e in events {
+                match order.apply(e) {
+                    Ok(()) => println!("#{} → {} ({:?})", order.id, order.label(), order.state),
+                    Err(msg) => println!("#{} rejected: {msg}", order.id),
+                }
+            }
+            // if let: handle just one variant.
+            if let OrderState::Shipped { tracking } = &order.state {
+                println!("Track it with {tracking}");
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="go" data-title="main.go" data-note="Compiles even though StateShipped has no case in label(): there's no exhaustiveness check, and data for each state lives in shared optional fields.">
+        package main
+
+        import "fmt"
+
+        type State int
+
+        const (
+            StateDraft State = iota
+            StatePlaced
+            StatePaid
+            StateShipped
+        )
+
+        type Order struct {
+            State       State
+            AmountCents int64  // only meaningful when paid…
+            Tracking    string // …only meaningful when shipped, but always present
+        }
+
+        func label(s State) string {
+            switch s {
+            case StateDraft:
+                return "Draft"
+            case StatePlaced:
+                return "Awaiting payment"
+            case StatePaid:
+                return "Preparing"
+            }
+            return "" // StateShipped forgotten: silent empty label at runtime
+        }
+
+        func main() {
+            o := Order{State: StateShipped} // shipped with no tracking and no payment: allowed
+            fmt.Printf("%q\n", label(o.State))
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="main.ts" data-note="Discriminated unions + a never check give TypeScript a similar guarantee (if you remember to add the check).">
+        type OrderState =
+          | { kind: 'draft' }
+          | { kind: 'placed'; items: number }
+          | { kind: 'paid'; amountCents: number }
+          | { kind: 'shipped'; tracking: string }
+          | { kind: 'delivered' };
+
+        function label(s: OrderState): string {
+          switch (s.kind) {
+            case 'draft': return 'Draft';
+            case 'placed': return 'Awaiting payment';
+            case 'paid': return 'Preparing';
+            case 'shipped': return `On the way (${s.tracking})`;  // narrowing gives access to tracking
+            case 'delivered': return 'Delivered';
+            default: {
+              const unreachable: never = s;   // compile error here if a kind is missing
+              return unreachable;
+            }
+          }
+        }
+
+        console.log(label({ kind: 'shipped', tracking: 'NL-123' }));
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="transition.js" data-run>
+        // The transition table, runnable: (state, event) → next state or an error.
+        const rules = {
+          'draft:place': 'placed', 'placed:pay': 'paid', 'paid:ship': 'shipped', 'shipped:deliver': 'delivered',
+          'draft:cancel': 'cancelled', 'placed:cancel': 'cancelled', 'paid:cancel': 'cancelled (refunded)',
+        };
+        let state = 'draft';
+        for (const event of ['place', 'ship', 'pay', 'ship', 'deliver', 'cancel']) {
+          const next = rules[`${state}:${event}`];
+          if (next) { console.log(`${event.padEnd(8)} ${state} → ${next}`); state = next; }
+          else console.log(`${event.padEnd(8)} rejected: cannot ${event} when ${state}`);
+        }
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Modelling choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Enum with data per variant</td><td>States, events, messages, API responses with variants</td><td>The set of cases must be extended by other crates (use traits)</td><td>Invalid states unrepresentable; exhaustive match</td><td>Adding a variant touches every match (by design)</td></tr>
+          <tr><td>Struct with bool/Option flags</td><td>Independent properties that really can combine freely</td><td>Mutually exclusive states</td><td>Simple</td><td>Allows impossible combinations; easy to forget to check flags</td></tr>
+          <tr><td><code>_ =&gt;</code> catch-all</td><td>Matching on types you don't own, or numbers/strings</td><td>Your own enums in critical logic</td><td>Shorter</td><td>Hides new variants from the compiler</td></tr>
+          <tr><td>Newtype (<code>struct UserId(u64)</code>)</td><td>IDs, units, validated values (Email)</td><td>Throwaway code</td><td>Can't mix up a UserId and an OrderId; zero runtime cost</td><td>A bit more boilerplate</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How are Rust enums different from enums in Go, Java or C?</summary>
+      <div class="answer"><p>They're algebraic sum types: each variant can hold different data (<code>Shipped { tracking: String }</code>), like Kotlin/Swift sealed classes or TS discriminated unions. Combined with exhaustive <code>match</code>, the compiler guarantees every variant is handled. Go's iota constants and C enums are just numbers.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What's the difference between &amp;self, &amp;mut self and self in a method?</summary>
+      <div class="answer"><p><code>&amp;self</code> borrows to read, <code>&amp;mut self</code> borrows to modify, <code>self</code> takes ownership (the value is consumed, e.g. a builder's <code>build(self)</code> or converting into another type). The receiver documents exactly what the method does to the value.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How does Option replace null, and why is it safer?</summary>
+      <div class="answer"><p><code>Option&lt;T&gt;</code> is a separate type from <code>T</code>, so you can't call T's methods on it by accident. You must handle <code>None</code> (match, if let, unwrap_or, ?, map). It has zero cost for references and boxes: <code>Option&lt;&amp;T&gt;</code> is the same size as a pointer, using null internally.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What does "make invalid states unrepresentable" mean?</summary>
+      <div class="answer"><p>Design types so that values which would be bugs can't be constructed: an enum per state with only the data that state needs, newtypes for validated values, non-optional fields when a value is always required. Many checks move from runtime (and tests) to the type system.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> When would you mark an enum #[non_exhaustive]?</summary>
+      <div class="answer"><p>In a library's public API where you plan to add variants without a breaking change. Downstream crates are then forced to include a <code>_</code> arm, so new variants don't break them. Inside your own crate, matching stays exhaustive. Don't use it for internal enums: you'd lose the compiler's help.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-05"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Structs group fields that always go together; enums say "exactly one of these", each variant with its own data.</li>
+      <li>Methods live in impl blocks; the receiver (&amp;self, &amp;mut self, self) documents what happens to the value.</li>
+      <li>match must be exhaustive: adding a variant makes the compiler list every place to update.</li>
+      <li>Option and Result are ordinary enums that replace null and exceptions.</li>
+      <li>Model states as enums and IDs as newtypes, so invalid states can't be represented.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Order state machine
+     ------------------------------------------------------------------------
+     ARMS mirrors the match in the Rust code; transition() walks them in
+     order and returns the first that matches (state kind + event), exactly
+     like match does. With `returned` enabled, a new variant and arm exist.
+     ======================================================================== */
+  var state, history, returned = false, fixed = false;
+  var ARMS = [
+    { pat: '(Draft, Place(items)) if items > 0 => Placed { items },', from: ['Draft'], ev: 'Place', to: function (s, a) { return { kind: 'Placed', items: a }; } },
+    { pat: '(Placed { .. }, Pay(amount)) => Paid { amount_cents: amount },', from: ['Placed'], ev: 'Pay', to: function (s, a) { return { kind: 'Paid', amount_cents: a }; } },
+    { pat: '(Paid { .. }, Ship(tracking)) => Shipped { tracking },', from: ['Paid'], ev: 'Ship', to: function (s, a) { return { kind: 'Shipped', tracking: a }; } },
+    { pat: '(Shipped { .. }, Deliver) => Delivered,', from: ['Shipped'], ev: 'Deliver', to: function () { return { kind: 'Delivered' }; } },
+    { pat: '(Delivered, Return(reason)) => Returned { reason },', from: ['Delivered'], ev: 'Return', to: function (s, a) { return { kind: 'Returned', reason: a }; }, needs: 'returned' },
+    { pat: '(Draft | Placed { .. }, Cancel(reason)) => Cancelled { reason, refunded: false },', from: ['Draft', 'Placed'], ev: 'Cancel', to: function (s, a) { return { kind: 'Cancelled', reason: a, refunded: false }; } },
+    { pat: '(Paid { .. }, Cancel(reason)) => Cancelled { reason, refunded: true },', from: ['Paid'], ev: 'Cancel', to: function (s, a) { return { kind: 'Cancelled', reason: a, refunded: true }; } },
+    { pat: '(state, event) => return Err(InvalidTransition { .. }),', catchAll: true }
+  ];
+  var EVENTS = [
+    { ev: 'Place', arg: 2, label: 'Place (2 items)' },
+    { ev: 'Pay', arg: 4999, label: 'Pay €49.99' },
+    { ev: 'Ship', arg: '"NL-123"', label: 'Ship' },
+    { ev: 'Deliver', label: 'Deliver' },
+    { ev: 'Cancel', arg: '"changed mind"', label: 'Cancel' },
+    { ev: 'Return', arg: '"wrong size"', label: 'Return', needs: 'returned' }
+  ];
+
+  function fmt(s) {
+    var fields = Object.keys(s).filter(function (k) { return k !== 'kind'; });
+    return 'OrderState::' + s.kind + (fields.length ? ' { ' + fields.map(function (k) { return k + ': ' + s[k]; }).join(', ') + ' }' : '');
+  }
+
+  function activeArms() { return ARMS.filter(function (a) { return !a.needs || (returned && fixed); }); }
+
+  function transition(e) {
+    var arms = activeArms(), hitIndex = -1;
+    for (var i = 0; i < arms.length; i++) {
+      var a = arms[i];
+      if (a.catchAll || (a.ev === e.ev && a.from.indexOf(state.kind) >= 0 && !(a.ev === 'Place' && !(e.arg > 0)))) { hitIndex = i; break; }
+    }
+    var arm = arms[hitIndex];
+    var result;
+    if (arm.catchAll) result = { ok: false, msg: 'Err(InvalidTransition { from: ' + state.kind + ', event: ' + e.ev + ' })' };
+    else { state = arm.to(state, e.arg); result = { ok: true }; }
+    history.push((result.ok ? '✓ ' : '✗ ') + e.label + (result.ok ? ' → ' + state.kind : ' (rejected)'));
+    render(hitIndex, result);
+  }
+
+  function render(hit, result) {
+    document.getElementById('sm-state').textContent = fmt(state);
+    var arms = activeArms(), list = document.getElementById('sm-arms');
+    list.innerHTML = '';
+    arms.forEach(function (a, i) { list.appendChild(SD.h('li', { class: i === hit ? 'hit' : '', text: '    ' + a.pat })); });
+    var r = document.getElementById('sm-result');
+    if (!result) r.innerHTML = '';
+    else r.innerHTML = result.ok ? '<p class="compile-ok" style="margin: var(--s-2) 0 0">Ok(()) — state updated</p>' : '<pre class="rustc"><span class="e">' + SD.esc(result.msg) + '</span>\nThe catch-all arm returned an error; the state is unchanged.</pre>';
+    document.getElementById('sm-history').innerHTML = history.map(SD.esc).join('<br>');
+    var ev = document.getElementById('sm-events');
+    ev.innerHTML = '';
+    EVENTS.forEach(function (e) {
+      if (e.needs && !(returned && fixed)) return;
+      ev.appendChild(SD.h('button', { type: 'button', class: 'btn btn-sm', text: e.label, on: { click: function () { transition(e); } } }));
+    });
+  }
+
+  function reset() { state = { kind: 'Draft' }; history = []; render(-1, null); }
+
+  function renderCompile() {
+    var el = document.getElementById('sm-compile');
+    if (!returned) { el.innerHTML = '<p class="muted" style="font-size: var(--fs-sm)">The enum has 6 variants and every match handles them all.</p>'; return; }
+    if (!fixed) {
+      el.innerHTML = '<pre class="rustc"><span class="e">error[E0004]: non-exhaustive patterns: `OrderState::Returned { .. }` not covered</span>\n  --> src/main.rs:47:15\n   |\n47 |         match self.state {\n   |               ^^^^^^^^^^ pattern `OrderState::Returned { .. }` not covered\n   = help: ensure that all possible cases are being handled by adding a match arm\n\n<span class="e">error[E0004]: non-exhaustive patterns: `OrderState::Returned { .. }` not covered</span>\n  --> src/billing.rs:12:11   (fn refund_amount)\n\n<span class="e">error[E0004]: non-exhaustive patterns: `OrderState::Returned { .. }` not covered</span>\n  --> src/notify.rs:30:11    (fn customer_email)\n\nerror: could not compile `shop` (bin "shop") due to 3 previous errors</pre>' +
+        '<p class="muted" style="font-size: var(--fs-sm)">The compiler found every place that must decide what "Returned" means: the label, the refund logic and the email. With a <code>_ =&gt;</code> arm, all three would have compiled and silently done the wrong thing.</p>';
+    } else {
+      el.innerHTML = '<p class="compile-ok">✓ Compiles. All three matches handle Returned, and the Return event is now available once an order is delivered.</p>';
+    }
+  }
+  document.getElementById('sm-addvariant').addEventListener('click', function (e) {
+    returned = true; e.target.disabled = true; document.getElementById('sm-fix').disabled = false; renderCompile();
+  });
+  document.getElementById('sm-fix').addEventListener('click', function (e) {
+    fixed = true; e.target.disabled = true; renderCompile(); render(-1, null);
+  });
+  document.getElementById('sm-reset').addEventListener('click', reset);
+  reset();
+  renderCompile();
+
+  SD.quiz('#quiz-05', {
+    questions: [
+      {
+        q: 'You add a variant to an enum used in several exhaustive matches. What happens?',
+        options: ['Nothing until runtime', 'Every match without a catch-all fails to compile until it handles the new variant', 'The new variant is ignored', 'The program panics'],
+        answer: 1,
+        explain: 'E0004 non-exhaustive patterns, at each match. That\'s the point: the compiler finds every place to update.'
+      },
+      {
+        q: 'Which method receiver lets a method change the struct\'s fields?',
+        options: ['&self', '&mut self', 'self: &Self', 'No receiver'],
+        answer: 1,
+        explain: '&mut self borrows the value mutably. self (by value) would consume it.'
+      },
+      {
+        q: 'How do you get the value out of <code>Option&lt;User&gt;</code> safely?',
+        options: ['Access .value directly', 'match / if let Some(user) / unwrap_or / ? to handle None', 'Cast it to User', 'Compare it with null'],
+        answer: 1,
+        explain: 'Option forces you to say what happens for None. unwrap() also works but panics on None.'
+      },
+      {
+        q: 'Why is <code>enum Status { Shipped { tracking: String }, ... }</code> better than a struct with <code>shipped: bool</code> and <code>tracking: Option&lt;String&gt;</code>?',
+        options: ['It uses less memory always', 'It makes "shipped without tracking" or "tracking while not shipped" impossible to construct', 'Structs can\'t hold Strings', 'There\'s no difference'],
+        answer: 1,
+        explain: 'Each variant carries exactly the data valid in that state; flags and options allow contradictory combinations.'
+      },
+      {
+        q: 'What does <code>struct UserId(u64);</code> give you?',
+        options: ['A slower u64', 'A distinct type, so a UserId can\'t be passed where an OrderId is expected, with zero runtime cost', 'Automatic database IDs', 'A heap allocation'],
+        answer: 1,
+        explain: 'The newtype pattern: type safety for free.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

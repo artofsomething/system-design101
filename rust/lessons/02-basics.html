@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>02 · Variables, Types, Functions and Control Flow — Rust 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .bits { display: flex; gap: 2px; flex-wrap: wrap; margin-top: var(--s-2); }
+    .bits span { width: 22px; height: 26px; display: grid; place-items: center; font-family: var(--font-mono); font-size: 12px; border-radius: 4px; background: var(--surface-3); color: var(--text-2); }
+    .bits span.one { background: color-mix(in srgb, var(--c-stack) 40%, var(--surface)); color: var(--text); }
+    .bits span.sign { outline: 2px solid var(--c-mutb); outline-offset: -2px; }
+    .result-box { margin-top: var(--s-4); padding: var(--s-4); border-radius: var(--radius-lg); border: 1px solid var(--border); background: var(--surface); }
+    .result-box .big { font-family: var(--font-mono); font-size: var(--fs-xl); font-weight: 700; }
+    .method-table td { font-family: var(--font-mono); font-size: 12.5px; }
+    .method-table td:first-child { font-weight: 600; }
+  </style>
+</head>
+<body data-root="../" data-lesson="02">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>The basics will look familiar if you know Go, Kotlin, Swift or TypeScript, with a few Rust twists that matter later: variables are <strong>immutable by default</strong>, you can <strong>shadow</strong> a name with a new value, integer types state their exact size, and almost everything, including <code>if</code>, <code>match</code> and blocks, is an <strong>expression</strong> that produces a value.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">📏</span>
+      <div><span class="title">Analogy: labelled containers</span>
+        <p>A <code>u8</code> is a jar that holds exactly 0 to 255 marbles. Pour in 300 and something has to give: in a debug build Rust stops and shouts (a panic); in a release build the jar quietly wraps around to 44, unless you chose a jar that tells you (<code>checked_add</code>) or one that just fills to the top (<code>saturating_add</code>). The simulation shows each.</p>
+      </div>
+    </div>
+
+    <h3>Variables</h3>
+    <ul>
+      <li><code>let x = 5;</code> is immutable. <code>let mut x = 5;</code> can be changed. Immutability by default means you can see at a glance what changes.</li>
+      <li><strong>Shadowing</strong>: <code>let x = x + 1;</code> or <code>let input = input.trim();</code> creates a <em>new</em> variable with the same name, even of a different type. Handy for transforming a value step by step without <code>mut</code>.</li>
+      <li><code>const MAX_USERS: u32 = 10_000;</code> is a compile-time constant (type required). <code>static</code> is a global with a fixed address.</li>
+      <li>Type inference works like Kotlin or TypeScript: annotate when the compiler can't infer (<code>let n: u64 = "42".parse()?</code>).</li>
+    </ul>
+
+    <h3>Scalar and compound types</h3>
+    <ul>
+      <li>Integers: <code>i8 i16 i32 i64 i128 isize</code> (signed) and <code>u8 … u128 usize</code> (unsigned). <code>i32</code> is the default; <code>usize</code> is used for indexes and lengths (pointer-sized).</li>
+      <li>Floats <code>f32 f64</code>, <code>bool</code>, and <code>char</code> (a 4-byte Unicode scalar, not a byte).</li>
+      <li>No implicit conversions: <code>let total: u64 = count as u64 * price;</code>. Use <code>as</code> for lossy casts, <code>u8::try_from(x)</code> when it might not fit.</li>
+      <li>Tuples <code>(i32, &amp;str)</code>, fixed arrays <code>[u8; 4]</code> (size is part of the type). Growable lists are <code>Vec</code> (lesson 07).</li>
+    </ul>
+
+    <h3>Integer overflow</h3>
+    <p>In <strong>debug</strong> builds, overflow panics: <code>attempt to add with overflow</code>. In <strong>release</strong> builds it wraps silently (two's complement) for speed. When overflow is possible, say what you want explicitly: <code>checked_*</code> (returns <code>Option</code>), <code>wrapping_*</code>, <code>saturating_*</code> or <code>overflowing_*</code>.</p>
+
+    <h3>Functions and expressions</h3>
+    <ul>
+      <li><code>fn add(a: i32, b: i32) -&gt; i32 { a + b }</code>: parameter types are required; the last expression <em>without a semicolon</em> is the return value. A semicolon turns it into a statement that returns <code>()</code>.</li>
+      <li><code>let label = if score &gt; 90 { "A" } else { "B" };</code>: <code>if</code> is an expression, so no ternary operator is needed.</li>
+      <li>Loops: <code>loop</code> (infinite, can <code>break value</code>), <code>while</code>, and <code>for x in 0..10</code> / <code>for item in &amp;list</code>. Labels (<code>'outer: loop</code>) break out of nested loops.</li>
+    </ul>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">The stray semicolon</span>
+        <p><code>fn double(x: i32) -&gt; i32 { x * 2; }</code> fails with "mismatched types: expected i32, found ()". The semicolon discarded the value. Rust's error even suggests removing it.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 250" role="img" aria-label="Left: shadowing creates new variables named input with different types, while mut changes one variable in place. Right: a u8 holding 250 plus 10 panics in debug, wraps to 4 in release, returns None with checked_add and 255 with saturating_add.">
+        <text class="zone-label" x="20" y="22">Shadowing vs mut</text>
+        <g class="node stack" transform="translate(20,40)"><rect width="150" height="40" rx="8"/><text x="75" y="20">input: String</text></g>
+        <g class="node stack" transform="translate(20,96)"><rect width="150" height="40" rx="8"/><text x="75" y="20">input: &amp;str (trimmed)</text></g>
+        <g class="node stack" transform="translate(20,152)"><rect width="150" height="40" rx="8"/><text x="75" y="20">input: u32 (parsed)</text></g>
+        <path class="edge" d="M95 80 V94" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M95 136 V150" marker-end="url(#sd-arrow)"/>
+        <text class="label muted" x="186" y="122">3 new variables, same name</text>
+        <g class="node mutb" transform="translate(20,204)"><rect width="150" height="36" rx="8"/><text x="75" y="18">let mut n = 0; n += 1;</text></g>
+        <text class="label muted" x="186" y="226">1 variable, changed in place</text>
+
+        <line x1="380" y1="10" x2="380" y2="240" stroke="var(--border)" stroke-dasharray="4 4"/>
+        <text class="zone-label" x="400" y="22">250u8 + 10</text>
+        <g class="node heap" transform="translate(400,40)"><rect width="300" height="36" rx="8"/><text x="150" y="18">debug build: panic — attempt to add with overflow</text></g>
+        <g class="node external" transform="translate(400,88)"><rect width="300" height="36" rx="8"/><text x="150" y="18">release build: wraps silently to 4</text></g>
+        <g class="node stack" transform="translate(400,136)"><rect width="300" height="36" rx="8"/><text x="150" y="18">250u8.checked_add(10) → None</text></g>
+        <g class="node stack" transform="translate(400,184)"><rect width="300" height="36" rx="8"/><text x="150" y="18">250u8.saturating_add(10) → 255</text></g>
+      </svg>
+      <figcaption>Figure 1 — Shadowing rebinds a name (even to a new type); mut mutates one variable. Overflow behaviour depends on the build unless you choose it explicitly.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Pick an integer type, two values and an operation. See the exact result, what each overflow strategy returns, and the bits. Try <code>u8</code> with 200 + 100, or <code>i8</code> with 127 + 1.</p>
+
+    <div class="sim" id="int-sim">
+      <div class="sim-head"><h3>Integer lab</h3><span class="spacer"></span>
+        <div class="seg" id="int-build" role="group" aria-label="Build profile">
+          <button type="button" data-v="debug" aria-pressed="true">Debug build</button>
+          <button type="button" data-v="release" aria-pressed="false">Release build</button>
+        </div>
+      </div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Type</span>
+            <select id="int-type"><option>u8</option><option>i8</option><option>u16</option><option>i16</option><option selected>u32</option><option>i32</option><option>u64</option><option>i64</option></select></label>
+          <label class="ctl"><span class="ctl-label">a</span><input type="text" id="int-a" value="4000000000" inputmode="numeric"></label>
+          <label class="ctl"><span class="ctl-label">Operation</span>
+            <select id="int-op"><option value="add">a + b</option><option value="sub">a − b</option><option value="mul">a × b</option></select></label>
+          <label class="ctl"><span class="ctl-label">b</span><input type="text" id="int-b" value="500000000" inputmode="numeric"></label>
+        </div>
+        <div class="result-box" id="int-result" aria-live="polite"></div>
+        <div class="table-wrap">
+          <table class="method-table">
+            <thead><tr><th>You write</th><th>Result</th><th>Use when</th></tr></thead>
+            <tbody id="int-methods"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The language basics in one runnable program, with the same ideas in Go and TypeScript for comparison.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="rust" data-title="main.rs" data-playground>
+        const MAX_RETRIES: u32 = 3;                     // compile-time constant, type required
+
+        fn main() {
+            // Immutable by default; `mut` to change.
+            let name = "Arthur";
+            let mut visits = 0;
+            visits += 1;
+
+            // Shadowing: same name, new variable, even a new type.
+            let input = "  42 ";
+            let input = input.trim();                   // &str
+            let input: u32 = input.parse().expect("not a number"); // u32
+            println!("{name} visited {visits} time(s); input = {input}");
+
+            // No implicit conversions between number types.
+            let price_cents: u64 = 1_999;
+            let quantity: u32 = 3;
+            let total = price_cents * quantity as u64;
+            println!("total = {}.{:02}", total / 100, total % 100);
+
+            // Overflow made explicit.
+            let small: u8 = 250;
+            println!("checked: {:?}", small.checked_add(10));       // None
+            println!("saturating: {}", small.saturating_add(10));   // 255
+            println!("wrapping: {}", small.wrapping_add(10));       // 4
+
+            // `if` and blocks are expressions.
+            let grade = if input > 40 { "pass" } else { "fail" };
+            let area = { let w = 3; let h = 4; w * h };             // block evaluates to 12
+            println!("{grade}, area {area}, double {}", double(area));
+
+            // `loop` can return a value with `break`.
+            let mut attempt = 0;
+            let succeeded_on = loop {
+                attempt += 1;
+                if attempt == 2 || attempt == MAX_RETRIES { break attempt; }
+            };
+            println!("succeeded on attempt {succeeded_on}");
+
+            // Ranges, labels and tuples.
+            'outer: for x in 1..=3 {
+                for y in 1..=3 {
+                    if x * y == 4 { println!("found {x} x {y}"); break 'outer; }
+                }
+            }
+            let (min, max) = min_max(&[7, 2, 9, 4]);
+            println!("min {min}, max {max}");
+        }
+
+        fn double(x: i32) -> i32 {
+            x * 2                                        // no semicolon: this is the return value
+        }
+
+        fn min_max(values: &[i32]) -> (i32, i32) {
+            let mut lo = i32::MAX;
+            let mut hi = i32::MIN;
+            for &v in values {
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+            (lo, hi)
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="go" data-title="main.go">
+        package main
+
+        import (
+            "fmt"
+            "math"
+            "strconv"
+            "strings"
+        )
+
+        const maxRetries = 3
+
+        func main() {
+            name := "Arthur"     // Go variables are always mutable
+            visits := 0
+            visits++
+
+            input, err := strconv.Atoi(strings.TrimSpace("  42 ")) // no shadowing to a new type in one name
+            if err != nil {
+                panic(err)
+            }
+            fmt.Println(name, visits, input)
+
+            var small uint8 = 250
+            small += 10           // wraps silently to 4 — always, in every build
+            fmt.Println(small)
+
+            grade := "fail"       // no if-expression: declare, then assign
+            if input > 40 {
+                grade = "pass"
+            }
+            fmt.Println(grade, double(12))
+
+            lo, hi := math.MaxInt32, math.MinInt32
+            for _, v := range []int{7, 2, 9, 4} {
+                lo, hi = min(lo, v), max(hi, v)
+            }
+            fmt.Println(lo, hi)
+        }
+
+        func double(x int) int { return x * 2 }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="main.ts">
+        const MAX_RETRIES = 3;
+
+        const name = 'Arthur';      // const ≈ Rust let; let ≈ Rust let mut
+        let visits = 0;
+        visits++;
+
+        const input = Number('  42 '.trim()); // NaN instead of an error if it isn't a number
+        console.log(name, visits, input);
+
+        // One number type (a 64-bit float): integers above 2^53 lose precision silently.
+        console.log(2 ** 53 + 1 === 2 ** 53);     // true!
+        const small = (250 + 10) & 0xff;           // emulate u8 wrapping by hand → 4
+
+        const grade = input > 40 ? 'pass' : 'fail'; // ternary instead of if-expression
+        const double = (x: number): number => x * 2;
+        console.log(grade, small, double(12));
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="overflow.js" data-run>
+        // Rust's overflow strategies, reproduced with BigInt for a u8 (0..=255).
+        const MIN = 0n, MAX = 255n, RANGE = MAX - MIN + 1n;
+        const wrap = (v) => ((v - MIN) % RANGE + RANGE) % RANGE + MIN;
+
+        for (const [a, b] of [[250n, 3n], [250n, 10n], [200n, 100n]]) {
+          const exact = a + b;
+          const fits = exact >= MIN && exact <= MAX;
+          console.log(`${a} + ${b}:`,
+            'checked =', fits ? `Some(${exact})` : 'None',
+            '| wrapping =', String(wrap(exact)),
+            '| saturating =', String(exact > MAX ? MAX : exact),
+            '| debug =', fits ? String(exact) : 'panic!');
+        }
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td><code>checked_*</code></td><td>Money, quantities, anything where overflow is a bug to handle</td><td>Hot inner loops where overflow is impossible by construction</td><td>Forces you to handle overflow (Option)</td><td>More code at each call</td></tr>
+          <tr><td><code>saturating_*</code></td><td>Counters, UI values, clamped quantities</td><td>Values where clamping hides a real error</td><td>Never panics, stays in range</td><td>Silently loses information at the limits</td></tr>
+          <tr><td><code>wrapping_*</code></td><td>Hashes, checksums, ring buffers, RNGs</td><td>Business numbers</td><td>Explicit, fast, intention is clear</td><td>Wrong results if used by mistake</td></tr>
+          <tr><td>Shadowing</td><td>Transforming a value step by step (parse, trim, validate)</td><td>Long functions where the same name changes meaning many times</td><td>No extra names, no mut needed</td><td>Can confuse readers if overused</td></tr>
+          <tr><td>Explicit types everywhere</td><td>Public APIs, struct fields, tricky inference</td><td>Local variables the compiler infers obviously</td><td>Self-documenting</td><td>Noise</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What is the difference between shadowing and mut?</summary>
+      <div class="answer"><p><code>mut</code> lets you change the value of one variable, keeping its type. Shadowing with another <code>let</code> creates a new variable with the same name, possibly with a different type; the old one is simply no longer reachable by that name. Shadowing keeps the variable immutable after each step.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What happens on integer overflow in Rust?</summary>
+      <div class="answer"><p>Debug builds panic; release builds wrap using two's complement (unless <code>overflow-checks = true</code> in the profile). Code that may overflow should use <code>checked_</code>, <code>wrapping_</code>, <code>saturating_</code> or <code>overflowing_</code> methods to make the behaviour explicit and identical in every build.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Why does Rust have no implicit numeric conversions?</summary>
+      <div class="answer"><p>Implicit widening/narrowing hides truncation and sign bugs (a classic C problem). Requiring <code>as</code> or <code>try_from</code> makes every conversion visible, and <code>try_from</code> returns a Result when the value might not fit.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What does "everything is an expression" buy you?</summary>
+      <div class="answer"><p>You can assign the result of <code>if</code>, <code>match</code>, <code>loop</code> or a block directly, which avoids declaring a mutable variable first and assigning in branches. The compiler checks every branch produces the same type, so you can't forget to assign in one path.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> When would you enable overflow checks in release builds?</summary>
+      <div class="answer"><p>For code where a wrong number is worse than a crash: financial calculations, security checks, resource accounting. Set <code>[profile.release] overflow-checks = true</code> in Cargo.toml. The performance cost is usually small; in hot loops, prefer explicit wrapping arithmetic where wrapping is intended.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-02"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Variables are immutable unless marked <code>mut</code>; shadowing creates a new variable, even of a new type.</li>
+      <li>Integer types have exact sizes and never convert implicitly: use <code>as</code> or <code>try_from</code>.</li>
+      <li>Overflow panics in debug and wraps in release; choose checked, saturating or wrapping when it matters.</li>
+      <li><code>if</code>, <code>match</code>, <code>loop</code> and blocks are expressions; the last expression without a semicolon is the value.</li>
+      <li>Function parameters need types; return types follow <code>-&gt;</code>.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Integer lab
+     ------------------------------------------------------------------------
+     All maths in BigInt so 64-bit values are exact. For a type with `bits`
+     and `signed`, the range is [min, max]; wrap() maps any integer into it
+     the way two's complement hardware does.
+     ======================================================================== */
+  var TYPES = {};
+  [8, 16, 32, 64].forEach(function (b) {
+    TYPES['u' + b] = { bits: b, signed: false, min: 0n, max: (1n << BigInt(b)) - 1n };
+    TYPES['i' + b] = { bits: b, signed: true, min: -(1n << BigInt(b - 1)), max: (1n << BigInt(b - 1)) - 1n };
+  });
+  var OPS = { add: ['+', 'add'], sub: ['-', 'sub'], mul: ['*', 'mul'] };
+
+  function wrap(v, t) { var r = t.max - t.min + 1n; return ((v - t.min) % r + r) % r + t.min; }
+  function parse(id) { try { return BigInt(document.getElementById(id).value.replace(/[_\s]/g, '')); } catch (e) { return null; } }
+  function build() { return SD.$('#int-build button[aria-pressed="true"]').getAttribute('data-v'); }
+
+  function bitsOf(v, t) {
+    var u = v < 0n ? v + (1n << BigInt(t.bits)) : v;
+    var s = u.toString(2).padStart(t.bits, '0');
+    return s.slice(-Math.min(t.bits, 32)); // show at most 32 bits to keep it readable
+  }
+
+  function render() {
+    var tName = document.getElementById('int-type').value, t = TYPES[tName], op = document.getElementById('int-op').value;
+    var a = parse('int-a'), b = parse('int-b'), out = document.getElementById('int-result'), rows = document.getElementById('int-methods');
+    rows.innerHTML = '';
+    if (a === null || b === null) { out.innerHTML = '<p class="compile-err">Enter whole numbers for a and b.</p>'; return; }
+    // A literal that doesn't fit the type is a compile error (deny-by-default lint).
+    var bad = [[a, 'a'], [b, 'b']].filter(function (x) { return x[0] < t.min || x[0] > t.max; });
+    if (bad.length) {
+      out.innerHTML = '<pre class="rustc"><span class="e">error: literal out of range for `' + tName + '`</span>\n  = note: the literal `' + bad[0][0] + '` does not fit into the type `' + tName + '` whose range is `' + t.min + '..=' + t.max + '`</pre>';
+      return;
+    }
+    var exact = op === 'add' ? a + b : op === 'sub' ? a - b : a * b;
+    var fits = exact >= t.min && exact <= t.max, wrapped = wrap(exact, t);
+    var sat = exact > t.max ? t.max : exact < t.min ? t.min : exact;
+    var plain = fits ? String(exact) : build() === 'debug' ? 'panic' : String(wrapped);
+    var sym = OPS[op][0], name = OPS[op][1];
+
+    out.innerHTML =
+      '<div class="muted" style="font-size: var(--fs-sm)">let a: ' + tName + ' = ' + a + '; let b: ' + tName + ' = ' + b + ';  a ' + sym + ' b  (' + build() + ' build)</div>' +
+      '<div class="big" style="color: var(--' + (fits ? 'ok' : plain === 'panic' ? 'bad' : 'warn') + ')">' +
+        (fits ? exact : plain === 'panic' ? 'thread \'main\' panicked: attempt to ' + (op === 'sub' ? 'subtract' : op === 'mul' ? 'multiply' : 'add') + ' with overflow' : wrapped + '  (silently wrapped)') + '</div>' +
+      '<div class="muted" style="font-size: var(--fs-sm); margin-top: 4px">Exact mathematical result: ' + exact + ' · range of ' + tName + ': ' + t.min + '..=' + t.max + '</div>' +
+      '<div class="bits" aria-label="bits of the stored value">' + bitsOf(fits ? exact : wrapped, t).split('').map(function (c, i, arr) {
+        return '<span class="' + (c === '1' ? 'one' : '') + (t.signed && i === 0 && arr.length === t.bits ? ' sign' : '') + '">' + c + '</span>';
+      }).join('') + '</div>' +
+      (t.bits > 32 ? '<div class="muted" style="font-size: var(--fs-xs)">lowest 32 of ' + t.bits + ' bits shown</div>' : t.signed ? '<div class="muted" style="font-size: var(--fs-xs)">outlined bit = sign bit (two\'s complement)</div>' : '');
+
+    [
+      ['a ' + sym + ' b', plain === 'panic' ? 'panic! (debug) / ' + wrapped + ' (release)' : fits ? String(exact) : wrapped + ' (release wraps)', 'Overflow is impossible by construction'],
+      ['a.checked_' + name + '(b)', fits ? 'Some(' + exact + ')' : 'None', 'Overflow is an error you must handle'],
+      ['a.wrapping_' + name + '(b)', String(wrapped), 'Hashes, checksums, ring buffers'],
+      ['a.saturating_' + name + '(b)', String(sat), 'Counters and values that should stick at the limit'],
+      ['a.overflowing_' + name + '(b)', '(' + wrapped + ', ' + !fits + ')', 'You need the result and whether it overflowed']
+    ].forEach(function (r) { rows.appendChild(SD.h('tr', {}, r.map(function (c) { return SD.h('td', { text: c }); }))); });
+  }
+
+  SD.$$('#int-sim input, #int-sim select').forEach(function (e) { e.addEventListener('input', render); });
+  document.getElementById('int-build').addEventListener('click', function (e) {
+    var bt = e.target.closest('button'); if (!bt) return;
+    SD.$$('#int-build button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === bt)); });
+    render();
+  });
+  render();
+
+  SD.quiz('#quiz-02', {
+    questions: [
+      {
+        q: 'What does this print? <code>let x = 5; let x = x * 2; let x = "ten"; println!("{x}");</code>',
+        options: ['10', 'ten', 'Compile error: x is immutable', 'Compile error: type changed'],
+        answer: 1,
+        explain: 'Each let shadows the previous x with a new variable. The last one is a &str "ten".'
+      },
+      {
+        q: '<code>fn inc(n: u8) -&gt; u8 { n + 1 }</code> is called as <code>inc(255)</code> in a debug build. What happens?',
+        options: ['Returns 256', 'Returns 0', 'Panics: attempt to add with overflow', 'Compile error'],
+        answer: 2,
+        explain: 'Debug builds check for overflow at runtime and panic. A release build would wrap to 0. (If you wrote the constant expression 255u8 + 1 directly, rustc would reject it at compile time instead.)'
+      },
+      {
+        q: 'Why does <code>fn half(x: i32) -&gt; i32 { x / 2; }</code> fail to compile?',
+        options: ['Integer division isn\'t allowed', 'The semicolon makes the body return () instead of i32', 'Missing the return keyword is always an error', 'x must be mut'],
+        answer: 1,
+        explain: 'The last expression without a semicolon is the return value. With the semicolon, the block evaluates to ().'
+      },
+      {
+        q: 'Which method returns <code>None</code> when <code>200u8 + 100</code> overflows?',
+        options: ['wrapping_add', 'saturating_add', 'checked_add', 'overflowing_add'],
+        answer: 2,
+        explain: 'checked_add returns Option<u8>: Some(result) or None on overflow.'
+      },
+      {
+        q: 'How do you add a <code>u32</code> to a <code>u64</code>?',
+        options: ['Just add them; Rust widens automatically', 'Convert explicitly: a as u64 + b (or u64::from(a))', 'Use a + b.into() only for floats', 'It\'s impossible'],
+        answer: 1,
+        explain: 'No implicit conversions. Widening is safe with u64::from(a) or a as u64.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

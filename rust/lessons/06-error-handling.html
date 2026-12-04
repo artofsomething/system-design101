@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>06 · Error Handling — Rust 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .chain { display: grid; gap: 6px; margin-top: var(--s-4); }
+    .frame { display: grid; grid-template-columns: 210px 1fr; gap: var(--s-3); align-items: center; padding: 8px 12px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--surface); font-size: var(--fs-sm); transition: background var(--dur), border-color var(--dur); }
+    .frame code { font-size: 12.5px; }
+    .frame .val { font-family: var(--font-mono); font-size: 12px; color: var(--text-3); }
+    .frame.active { border-color: var(--accent); background: var(--accent-soft); }
+    .frame.ok .val { color: var(--ok); }
+    .frame.err .val { color: var(--bad); }
+    .frame.panic { border-color: var(--bad); background: var(--bad-soft); }
+    .frame.unwound { opacity: 0.45; }
+    .frame.recovered .val { color: var(--warn); }
+    .terminal { margin-top: var(--s-4); font-family: var(--font-mono); font-size: 12.5px; white-space: pre-wrap; padding: var(--s-3) var(--s-4); border-radius: var(--radius); background: #141413; color: #e6e5df; min-height: 60px; }
+    .terminal .err { color: #f87171; }
+    .terminal .warn { color: #fbbf24; }
+    .terminal .ok { color: #86d9a0; }
+    @media (max-width: 700px) { .frame { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body data-root="../" data-lesson="06">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Rust has no exceptions and no null. Errors are <strong>values</strong> in the type system: a function that can fail returns <code>Result&lt;T, E&gt;</code>, and one that might find nothing returns <code>Option&lt;T&gt;</code>. You can't use the success value without deciding what happens on failure, and the <code>?</code> operator makes passing errors up the call stack a single character.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">📨</span>
+      <div><span class="title">Analogy: a delivery slip</span>
+        <p>Exceptions are like a parcel that might explode somewhere along the route: nothing on the label warns you. A <code>Result</code> is a delivery slip that always says either "here's your parcel" or "couldn't deliver, here's why". Every hand-off point must look at the slip, and <code>?</code> means "if it failed, pass the slip back to whoever sent me".</p>
+      </div>
+    </div>
+
+    <h3>Two kinds of errors</h3>
+    <ul>
+      <li><strong>Recoverable</strong> (file missing, bad input, network down): return <code>Result</code>. The caller decides: retry, fall back, report.</li>
+      <li><strong>Unrecoverable bugs</strong> (an invariant broken, impossible state): <code>panic!</code>. It unwinds the thread and prints a message. <code>unwrap()</code> and <code>expect("msg")</code> panic on <code>Err</code>/<code>None</code>; use them in tests, prototypes, and where failure truly means a bug.</li>
+    </ul>
+
+    <h3>The ? operator</h3>
+    <ul>
+      <li><code>let text = fs::read_to_string(path)?;</code> means: if it's <code>Ok</code>, unwrap the value; if <code>Err</code>, return it from the current function right now.</li>
+      <li><code>?</code> converts the error with <code>From</code>, so a function returning your own <code>ConfigError</code> can use <code>?</code> on <code>io::Error</code> and <code>ParseIntError</code> once you implement <code>From</code> for each.</li>
+      <li>It works on <code>Option</code> too (returns <code>None</code> early), and in <code>main</code> if it returns <code>Result</code>.</li>
+    </ul>
+
+    <h3>Error types in real projects</h3>
+    <ul>
+      <li><strong>Libraries</strong>: a specific error enum per module, easy with the <code>thiserror</code> crate (<code>#[derive(Error)]</code>), so callers can <code>match</code> on what went wrong.</li>
+      <li><strong>Applications</strong>: <code>anyhow::Result</code> to bubble any error up with context: <code>.context("loading config.toml")?</code>.</li>
+      <li>Useful combinators: <code>map_err</code>, <code>ok_or("missing")</code> (Option → Result), <code>unwrap_or_default()</code>, <code>and_then</code>.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Coming from Go</span>
+        <p><code>?</code> is <code>if err != nil { return err }</code> in one character, and the compiler won't let you forget it: there's no <code>_ = f()</code> loophole for the value. Wrapping with context (<code>fmt.Errorf("...: %w", err)</code>) maps to <code>.context(...)</code> / <code>map_err</code>.</p>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">unwrap() in production code</span>
+        <p>Every <code>unwrap()</code> is a potential crash. In a server, a panic takes down the request's task (or the whole process without a catch boundary). Grep for them before release; prefer <code>?</code>, or <code>expect("why this can't fail")</code> when it truly can't.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 260" role="img" aria-label="Result values travel up the call stack. read_file returns an io::Error; the question mark operator in load_config converts it into ConfigError::Io using From and returns early; main reports the error with context.">
+        <g class="node client" transform="translate(20,20)"><rect width="250" height="44" rx="9"/><text x="125" y="15">main() -&gt; Result&lt;(), Box&lt;dyn Error&gt;&gt;</text><text class="sub" x="125" y="31">prints "Error: …", exit code 1</text></g>
+        <g class="node server" transform="translate(20,84)"><rect width="250" height="44" rx="9"/><text x="125" y="15">load_config() -&gt; Result&lt;Config, ConfigError&gt;</text><text class="sub" x="125" y="31">let text = read_file(p)?;</text></g>
+        <g class="node repo" transform="translate(20,148)"><rect width="250" height="44" rx="9"/><text x="125" y="15">read_file() -&gt; Result&lt;String, io::Error&gt;</text><text class="sub" x="125" y="31">Err(NotFound)</text></g>
+        <path class="edge bad" d="M145 148 V130" marker-end="url(#sd-arrow-bad)"/>
+        <path class="edge bad" d="M145 84 V66" marker-end="url(#sd-arrow-bad)"/>
+        <text class="label" x="300" y="112">? → From&lt;io::Error&gt; for ConfigError → early return</text>
+        <text class="label" x="300" y="46">? again → Box&lt;dyn Error&gt;</text>
+        <text class="label" x="300" y="176" fill="var(--bad)">io::Error { kind: NotFound }</text>
+
+        <line x1="20" y1="212" x2="700" y2="212" stroke="var(--border)"/>
+        <text class="label muted" x="20" y="236">Ok path: values flow up unchanged.</text>
+        <text class="label muted" x="20" y="252">Err path: each ? returns early, converting the error type on the way.</text>
+        <g class="node mutb" transform="translate(470,150)"><rect width="230" height="44" rx="9"/><text x="115" y="15">unwrap() instead of ?</text><text class="sub" x="115" y="31">panic here; nothing above runs</text></g>
+      </svg>
+      <div class="legend" data-items="client server repo"></div>
+      <figcaption>Figure 1 — Errors are return values; ? propagates and converts them; unwrap turns them into a crash.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>A server loads its config through a chain of calls. Choose where it fails and how the code handles errors, then run it and follow the <code>Result</code> up the stack.</p>
+
+    <div class="sim" id="er-sim">
+      <div class="sim-head"><h3>Error propagation</h3><span class="spacer"></span>
+        <button type="button" class="btn btn-sm btn-primary" id="er-run">▶ Run</button></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">What goes wrong?</span>
+            <select id="er-fail">
+              <option value="none">Nothing</option>
+              <option value="notfound" selected>config.toml doesn't exist</option>
+              <option value="perm">No permission to read it</option>
+              <option value="parse">port = "80a80" (not a number)</option>
+              <option value="invalid">port = 70000 (out of range)</option>
+            </select></label>
+          <div class="ctl"><span class="ctl-label">Handling style</span>
+            <div class="seg" id="er-mode" role="group" aria-label="Handling style">
+              <button type="button" data-v="q" aria-pressed="true">? everywhere</button>
+              <button type="button" data-v="unwrap" aria-pressed="false">unwrap()</button>
+              <button type="button" data-v="recover" aria-pressed="false">? + recover</button>
+            </div>
+          </div>
+        </div>
+        <div class="chain" id="er-chain"></div>
+        <div class="terminal" id="er-term" aria-live="polite">$ cargo run</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The simulation's program, std-only so it runs in the Playground (a small in-memory "file system" stands in for the disk). Change the <code>files</code> map to trigger each error. In a real app you'd derive the error enum with <code>thiserror</code> and use <code>anyhow</code> in <code>main</code>.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="rust" data-title="main.rs" data-playground>
+        use std::collections::HashMap;
+        use std::error::Error;
+        use std::fmt;
+        use std::num::ParseIntError;
+
+        #[derive(Debug)]
+        struct Config { port: u16 }
+
+        // One error type for this module, so callers can match on what went wrong.
+        #[derive(Debug)]
+        enum ConfigError {
+            NotFound(String),
+            Parse { line: usize, source: ParseIntError },
+            Invalid(String),
+        }
+
+        impl fmt::Display for ConfigError {
+            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                match self {
+                    ConfigError::NotFound(p) => write!(f, "file not found: {p}"),
+                    ConfigError::Parse { line, source } => write!(f, "line {line}: {source}"),
+                    ConfigError::Invalid(msg) => write!(f, "invalid config: {msg}"),
+                }
+            }
+        }
+        impl Error for ConfigError {}
+
+        // Stand-in for the disk so this runs anywhere.
+        fn read_file(files: &HashMap<&str, &str>, path: &str) -> Result<String, ConfigError> {
+            files.get(path)
+                .map(|text| text.to_string())                     // Option<String>
+                .ok_or_else(|| ConfigError::NotFound(path.to_string())) // Option → Result
+        }
+
+        fn parse(text: &str) -> Result<Config, ConfigError> {
+            for (i, line) in text.lines().enumerate() {
+                if let Some(value) = line.strip_prefix("port = ") {
+                    // ? would need From<ParseIntError>; map_err adds the line number instead.
+                    let port: u32 = value.trim().parse().map_err(|e| ConfigError::Parse { line: i + 1, source: e })?;
+                    let port = u16::try_from(port).map_err(|_| ConfigError::Invalid(format!("port {port} is out of range")))?;
+                    return Ok(Config { port });
+                }
+            }
+            Err(ConfigError::Invalid("missing `port`".into()))
+        }
+
+        fn load_config(files: &HashMap<&str, &str>, path: &str) -> Result<Config, ConfigError> {
+            match read_file(files, path) {
+                Ok(text) => parse(&text),                                  // parse errors propagate
+                Err(ConfigError::NotFound(_)) => Ok(Config { port: 8080 }), // recover: defaults
+                Err(e) => Err(e),
+            }
+        }
+
+        fn main() -> Result<(), Box<dyn Error>> {
+            let mut files = HashMap::new();
+            files.insert("config.toml", "name = \"api\"\nport = 80a80\n");   // try "port = 3000"
+
+            let cfg = load_config(&files, "missing.toml")?;   // NotFound → recovered with defaults
+            println!("missing.toml → port {}", cfg.port);
+
+            match load_config(&files, "config.toml") {
+                Ok(cfg) => println!("config.toml → port {}", cfg.port),
+                Err(e) => println!("config.toml → error: {e}"),          // line 2: invalid digit found in string
+            }
+
+            let cfg = load_config(&files, "config.toml")?;     // ? in main: prints Error: … and exits 1
+            println!("never reached: {}", cfg.port);
+            Ok(())
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="go" data-title="main.go">
+        package main
+
+        import (
+            "errors"
+            "fmt"
+            "io/fs"
+            "os"
+            "strconv"
+        )
+
+        type Config struct{ Port int }
+
+        func loadConfig(path string) (Config, error) {
+            data, err := os.ReadFile(path)
+            if errors.Is(err, fs.ErrNotExist) {
+                return Config{Port: 8080}, nil // recover: defaults
+            }
+            if err != nil {
+                return Config{}, fmt.Errorf("reading %s: %w", path, err)
+            }
+            port, err := strconv.Atoi(string(data))
+            if err != nil {
+                return Config{}, fmt.Errorf("parsing port: %w", err)
+            }
+            return Config{Port: port}, nil
+        }
+
+        func main() {
+            cfg, _ := loadConfig("config.toml") // compiles: the error is silently dropped
+            fmt.Println(cfg.Port)
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="main.ts">
+        import { readFile } from 'node:fs/promises';
+
+        type Config = { port: number };
+
+        // Nothing in the signature says this can throw, or what it throws.
+        async function loadConfig(path: string): Promise<Config> {
+          try {
+            const text = await readFile(path, 'utf8');
+            const port = Number(text.match(/port = (.*)/)?.[1]);
+            if (Number.isNaN(port)) throw new Error('port is not a number');
+            return { port };
+          } catch (e) {
+            if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { port: 8080 };
+            throw e;
+          }
+        }
+
+        console.log((await loadConfig('config.toml')).port); // an unhandled rejection crashes the process
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="result.js" data-run>
+        // A tiny Result type with ?-like propagation, to show the mechanics in JS.
+        const Ok = (value) => ({ ok: true, value });
+        const Err = (error) => ({ ok: false, error });
+
+        function readFile(path) { return path === 'config.toml' ? Ok('port = 80a80') : Err(`file not found: ${path}`); }
+        function parsePort(text) {
+          const n = Number(text.split('=')[1]);
+          return Number.isInteger(n) ? Ok(n) : Err(`invalid digit in "${text}"`);
+        }
+        function loadConfig(path) {
+          const text = readFile(path); if (!text.ok) return text;   // this line is what ? does
+          const port = parsePort(text.value); if (!port.ok) return port;
+          return Ok({ port: port.value });
+        }
+
+        for (const p of ['config.toml', 'missing.toml']) {
+          const r = loadConfig(p);
+          console.log(p.padEnd(14), r.ok ? `Ok(${JSON.stringify(r.value)})` : `Err(${r.error})`);
+        }
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Technique</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td><code>?</code></td><td>The caller is better placed to handle it (most of the time)</td><td>You can handle or recover right here</td><td>One character; converts error types via From</td><td>Without context, the final message can be vague</td></tr>
+          <tr><td>Custom error enum (thiserror)</td><td>Libraries and modules whose callers react differently per error</td><td>Top-level app code that only reports</td><td>Matchable, typed, documented failures</td><td>Some boilerplate</td></tr>
+          <tr><td>anyhow::Result + .context()</td><td>Applications, CLIs, main(), request handlers that just report</td><td>Library APIs</td><td>Fast to write, rich context chains</td><td>Callers can't match on specific errors easily</td></tr>
+          <tr><td><code>unwrap()</code> / <code>expect()</code></td><td>Tests, prototypes, truly impossible failures (with expect explaining why)</td><td>Input, I/O, network, anything external</td><td>Short</td><td>A crash in production</td></tr>
+          <tr><td><code>panic!</code></td><td>Broken invariants, bugs</td><td>Expected failures</td><td>Stops corrupted state from spreading</td><td>Takes down the thread/task</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What does the ? operator do?</summary>
+      <div class="answer"><p>On a Result: if Ok, it evaluates to the inner value; if Err, it converts the error with From::from into the function's error type and returns it immediately. On an Option it returns None early. The function must return a compatible Result/Option.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> When should you panic instead of returning a Result?</summary>
+      <div class="answer"><p>When continuing would be wrong: a broken invariant or a bug (index you just checked is out of range, impossible enum state), or in tests and examples. Anything caused by the outside world (input, files, network, users) should be a Result.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> thiserror vs anyhow: when do you use each?</summary>
+      <div class="answer"><p>thiserror for libraries/modules: define an error enum with variants callers can match on. anyhow for applications: a single boxed error type with context chains, ideal for main, CLIs and handlers that just log or report. Many projects use both: thiserror inside crates, anyhow at the top.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you convert an Option into a Result?</summary>
+      <div class="answer"><p><code>opt.ok_or(MyError::Missing)?</code> or <code>ok_or_else(|| …)</code> for a lazily built error. The reverse is <code>result.ok()</code>. With anyhow, <code>opt.context("user not found")?</code> works too.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> How should errors cross an HTTP API boundary in an Axum service?</summary>
+      <div class="answer"><p>Define an application error enum, implement IntoResponse to map variants to status codes and a safe JSON body (404 for NotFound, 400 for validation, 500 for internal with no internals leaked), log the full error chain with tracing at the boundary, and let handlers return <code>Result&lt;Json&lt;T&gt;, AppError&gt;</code> so ? works everywhere (lesson 15).</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-06"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Recoverable failures return Result; absence is Option; bugs panic.</li>
+      <li><code>?</code> returns the error early and converts it with From. Explicit, short, impossible to forget.</li>
+      <li>Libraries define matchable error enums (thiserror); applications add context and report (anyhow).</li>
+      <li>unwrap and expect are crashes waiting to happen outside tests and impossible cases.</li>
+      <li>Handle an error where you can do something useful (recover, retry, fall back); propagate it otherwise.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Error propagation
+     ------------------------------------------------------------------------
+     Frames from bottom (callee) to top (caller). For a failure at frame k,
+     the result travels upward one frame at a time:
+       ?        each frame returns Err (converted at boundaries)
+       unwrap   frame k panics; frames above are unwound and never return
+       recover  load_config turns NotFound into Ok(defaults), others propagate
+     ======================================================================== */
+  var FRAMES = [
+    { name: 'validate(&cfg)', ret: 'Result<(), ConfigError>' },
+    { name: 'parse(&text)', ret: 'Result<Config, ConfigError>' },
+    { name: 'read_file(path)', ret: 'Result<String, io::Error>' },
+    { name: 'load_config(path)', ret: 'Result<Config, ConfigError>' },
+    { name: 'main()', ret: 'Result<(), Box<dyn Error>>' }
+  ];
+  // Which frame fails for each failure, and its native error.
+  var FAILS = {
+    notfound: { at: 2, err: 'Err(io::Error { kind: NotFound })', conv: 'Err(ConfigError::Io(NotFound))', msg: 'failed to load config.toml: No such file or directory (os error 2)', panic: 'called `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: "No such file or directory" }', loc: 'src/config.rs:14:42' },
+    perm: { at: 2, err: 'Err(io::Error { kind: PermissionDenied })', conv: 'Err(ConfigError::Io(PermissionDenied))', msg: 'failed to load config.toml: Permission denied (os error 13)', panic: 'called `Result::unwrap()` on an `Err` value: Os { code: 13, kind: PermissionDenied, message: "Permission denied" }', loc: 'src/config.rs:14:42' },
+    parse: { at: 1, err: 'Err(ConfigError::Parse { line: 2 })', conv: 'Err(ConfigError::Parse { line: 2 })', msg: 'failed to load config.toml: line 2: invalid digit found in string', panic: 'called `Result::unwrap()` on an `Err` value: ParseIntError { kind: InvalidDigit }', loc: 'src/config.rs:23:51' },
+    invalid: { at: 0, err: 'Err(ConfigError::Invalid("port 70000 is out of range"))', conv: 'Err(ConfigError::Invalid(..))', msg: 'failed to load config.toml: invalid config: port 70000 is out of range', panic: 'called `Result::unwrap()` on an `Err` value: Invalid("port 70000 is out of range")', loc: 'src/config.rs:31:9' }
+  };
+  var timers = [];
+
+  function mode() { return SD.$('#er-mode button[aria-pressed="true"]').getAttribute('data-v'); }
+
+  function plan() {
+    var f = document.getElementById('er-fail').value, m = mode(), steps = [], term;
+    if (f === 'none') {
+      steps = [[0, 'ok', 'Ok(())'], [1, 'ok', 'Ok(Config { port: 8080 })'], [2, 'ok', 'Ok("port = 8080")'], [3, 'ok', 'Ok(Config { port: 8080 })'], [4, 'ok', 'Ok(())']];
+      // read_file runs before parse; show natural order: read, parse, validate, then return up.
+      steps = [[2, 'ok', 'Ok("name = \\"api\\"\\nport = 8080")'], [1, 'ok', 'Ok(Config { port: 8080 })'], [0, 'ok', 'Ok(())'], [3, 'ok', 'Ok(Config { port: 8080 })'], [4, 'ok', 'Ok(())']];
+      return { steps: steps, term: '<span class="ok">Server listening on 0.0.0.0:8080</span>' };
+    }
+    var F = FAILS[f];
+    // Calls happen in order read_file → parse → validate; the failing one stops the chain.
+    var order = [2, 1, 0], before = order.slice(0, order.indexOf(F.at));
+    before.forEach(function (k) { steps.push([k, 'ok', k === 2 ? 'Ok(text)' : 'Ok(Config { .. })']); });
+    if (m === 'unwrap') {
+      steps.push([F.at, 'panic', 'panic! ' + F.err.replace('Err(', '').replace(/\)$/, '')]);
+      [3, 4].forEach(function (k) { steps.push([k, 'unwound', 'unwound (never returns)']); });
+      term = '<span class="err">thread \'main\' panicked at ' + F.loc + ':\n' + SD.esc(F.panic) + '</span>\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n<span class="err">process exited with code 101</span>';
+      return { steps: steps, term: term };
+    }
+    steps.push([F.at, 'err', F.err]);
+    if (m === 'recover' && f === 'notfound') {
+      steps.push([3, 'recovered', 'match Err(NotFound) → Ok(Config::default())']);
+      steps.push([4, 'ok', 'Ok(())']);
+      return { steps: steps, term: '<span class="warn">warning: config.toml not found, using defaults</span>\n<span class="ok">Server listening on 0.0.0.0:8080</span>' };
+    }
+    steps.push([3, 'err', '? → ' + F.conv]);
+    steps.push([4, 'err', '? → Err(Box<dyn Error>)']);
+    term = '<span class="err">Error: ' + SD.esc(F.msg) + '</span>\n<span class="err">process exited with code 1</span>' + (m === 'recover' ? '\n(recover only handles NotFound; this error still propagates)' : '');
+    return { steps: steps, term: term };
+  }
+
+  function buildChain() {
+    var chain = document.getElementById('er-chain');
+    chain.innerHTML = '';
+    FRAMES.slice().reverse().forEach(function (fr, i) {
+      var idx = FRAMES.length - 1 - i;
+      chain.appendChild(SD.h('div', { class: 'frame', id: 'er-f' + idx }, [SD.h('span', { html: '<code>' + SD.esc(fr.name) + '</code><br><span class="muted" style="font-size: var(--fs-xs)">-&gt; ' + SD.esc(fr.ret) + '</span>' }), SD.h('span', { class: 'val', text: '…' })]));
+    });
+    document.getElementById('er-term').textContent = '$ cargo run';
+  }
+
+  function run() {
+    timers.forEach(clearTimeout); timers = [];
+    buildChain();
+    var p = plan(), delay = SD.reducedMotion() ? 0 : 550;
+    p.steps.forEach(function (s, i) {
+      timers.push(setTimeout(function () {
+        SD.$$('.frame').forEach(function (f) { f.classList.remove('active'); });
+        var el = document.getElementById('er-f' + s[0]);
+        el.className = 'frame active ' + s[1];
+        el.querySelector('.val').textContent = s[2];
+      }, i * delay));
+    });
+    timers.push(setTimeout(function () {
+      SD.$$('.frame').forEach(function (f) { f.classList.remove('active'); });
+      document.getElementById('er-term').innerHTML = '$ cargo run\n' + p.term;
+    }, p.steps.length * delay));
+  }
+
+  document.getElementById('er-run').addEventListener('click', run);
+  document.getElementById('er-fail').addEventListener('input', run);
+  document.getElementById('er-mode').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    SD.$$('#er-mode button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+    run();
+  });
+  buildChain();
+
+  SD.quiz('#quiz-06', {
+    questions: [
+      {
+        q: 'Inside <code>fn load() -&gt; Result&lt;Config, ConfigError&gt;</code>, what does <code>let t = read()?;</code> do if read() returns Err(io_err)?',
+        options: ['Panics', 'Converts io_err into ConfigError via From and returns it from load()', 'Sets t to an empty string', 'Ignores the error'],
+        answer: 1,
+        explain: '? returns early with From::from(err). You need impl From<io::Error> for ConfigError (thiserror\'s #[from] generates it).'
+      },
+      {
+        q: 'What happens when <code>.unwrap()</code> is called on an Err?',
+        options: ['Returns the default value', 'Returns None', 'Panics: the thread unwinds and prints the error', 'Compile error'],
+        answer: 2,
+        explain: 'unwrap means "I\'m certain this is Ok". If not, it panics (exit code 101 in main).'
+      },
+      {
+        q: 'Which is best for a library that callers need to react to differently (retry on timeout, show "not found")?',
+        options: ['Return String errors', 'A custom error enum (e.g. with thiserror)', 'Panic', 'anyhow::Error only'],
+        answer: 1,
+        explain: 'An enum lets callers match on the specific variant. anyhow is better at the application top level.'
+      },
+      {
+        q: 'How do you turn <code>Option&lt;User&gt;</code> into a Result with a specific error, then propagate it?',
+        options: ['user.unwrap()', 'user.ok_or(AppError::UserNotFound)?', 'user as Result', 'user.into()'],
+        answer: 1,
+        explain: 'ok_or converts Some(v) → Ok(v) and None → Err(e); ? then propagates.'
+      },
+      {
+        q: 'In the simulation, "? + recover" handles a missing file. Why does a parse error still reach main?',
+        options: ['Recovery is broken', 'load_config only matches the NotFound case; every other error propagates', 'Parse errors can\'t be caught', '? skips parse errors'],
+        answer: 1,
+        explain: 'Handle what you can recover from where it makes sense; let everything else propagate.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

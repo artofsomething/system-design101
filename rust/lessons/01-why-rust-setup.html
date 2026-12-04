@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>01 · Why Rust — Rust 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .bug-list { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+    .bug-list button { font: inherit; font-size: var(--fs-sm); padding: 6px 12px; border-radius: 99px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); cursor: pointer; }
+    .bug-list button[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
+    .verdicts { display: grid; grid-template-columns: repeat(5, 1fr); gap: var(--s-2); margin-top: var(--s-4); }
+    .verdict { padding: var(--s-3); border-radius: var(--radius); border: 1px solid var(--border); background: var(--surface); font-size: var(--fs-sm); }
+    .verdict b { display: block; font-size: var(--fs-base); margin-bottom: 4px; }
+    .verdict .tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 99px; margin-bottom: 6px; }
+    .tag.compile, .tag.design { background: var(--ok-soft); color: var(--ok); }
+    .tag.runtime { background: var(--warn-soft); color: var(--warn); }
+    .tag.never { background: var(--bad-soft); color: var(--bad); }
+    .verdict p { margin: 0; color: var(--text-3); font-size: var(--fs-xs); line-height: 1.45; }
+    .score { display: grid; grid-template-columns: repeat(5, 1fr); gap: var(--s-2); margin-top: var(--s-4); }
+    .score div { text-align: center; font-size: var(--fs-xs); color: var(--text-3); }
+    .score strong { display: block; font-size: var(--fs-lg); color: var(--text); }
+    @media (max-width: 760px) { .verdicts, .score { grid-template-columns: 1fr 1fr; } }
+  </style>
+</head>
+<body data-root="../" data-lesson="01">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p><strong>Rust</strong> is a compiled systems language that gives you C-level speed and control <em>without</em> a garbage collector, and still rules out whole classes of bugs at compile time: null pointer crashes, use-after-free, data races, unhandled errors, forgotten cases. The price is a stricter compiler that explains, sometimes at length, why your code isn't allowed yet.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">✈️</span>
+      <div><span class="title">Analogy: a pre-flight checklist</span>
+        <p>Go and JavaScript let the plane take off and catch problems in the air (runtime errors, a crash report later). C lets you take off with anything at all. Rust runs a strict pre-flight checklist (the compiler). It takes longer to get cleared, but a lot of things simply can't go wrong once you're airborne.</p>
+      </div>
+    </div>
+
+    <h3>What Rust gives a full-stack / mobile developer</h3>
+    <ul>
+      <li><strong>Speed and small footprint</strong>: no GC pauses, small static binaries, low memory. An Axum API often uses a fraction of the RAM of the equivalent Node or JVM service.</li>
+      <li><strong>Safety by construction</strong>: no <code>null</code> (use <code>Option</code>), no exceptions (use <code>Result</code>), no data races in safe code.</li>
+      <li><strong>One language for many targets</strong>: backends, CLIs, WebAssembly in the browser, and shared libraries for Android, iOS, Flutter and React Native (Parts 3–4).</li>
+      <li><strong>Tooling</strong>: <code>cargo</code> builds, tests, formats (<code>cargo fmt</code>), lints (<code>cargo clippy</code>) and manages dependencies (crates.io) out of the box.</li>
+    </ul>
+
+    <h3>Setting up</h3>
+    <ol>
+      <li>Install <strong>rustup</strong>, the toolchain manager: <code>curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh</code> (or the installer from rust-lang.org on Windows).</li>
+      <li>Check: <code>rustc --version</code> and <code>cargo --version</code>.</li>
+      <li>Editor: VS Code or RustRover with <strong>rust-analyzer</strong>. It shows types inline and the compiler's errors as you type.</li>
+      <li>Create and run a project: <code>cargo new hello</code> → <code>cd hello</code> → <code>cargo run</code>.</li>
+    </ol>
+
+    <h3>The Cargo workflow</h3>
+    <ul>
+      <li><code>cargo run</code>: compile in debug mode and run. <code>cargo build --release</code>: optimised binary in <code>target/release/</code>.</li>
+      <li><code>cargo check</code>: type-check only, much faster than building. Run it constantly.</li>
+      <li><code>cargo add serde</code>: add a dependency to <code>Cargo.toml</code>. <code>cargo test</code>, <code>cargo fmt</code>, <code>cargo clippy</code>.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Read the compiler errors</span>
+        <p>Rust's errors are unusually helpful: they point at the exact spot, explain the rule, and often suggest the fix. When you get stuck, run <code>rustc --explain E0382</code> (any error code) for a full explanation with examples.</p>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">When not to use Rust</span>
+        <p>Rapid prototypes, CRUD apps where your team already ships fast in Laravel or Node, and UI code (keep Compose, SwiftUI, Flutter or React for that). Rust shines in performance-critical services, long-running infrastructure, safety-critical logic, and code shared across platforms.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 270" role="img" aria-label="Cargo workflow: Cargo.toml and src/main.rs go to cargo, which fetches crates from crates.io, runs rustc, and produces a debug or release binary. Cargo also runs tests, formatting and clippy.">
+        <g class="node external" transform="translate(20,40)"><rect width="150" height="56" rx="9"/><text x="75" y="18">Cargo.toml</text><text class="sub" x="75" y="36">name, edition, deps</text></g>
+        <g class="node external" transform="translate(20,120)"><rect width="150" height="56" rx="9"/><text x="75" y="18">src/main.rs</text><text class="sub" x="75" y="36">fn main() { … }</text></g>
+        <g class="node repo" transform="translate(240,78)"><rect width="150" height="60" rx="10"/><text x="75" y="20">cargo</text><text class="sub" x="75" y="38">build · run · test</text></g>
+        <g class="node cdn" transform="translate(240,190)"><rect width="150" height="50" rx="9"/><text x="75" y="17">crates.io</text><text class="sub" x="75" y="34">downloads dependencies</text></g>
+        <g class="node server" transform="translate(460,40)"><rect width="110" height="44" rx="9"/><text x="55" y="22">rustc</text></g>
+        <g class="node stack" transform="translate(600,20)"><rect width="110" height="50" rx="9"/><text x="55" y="17">debug</text><text class="sub" x="55" y="34">fast compile</text></g>
+        <g class="node heap" transform="translate(600,84)"><rect width="110" height="50" rx="9"/><text x="55" y="17">release</text><text class="sub" x="55" y="34">--release, optimised</text></g>
+        <g class="node borrow" transform="translate(460,160)"><rect width="250" height="50" rx="9"/><text x="125" y="17">cargo test · fmt · clippy · doc</text><text class="sub" x="125" y="34">built in, no extra setup</text></g>
+        <path class="edge" d="M170 68 L238 98" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M170 148 L238 120" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M315 188 V140" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M390 96 L458 66" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M570 56 L598 46" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M570 68 L598 104" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M390 124 L458 176" marker-end="url(#sd-arrow)"/>
+        <text class="label muted" x="360" y="262" text-anchor="middle">cargo check: type-check only — the fastest feedback loop</text>
+      </svg>
+      <figcaption>Figure 1 — Cargo is the build tool, package manager, test runner and more, all in one command.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Pick a classic bug. See which languages stop it <strong>at compile time</strong>, which only notice <strong>at runtime</strong> (a crash or exception in production), and which <strong>never</strong> notice (silent corruption or undefined behaviour).</p>
+
+    <div class="sim" id="bug-sim">
+      <div class="sim-head"><h3>Bug catcher</h3><span class="hint">Click a bug</span></div>
+      <div class="sim-body">
+        <div class="bug-list" id="bug-list" role="group" aria-label="Bugs"></div>
+        <div class="verdicts" id="bug-verdicts" aria-live="polite"></div>
+        <div id="bug-rust"></div>
+        <h4 style="margin-top: var(--s-5)">Score across all bugs (stopped before the program runs)</h4>
+        <div class="score" id="bug-score"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Create a project and look at what Cargo generated:</p>
+
+    <script type="text/plain" class="code" data-lang="bash" data-title="terminal">
+      cargo new hello          # creates hello/Cargo.toml and hello/src/main.rs
+      cd hello
+      cargo run                # compile (debug) and run
+      cargo check              # fast type-check, no binary
+      cargo build --release    # optimised binary at target/release/hello
+      cargo add rand           # add a dependency from crates.io
+    </script>
+
+    <script type="text/plain" class="code" data-lang="toml" data-title="Cargo.toml">
+      [package]
+      name = "hello"
+      version = "0.1.0"
+      edition = "2021"        # language edition: 2015, 2018, 2021 (2024 on new toolchains)
+
+      [dependencies]
+      rand = "0.8"            # added by `cargo add rand`
+    </script>
+
+    <p>Your first program, compared with the same thing in Go and TypeScript. Press <strong>Run in Playground</strong> to run the Rust version.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="rust" data-title="src/main.rs" data-playground>
+        use std::io;
+
+        fn main() {
+            println!("What's your name?");
+
+            let mut name = String::new();       // a growable, owned string
+            io::stdin()
+                .read_line(&mut name)           // borrow `name` mutably to fill it
+                .expect("failed to read line"); // Result: crash with a message if reading fails
+
+            let name = name.trim();             // shadowing: a new `name`, now a &str
+            let greeting = if name.is_empty() { "stranger" } else { name }; // `if` is an expression
+
+            println!("Hello, {greeting}! Your name has {} characters.", greeting.chars().count());
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="go" data-title="main.go">
+        package main
+
+        import (
+            "bufio"
+            "fmt"
+            "os"
+            "strings"
+            "unicode/utf8"
+        )
+
+        func main() {
+            fmt.Println("What's your name?")
+            reader := bufio.NewReader(os.Stdin)
+            name, err := reader.ReadString('\n') // errors are values, but nothing forces you to check
+            if err != nil {
+                panic(err)
+            }
+            name = strings.TrimSpace(name)
+            greeting := name
+            if name == "" {
+                greeting = "stranger"
+            }
+            fmt.Printf("Hello, %s! Your name has %d characters.\n", greeting, utf8.RuneCountInString(greeting))
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="main.ts">
+        import * as readline from 'node:readline/promises';
+
+        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+        const name = (await rl.question("What's your name?\n")).trim();
+        const greeting = name === '' ? 'stranger' : name;
+        // [...str] counts code points, like Rust's chars(); .length counts UTF-16 units.
+        console.log(`Hello, ${greeting}! Your name has ${[...greeting].length} characters.`);
+        rl.close();
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="chars.js" data-run>
+        // Why Rust distinguishes bytes (len) from characters (chars().count()):
+        for (const s of ['Arthur', 'Zoë', '日本', '👋🏽']) {
+          const bytes = new TextEncoder().encode(s).length; // what Rust's s.len() returns (UTF-8 bytes)
+          console.log(s.padEnd(8), 'bytes:', bytes, '| UTF-16 .length:', s.length, '| code points:', [...s].length);
+        }
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Language</th><th>Choose it when</th><th>Avoid it when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Rust</td><td>Performance, low memory, safety-critical logic, shared cores across platforms, Wasm</td><td>Fast prototyping; teams without time to learn it</td><td>Speed, no GC, compile-time safety, great tooling</td><td>Steep learning curve, slower compiles, smaller hiring pool</td></tr>
+          <tr><td>Go</td><td>Network services, CLIs, simple concurrency, fast team onboarding</td><td>Hard real-time latency, heavy generic abstractions</td><td>Simple, fast compiles, great stdlib</td><td>GC pauses, nil panics, errors easy to ignore</td></tr>
+          <tr><td>Java / Kotlin (JVM)</td><td>Large enterprise systems, Android</td><td>Tiny containers, instant cold starts (without GraalVM)</td><td>Mature ecosystem, JIT performance</td><td>Memory-hungry, slower startup</td></tr>
+          <tr><td>TypeScript (Node)</td><td>Web backends close to a JS frontend, rapid iteration</td><td>CPU-heavy work</td><td>One language front to back, huge ecosystem</td><td>Single-threaded event loop, types erased at runtime</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What problems does Rust solve compared with C++ and with Go?</summary>
+      <div class="answer"><p>Versus C++: memory safety (no use-after-free, double free, dangling pointers or data races in safe code) enforced by the compiler, with similar performance. Versus Go: no garbage collector (predictable latency, lower memory), no nil (Option), errors that can't be silently ignored (Result + must_use), and richer type-level guarantees. The cost is a steeper learning curve and longer compile times.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What's the difference between cargo build, cargo check and cargo build --release?</summary>
+      <div class="answer"><p><code>check</code> type-checks without generating code: the fastest feedback. <code>build</code> produces an unoptimised debug binary with overflow checks and debug info. <code>build --release</code> enables optimisations (much faster code, longer compile) and disables integer-overflow panics by default.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Is Rust "safe" if it has an unsafe keyword?</summary>
+      <div class="answer"><p>Safe Rust guarantees memory safety and freedom from data races. <code>unsafe</code> blocks let you do five extra things (dereference raw pointers, call unsafe functions/FFI, access mutable statics, implement unsafe traits, access union fields); the programmer then upholds the invariants. Unsafe code is small, isolated and wrapped in safe APIs, so audits focus on those blocks.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Why would a team pick Rust for a backend over Node or Go?</summary>
+      <div class="answer"><p>Predictable low latency (no GC pauses), low memory per instance (cheaper hosting, more density), CPU-heavy work (image processing, crypto, parsing), strong correctness guarantees for critical logic, and the option to share the same code with mobile apps or the browser via Wasm. If the service is simple CRUD and the team is fluent in Go/Node, the productivity cost often isn't worth it.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> How would you introduce Rust into an existing Go/Node/Laravel stack?</summary>
+      <div class="answer"><p>Start small and isolated: a CLI tool, a performance-critical microservice behind an existing API, or a library called via FFI/Wasm. Measure the win (latency, memory, cost). Set up CI with fmt, clippy and tests from day one, pair developers while they learn, and keep the boundary clear (HTTP/gRPC contract) so the rest of the system doesn't care what language is behind it.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-01"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Rust gives C-like speed without a garbage collector, and catches memory, null, error and concurrency bugs at compile time.</li>
+      <li>rustup installs the toolchain; Cargo builds, runs, tests, formats, lints and manages dependencies.</li>
+      <li>Use <code>cargo check</code> constantly and read the compiler errors: they explain and suggest fixes.</li>
+      <li>Debug builds are fast to compile and check overflow; release builds are optimised.</li>
+      <li>Rust is a strong fit for performance-critical services, shared cores and Wasm, not for every CRUD app.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Bug catcher
+     ------------------------------------------------------------------------
+     A small table: bug → per language { when: compile | runtime | never, why }.
+     "never" covers silent wrong results and undefined behaviour.
+     ======================================================================== */
+  var LANGS = ['C', 'Go', 'Java/Kotlin', 'TypeScript', 'Rust'];
+  var BUGS = [
+    { name: 'Null / nil dereference', v: [
+        ['never', 'Undefined behaviour: often a segfault, sometimes silent corruption.'],
+        ['runtime', 'nil pointer dereference panic.'],
+        ['runtime', 'NullPointerException (Kotlin catches most at compile time with nullable types).'],
+        ['compile', 'With strictNullChecks, possibly-undefined access is a type error (but any/!-assertions bypass it).'],
+        ['compile', 'There is no null. Absence is Option<T>, and you must handle None to get the value.']],
+      rust: 'let user: Option<&str> = find_user(42);\nprintln!("{}", user.len());\n// error[E0599]: no method named `len` found for enum `Option` — match or use `if let Some(u)` first' },
+    { name: 'Use after free', v: [
+        ['never', 'Undefined behaviour: reads freed memory, a classic security hole.'],
+        ['design', 'Not possible: the garbage collector keeps memory alive while referenced.'],
+        ['design', 'Not possible: garbage collected.'],
+        ['design', 'Not possible: garbage collected.'],
+        ['compile', 'The borrow checker rejects any reference that would outlive its owner — and there\'s no GC.']],
+      rust: 'let r;\n{ let s = String::from("hi"); r = &s; }\nprintln!("{r}");\n// error[E0597]: `s` does not live long enough' },
+    { name: 'Data race', v: [
+        ['never', 'Undefined behaviour.'],
+        ['runtime', 'Compiles; the race detector (go test -race) may catch it in tests. Otherwise silent bugs.'],
+        ['never', 'Compiles; races cause silent, hard-to-reproduce bugs.'],
+        ['design', 'Single-threaded event loop: no shared-memory races (worker threads share via messages).'],
+        ['compile', 'Send and Sync traits: sharing mutable data across threads without a Mutex or atomic doesn\'t compile.']],
+      rust: 'let mut count = 0;\nstd::thread::spawn(|| count += 1);\n// error[E0373]: closure may outlive the current function, but it borrows `count`' },
+    { name: 'Ignored error', v: [
+        ['never', 'Return codes are easy to ignore silently.'],
+        ['never', 'v, _ := f() or unchecked err compiles (linters can warn).'],
+        ['runtime', 'Checked exceptions in Java must be handled; unchecked ones and Kotlin exceptions crash at runtime.'],
+        ['runtime', 'A thrown error or rejected promise crashes or is silently lost.'],
+        ['compile', 'Result is #[must_use]: ignoring it warns, and you can\'t get the value without handling the error case.']],
+      rust: 'let n: i32 = "42x".parse();\n// error[E0308]: mismatched types: expected `i32`, found `Result<i32, ParseIntError>`' },
+    { name: 'Buffer overflow / out of bounds', v: [
+        ['never', 'Undefined behaviour: writes past the array, a top security bug.'],
+        ['runtime', 'index out of range panic.'],
+        ['runtime', 'ArrayIndexOutOfBoundsException.'],
+        ['never', 'Returns undefined silently.'],
+        ['runtime', 'Indexing panics instead of corrupting memory; .get(i) returns Option so you can handle it without panicking.']],
+      rust: 'let v = vec![1, 2, 3];\nlet x = v[10];        // panics at runtime: index out of bounds (never reads garbage)\nlet y = v.get(10);    // Option<&i32> = None: handle it' },
+    { name: 'Forgotten case in a switch', v: [
+        ['never', 'switch without default silently does nothing.'],
+        ['never', 'switch without default falls through to nothing.'],
+        ['compile', 'Kotlin "when" over a sealed class must be exhaustive; Java switch expressions too (since 21).'],
+        ['compile', 'With a never check on a discriminated union; otherwise silent.'],
+        ['compile', 'match must be exhaustive: adding an enum variant breaks every match that forgot it.']],
+      rust: 'enum Status { Active, Banned, Deleted }\nmatch s { Status::Active => 1, Status::Banned => 2 }\n// error[E0004]: non-exhaustive patterns: `Status::Deleted` not covered' },
+    { name: 'Modify a list while iterating', v: [
+        ['never', 'Undefined behaviour if the buffer reallocates.'],
+        ['never', 'Allowed; the loop may skip or repeat items silently.'],
+        ['runtime', 'ConcurrentModificationException.'],
+        ['never', 'Allowed; can loop forever or skip items.'],
+        ['compile', 'You can\'t push to a Vec while an iterator borrows it.']],
+      rust: 'for x in &v { if *x > 1 { v.push(*x); } }\n// error[E0502]: cannot borrow `v` as mutable because it is also borrowed as immutable' }
+  ];
+
+  var current = 0;
+  var listEl = document.getElementById('bug-list');
+  BUGS.forEach(function (b, i) {
+    listEl.appendChild(SD.h('button', { type: 'button', text: b.name, on: { click: function () { current = i; render(); } } }));
+  });
+
+  function label(w) { return { compile: 'compile time', design: 'impossible by design', runtime: 'runtime', never: 'never / UB' }[w]; }
+
+  function render() {
+    SD.$$('button', listEl).forEach(function (b, i) { b.setAttribute('aria-pressed', String(i === current)); });
+    var bug = BUGS[current], el = document.getElementById('bug-verdicts');
+    el.innerHTML = '';
+    LANGS.forEach(function (lang, i) {
+      var v = bug.v[i];
+      el.appendChild(SD.h('div', { class: 'verdict' }, [SD.h('b', { text: lang }), SD.h('span', { class: 'tag ' + v[0], text: label(v[0]) }), SD.h('p', { text: v[1] })]));
+    });
+    document.getElementById('bug-rust').innerHTML = '<pre class="rustc">' + SD.esc(bug.rust).replace(/(error\[E\d+\][^\n]*)/g, '<span class="e">$1</span>').replace(/(\/\/[^\n]*)/g, function (m) { return m.indexOf('class="e"') >= 0 ? m : '<span class="h">' + m + '</span>'; }) + '</pre>';
+    // Score: compile-time catches per language across all bugs.
+    var score = document.getElementById('bug-score');
+    score.innerHTML = '';
+    LANGS.forEach(function (lang, i) {
+      var c = BUGS.filter(function (b) { return b.v[i][0] === 'compile' || b.v[i][0] === 'design'; }).length;
+      score.appendChild(SD.h('div', {}, [SD.h('strong', { text: c + '/' + BUGS.length }), lang]));
+    });
+  }
+  render();
+
+  SD.quiz('#quiz-01', {
+    questions: [
+      {
+        q: 'How does Rust free memory?',
+        options: ['A garbage collector runs periodically', 'You call free() manually', 'Values are dropped when their owner goes out of scope, as checked by the compiler', 'Reference counting on every value'],
+        answer: 2,
+        explain: 'Ownership: deterministic drop at the end of the owner\'s scope, with no runtime collector. (Rc/Arc add reference counting only where you ask for it.)'
+      },
+      {
+        q: 'Which command gives the fastest feedback while you write code?',
+        options: ['cargo build --release', 'cargo run', 'cargo check', 'cargo doc'],
+        answer: 2,
+        explain: 'check runs the type checker and borrow checker without generating machine code.'
+      },
+      {
+        q: 'How does Rust represent "maybe there is no value"?',
+        options: ['null', 'nil', 'Option<T> with Some(value) or None', 'undefined'],
+        answer: 2,
+        explain: 'There is no null. Option forces you to handle the None case before using the value.'
+      },
+      {
+        q: 'Indexing past the end of a Vec in Rust (v[10] on a 3-item Vec) does what?',
+        options: ['Reads garbage memory', 'Returns 0', 'Panics with "index out of bounds" (no memory corruption)', 'Fails to compile'],
+        answer: 2,
+        explain: 'Bounds are checked at runtime and panic safely. Use v.get(10) to get an Option instead.'
+      },
+      {
+        q: 'Where is Rust a particularly strong fit for a full-stack/mobile developer?',
+        options: ['Every CRUD app', 'UI layouts', 'Performance-critical services, Wasm, and logic shared across Android/iOS/Flutter/RN', 'Quick throwaway scripts'],
+        answer: 2,
+        explain: 'Speed, small footprint and portability make it great for those; UI and simple CRUD are usually better in your existing stack.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

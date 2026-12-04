@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>04 · Borrowing — Rust 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .palette { display: flex; flex-wrap: wrap; gap: 6px; }
+    .palette button { font-family: var(--font-mono); font-size: 12px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+    .palette button.shared { border-color: var(--c-borrow); }
+    .palette button.mut { border-color: var(--c-mutb); }
+    .palette button:disabled { opacity: 0.35; cursor: default; }
+    .bc-grid { display: grid; grid-template-columns: minmax(0, 1fr) 140px; gap: 0; margin-top: var(--s-4); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+    .bc-line { display: contents; }
+    .bc-code { font-family: var(--font-mono); font-size: 13px; padding: 5px 10px 5px 38px; position: relative; border-bottom: 1px solid var(--border); min-height: 30px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .bc-code .ln { position: absolute; left: 10px; color: var(--text-3); }
+    .bc-code.err { background: var(--bad-soft); color: var(--bad); }
+    .bc-code button { font-size: 11px; padding: 0 6px; border: 0; background: transparent; color: var(--text-3); cursor: pointer; }
+    .bc-lanes { position: relative; border-bottom: 1px solid var(--border); border-left: 1px solid var(--border); min-height: 30px; }
+    .lane { position: absolute; top: 0; bottom: 0; width: 10px; }
+    .lane.start { top: 50%; border-radius: 6px 6px 0 0; }
+    .lane.end { bottom: 50%; border-radius: 0 0 6px 6px; }
+    .lane.single { top: 30%; bottom: 30%; border-radius: 6px; }
+    .lane.shared { background: color-mix(in srgb, var(--c-borrow) 55%, transparent); }
+    .lane.mut { background: color-mix(in srgb, var(--c-mutb) 65%, transparent); }
+    .lane-head { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-3); padding: 4px 6px; border-left: 1px solid var(--border); border-bottom: 1px solid var(--border); background: var(--surface-2); }
+    .slice-row { font-family: var(--font-mono); display: flex; gap: 2px; flex-wrap: wrap; margin-top: var(--s-3); }
+    .slice-row span { min-width: 30px; text-align: center; padding: 4px 2px; border-radius: 5px; background: var(--surface-3); font-size: 12px; }
+    .slice-row span small { display: block; font-size: 9.5px; color: var(--text-3); }
+    .slice-row span.in { background: color-mix(in srgb, var(--c-borrow) 40%, var(--surface)); }
+    .slice-row span.boundary-bad { outline: 2px solid var(--bad); }
+  </style>
+</head>
+<body data-root="../" data-lesson="04">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Moving ownership everywhere would be tiring. Usually you just want to <em>use</em> a value for a while. That's <strong>borrowing</strong>: a reference (<code>&amp;T</code> or <code>&amp;mut T</code>) lets code access a value without owning it. The owner keeps it, and the compiler (the <em>borrow checker</em>) makes sure no reference outlives the value or breaks the rules below.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">📄</span>
+      <div><span class="title">Analogy: a shared document</span>
+        <p>Many people can <em>read</em> a printed document at the same time (shared borrows). To <em>edit</em> it, you take it to your desk and nobody else may read or edit it until you hand it back (an exclusive borrow), because someone reading while you rewrite paragraphs would see nonsense. Rust enforces this at compile time, for every value, in every thread.</p>
+      </div>
+    </div>
+
+    <h3>The two rules</h3>
+    <ol>
+      <li>At any moment you can have <strong>either</strong> any number of shared references <code>&amp;T</code>, <strong>or</strong> exactly one mutable reference <code>&amp;mut T</code>. Never both. (Aliasing XOR mutation.)</li>
+      <li>References must always be <strong>valid</strong>: they can't outlive the value they point to (no dangling pointers).</li>
+    </ol>
+    <p>A borrow lasts from where it's created to where it's <strong>last used</strong>, not to the end of the block. This is called non-lexical lifetimes (NLL). That's why reading through <code>r1</code> and then pushing to the vector is fine, as long as you don't use <code>r1</code> again afterwards.</p>
+
+    <h3>Why this matters in practice</h3>
+    <ul>
+      <li><strong>Iterator invalidation</strong>: pushing to a <code>Vec</code> can reallocate its buffer, and any reference into the old buffer would dangle. In Go that's a silent aliasing bug, in Java a <code>ConcurrentModificationException</code>, in C++ undefined behaviour. In Rust it's a compile error.</li>
+      <li><strong>Data races</strong>: two threads writing, or one writing while another reads, is exactly "&amp;mut while another reference exists", so it's ruled out by the same rule (lesson 12).</li>
+      <li><strong>Readable APIs</strong>: a signature tells you everything. <code>fn len(s: &amp;str)</code> reads, <code>fn push(v: &amp;mut Vec&lt;T&gt;)</code> modifies, <code>fn consume(v: Vec&lt;T&gt;)</code> takes ownership.</li>
+    </ul>
+
+    <h3>Slices</h3>
+    <ul>
+      <li>A slice borrows part of a collection: <code>&amp;v[1..3]</code> is a <code>&amp;[T]</code>; <code>&amp;s[0..5]</code> is a <code>&amp;str</code>. A slice is a pointer plus a length.</li>
+      <li>Prefer <code>&amp;str</code> over <code>&amp;String</code> and <code>&amp;[T]</code> over <code>&amp;Vec&lt;T&gt;</code> in parameters: they accept more inputs (literals, parts of strings, arrays).</li>
+      <li>String slices are in <strong>bytes</strong> and must fall on UTF-8 character boundaries, or the program panics. Try it in the second simulation.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">When the borrow checker complains</span>
+        <p>Common fixes: finish using the reference before mutating (reorder lines), shorten the borrow with a block, clone a small value, collect indexes first and mutate after, or split the data so two parts can be borrowed independently (<code>split_at_mut</code>, separate struct fields).</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 270" role="img" aria-label="Why push while borrowed is rejected: a reference points into the vector's heap buffer. Pushing past capacity allocates a new, larger buffer and frees the old one, which would leave the reference dangling.">
+        <text class="zone-label" x="20" y="22">Before push (capacity 3)</text>
+        <g class="node stack" transform="translate(20,40)"><rect width="150" height="44" rx="8"/><text x="75" y="15">v: Vec&lt;i32&gt;</text><text class="sub" x="75" y="31">ptr · len 3 · cap 3</text></g>
+        <g class="node borrow" transform="translate(20,100)"><rect width="150" height="44" rx="8"/><text x="75" y="15">first: &amp;i32</text><text class="sub" x="75" y="31">points at v[0]</text></g>
+        <g class="node heap" transform="translate(230,40)"><rect width="150" height="44" rx="8"/><text x="75" y="22">[1, 2, 3]</text></g>
+        <path class="ptr" d="M170 62 H228" marker-end="url(#sd-arrow)"/>
+        <path class="ptr borrow" d="M170 122 C 200 122, 210 80, 240 84" marker-end="url(#sd-arrow)"/>
+
+        <line x1="400" y1="10" x2="400" y2="260" stroke="var(--border)" stroke-dasharray="4 4"/>
+        <text class="zone-label" x="420" y="22">If v.push(4) were allowed</text>
+        <g class="node moved" transform="translate(420,40)"><rect width="140" height="44" rx="8"/><text x="70" y="15">[1, 2, 3]</text><text class="sub" x="70" y="31">old buffer freed</text></g>
+        <g class="node heap" transform="translate(420,120)"><rect width="280" height="44" rx="8"/><text x="140" y="15">[1, 2, 3, 4, _, _]</text><text class="sub" x="140" y="31">new buffer (capacity 6)</text></g>
+        <g class="node borrow" transform="translate(580,40)"><rect width="120" height="44" rx="8"/><text x="60" y="15">first</text><text class="sub" x="60" y="31">dangling!</text></g>
+        <path class="ptr borrow" d="M580 62 H562" marker-end="url(#sd-arrow-bad)"/>
+        <text class="label" x="560" y="200" text-anchor="middle" fill="var(--bad)">error[E0502]: cannot borrow `v` as mutable</text>
+        <text class="label" x="560" y="218" text-anchor="middle" fill="var(--bad)">because it is also borrowed as immutable</text>
+        <text class="label muted" x="200" y="200" text-anchor="middle">&amp; while reading, &amp;mut while writing — never both</text>
+      </svg>
+      <div class="legend" data-items="stack heap borrow mutb"></div>
+      <figcaption>Figure 1 — The borrow rule isn't arbitrary: mutation can move data, and any outstanding reference would dangle.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+
+    <div class="sim" id="bc-sim">
+      <div class="sim-head">
+        <h3>Borrow checker playground</h3>
+        <span class="spacer"></span>
+        <select id="bc-preset" aria-label="Preset programs">
+          <option value="">Load a preset…</option>
+          <option value="nll">Readers, then a writer (OK thanks to NLL)</option>
+          <option value="invalidate">Push while a reference is alive</option>
+          <option value="twomut">Two mutable borrows</option>
+          <option value="readmut">Read the owner during &amp;mut</option>
+        </select>
+        <button type="button" class="btn btn-sm" id="bc-clear">Clear</button>
+      </div>
+      <div class="sim-body">
+        <p class="muted" style="font-size: var(--fs-sm); margin-top: 0">Start: <code>let mut v = vec![1, 2, 3];</code> — click statements to append them. The bars on the right show how long each borrow lives (from creation to last use).</p>
+        <div class="palette" id="bc-palette"></div>
+        <div class="bc-grid" id="bc-grid"></div>
+        <div id="bc-result" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <div class="sim" id="sl-sim">
+      <div class="sim-head"><h3>String slices are byte ranges</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">String</span><input type="text" id="sl-text" value="Café 🦀 Rust"></label>
+          <label class="ctl"><span class="ctl-label">start <output for="sl-start"></output></span><input type="range" id="sl-start" min="0" max="20" value="0"></label>
+          <label class="ctl"><span class="ctl-label">end <output for="sl-end"></output></span><input type="range" id="sl-end" min="0" max="20" value="4"></label>
+        </div>
+        <div class="slice-row" id="sl-bytes"></div>
+        <div id="sl-result" aria-live="polite"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Shared borrows, a mutable borrow, slices and the classic "push while iterating" fix. The Go and TypeScript tabs show the same mistakes compiling and misbehaving.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="rust" data-title="main.rs" data-playground>
+        fn total(values: &[i32]) -> i32 {          // borrows a slice: works for Vec and arrays
+            values.iter().sum()
+        }
+
+        fn add_bonus(values: &mut Vec<i32>, bonus: i32) {  // exclusive borrow: may modify
+            for v in values.iter_mut() {
+                *v += bonus;                         // * dereferences the &mut i32
+            }
+        }
+
+        fn first_word(s: &str) -> &str {           // returns a slice borrowed from the input
+            s.split_whitespace().next().unwrap_or("")
+        }
+
+        fn main() {
+            let mut scores = vec![70, 85, 90];
+
+            let a = &scores;                         // many shared borrows at once: fine
+            let b = &scores;
+            println!("total {} {}", total(a), total(b));   // last use of a and b
+
+            add_bonus(&mut scores, 5);               // OK: a and b are no longer used (NLL)
+            println!("after bonus {:?}", scores);
+
+            // Iterator invalidation is a compile error:
+            // for s in &scores { if *s > 90 { scores.push(100); } }   // error[E0502]
+            // Fix: decide first, mutate after.
+            let extra = scores.iter().filter(|s| **s > 90).count();
+            for _ in 0..extra { scores.push(100); }
+            println!("with extras {:?}", scores);
+
+            let title = String::from("Rust for mobile devs");
+            let word = first_word(&title);           // &String coerces to &str
+            println!("first word: {word}, slice: {}", &title[0..4]);
+            println!("literal works too: {}", first_word("hello world"));
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="go" data-title="main.go" data-note="Compiles. The append may or may not reallocate, so `first` may or may not see later changes.">
+        package main
+
+        import "fmt"
+
+        func main() {
+            scores := make([]int, 3, 4)  // len 3, cap 4
+            first := scores[:1]          // a "borrow" that aliases the same array
+            scores = append(scores, 100) // fits in capacity: same array
+            scores[0] = 99
+            fmt.Println(first[0])        // 99 — changed through the alias
+            scores = append(scores, 101) // exceeds capacity: new array, alias now stale
+            scores[0] = 1
+            fmt.Println(first[0])        // still 99 — silently out of sync
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="main.ts" data-note="Compiles. Mutating a collection while iterating it is allowed and loops forever here.">
+        const scores = [70, 85, 95];
+        let guard = 0;
+        for (const s of scores) {
+          if (s > 90) scores.push(100);   // the loop now also visits 100, which pushes again…
+          if (++guard > 10) { console.log('stopped an infinite loop'); break; }
+        }
+        console.log(scores);
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="aliasing.js" data-run>
+        // The bug class Rust's "&mut XOR &" rule prevents: two views of one object.
+        const order = { items: ['book'], total: 10 };
+        const view = order;                 // "shared borrow" that can see later writes
+        function addItem(o, item, price) { o.items.push(item); o.total += price; }
+        const totalBefore = view.total;
+        addItem(order, 'pen', 2);           // "mutable borrow" while `view` is still used below
+        console.log('view saw total change from', totalBefore, 'to', view.total);
+        console.log('In Rust, using `view` after the &mut borrow would be a compile error, or you would read it before.');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Parameter type</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td><code>&amp;T</code> / <code>&amp;str</code> / <code>&amp;[T]</code></td><td>Reading only (the common case)</td><td>The function must keep the value after returning</td><td>No copy; caller keeps ownership; many readers at once</td><td>Borrow must not outlive the owner</td></tr>
+          <tr><td><code>&amp;mut T</code></td><td>Modifying in place</td><td>You could return a new value just as easily</td><td>No allocation; explicit at the call site (<code>&amp;mut x</code>)</td><td>Exclusive: nothing else may touch the value meanwhile</td></tr>
+          <tr><td><code>T</code> (owned)</td><td>Storing, sending to a thread, consuming</td><td>Only reading</td><td>No lifetime concerns for the callee</td><td>Caller loses the value or must clone</td></tr>
+          <tr><td><code>&amp;String</code> / <code>&amp;Vec&lt;T&gt;</code></td><td>Rarely (you need capacity info)</td><td>Most of the time</td><td>—</td><td>Rejects literals, arrays and sub-slices; use &amp;str / &amp;[T]</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What are Rust's borrowing rules?</summary>
+      <div class="answer"><p>Any number of shared references (&amp;T) or exactly one mutable reference (&amp;mut T) at a time, and references must never outlive what they point to. Borrows last until their last use (non-lexical lifetimes).</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why prefer &amp;str over &amp;String in function parameters?</summary>
+      <div class="answer"><p>&amp;str accepts string literals, slices of strings and &amp;String (through deref coercion); &amp;String accepts only references to a String. The same applies to &amp;[T] vs &amp;Vec&lt;T&gt;.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Why can't you push to a Vec while holding a reference to one of its elements?</summary>
+      <div class="answer"><p>Pushing may reallocate the buffer and free the old one, leaving the reference dangling. Pushing needs &amp;mut Vec, which conflicts with the live shared borrow, so the compiler rejects it (E0502). Fix by finishing with the reference first, storing an index instead, or collecting changes and applying them afterwards.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What are non-lexical lifetimes?</summary>
+      <div class="answer"><p>The borrow checker ends a borrow at its last use rather than at the end of the enclosing block. This accepts many correct programs that older Rust rejected, e.g. reading through a reference and then mutating the owner once the reference is no longer needed.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> How do you mutate two elements of the same slice at once?</summary>
+      <div class="answer"><p>Two &amp;mut into one slice would look like aliasing to the compiler, even if the indexes differ. Use <code>split_at_mut</code> to get two non-overlapping mutable halves, <code>swap(i, j)</code> for swaps, <code>get_many_mut</code>/<code>get_disjoint_mut</code> on newer toolchains, or restructure (indexes, Cell/RefCell for interior mutability when appropriate).</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-04"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Borrowing lets code use a value without owning it: &amp;T to read, &amp;mut T to modify.</li>
+      <li>Many &amp;T or one &amp;mut T, never both. This prevents iterator invalidation and data races.</li>
+      <li>A borrow lasts until its last use (NLL), so reordering lines often fixes errors.</li>
+      <li>References can't outlive their owner: no dangling pointers.</li>
+      <li>Accept &amp;str and &amp;[T] in parameters; string slices are byte ranges on UTF-8 boundaries.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Borrow checker playground
+     ------------------------------------------------------------------------
+     A statement is one of:
+       { create: name, mut }        let name = &v / &mut v   (accesses v)
+       { access: 'shared'|'mut' }   println!("{:?}", v) / v.push(4)
+       { use: name }                use of an existing borrow
+     check():
+       1. every borrow lives from its creation to its last use (NLL)
+       2. at each line that accesses v, any OTHER live borrow conflicts if
+          either side is mutable → E0499 / E0502
+       3. using a borrow that doesn't exist yet → E0425
+     ======================================================================== */
+  var PALETTE = [
+    { text: 'let r1 = &v;', create: 'r1', mut: false },
+    { text: 'let r2 = &v;', create: 'r2', mut: false },
+    { text: 'let first = &v[0];', create: 'first', mut: false },
+    { text: 'let m = &mut v;', create: 'm', mut: true },
+    { text: 'let m2 = &mut v;', create: 'm2', mut: true },
+    { text: 'println!("{:?}", v);', access: 'shared' },
+    { text: 'v.push(4);', access: 'mut' },
+    { text: 'println!("{:?}", r1);', use: 'r1' },
+    { text: 'println!("{:?}", r2);', use: 'r2' },
+    { text: 'println!("{first}");', use: 'first' },
+    { text: 'm.push(5);', use: 'm' },
+    { text: 'm2.push(6);', use: 'm2' }
+  ];
+  var PRESETS = {
+    nll: ['let r1 = &v;', 'let r2 = &v;', 'println!("{:?}", r1);', 'println!("{:?}", r2);', 'v.push(4);', 'println!("{:?}", v);'],
+    invalidate: ['let first = &v[0];', 'v.push(4);', 'println!("{first}");'],
+    twomut: ['let m = &mut v;', 'let m2 = &mut v;', 'm.push(5);', 'm2.push(6);'],
+    readmut: ['let m = &mut v;', 'println!("{:?}", v);', 'm.push(5);']
+  };
+  var prog = [];
+  var byText = {};
+  PALETTE.forEach(function (p) { byText[p.text] = p; });
+
+  function check() {
+    var borrows = {}, errors = [];
+    prog.forEach(function (s, i) {
+      if (s.create) borrows[s.create] = { name: s.create, mut: s.mut, c: i, last: i };
+      if (s.use) {
+        if (!borrows[s.use]) errors.push({ line: i, code: 'E0425', msg: 'cannot find value `' + s.use + '` in this scope', notes: [] });
+        else borrows[s.use].last = i;
+      }
+    });
+    prog.forEach(function (s, i) {
+      var access = s.create ? (s.mut ? 'mut' : 'shared') : s.access;
+      if (!access) return;
+      Object.keys(borrows).forEach(function (k) {
+        var b = borrows[k];
+        if (b.c === i || !(b.c < i && b.last > i)) return;   // not live across this line
+        if (access !== 'mut' && !b.mut) return;               // shared + shared is fine
+        var code, msg;
+        if (access === 'mut' && b.mut) { code = 'E0499'; msg = 'cannot borrow `v` as mutable more than once at a time'; }
+        else if (access === 'mut') { code = 'E0502'; msg = 'cannot borrow `v` as mutable because it is also borrowed as immutable'; }
+        else { code = 'E0502'; msg = 'cannot borrow `v` as immutable because it is also borrowed as mutable'; }
+        errors.push({ line: i, code: code, msg: msg, notes: [[b.c, (b.mut ? 'mutable' : 'immutable') + ' borrow occurs here'], [i, (access === 'mut' ? 'mutable' : 'immutable') + ' borrow occurs here'], [b.last, (b.mut ? 'mutable' : 'immutable') + ' borrow later used here']] });
+      });
+    });
+    return { borrows: borrows, errors: errors };
+  }
+
+  function render() {
+    var res = check(), names = Object.keys(res.borrows), grid = document.getElementById('bc-grid');
+    var errLines = {};
+    res.errors.forEach(function (e) { errLines[e.line] = true; });
+    grid.innerHTML = '';
+    grid.appendChild(SD.h('div', { class: 'bc-code', style: { background: 'var(--surface-2)' } }, [SD.h('span', { class: 'ln', text: '0' }), 'let mut v = vec![1, 2, 3];']));
+    grid.appendChild(SD.h('div', { class: 'lane-head', text: names.length ? names.join(' · ') : 'borrows' }));
+    prog.forEach(function (s, i) {
+      grid.appendChild(SD.h('div', { class: 'bc-code' + (errLines[i] ? ' err' : '') }, [
+        SD.h('span', { class: 'ln', text: String(i + 1) }), SD.h('span', { text: s.text }),
+        SD.h('button', { type: 'button', 'aria-label': 'Remove line ' + (i + 1), text: '✕', on: { click: function () { prog.splice(i, 1); render(); } } })
+      ]));
+      var lanes = SD.h('div', { class: 'bc-lanes' });
+      names.forEach(function (n, k) {
+        var b = res.borrows[n];
+        if (i < b.c || i > b.last) return;
+        var cls = 'lane ' + (b.mut ? 'mut' : 'shared') + (b.c === b.last ? ' single' : i === b.c ? ' start' : i === b.last ? ' end' : '');
+        lanes.appendChild(SD.h('div', { class: cls, style: { left: (10 + k * 22) + 'px' }, title: n }));
+      });
+      grid.appendChild(lanes);
+    });
+
+    var out = document.getElementById('bc-result');
+    if (!prog.length) { out.innerHTML = '<p class="muted" style="font-size: var(--fs-sm)">Add statements, or load a preset.</p>'; }
+    else if (!res.errors.length) { out.innerHTML = '<p class="compile-ok" style="margin: var(--s-3) 0 0">✓ Compiles. Every borrow ends before a conflicting access.</p>'; }
+    else {
+      out.innerHTML = res.errors.map(function (e) {
+        var lines = e.notes.map(function (n) { return (n[0] + 1) + ' | ' + prog[n[0]].text + '\n  | ' + '^'.repeat(Math.min(prog[n[0]].text.length, 16)) + ' ' + n[1]; }).join('\n');
+        return '<pre class="rustc"><span class="e">error[' + e.code + ']: ' + SD.esc(e.msg) + '</span>\n --> src/main.rs:' + (e.line + 2) + '\n' + SD.esc(lines) + '</pre>';
+      }).join('') + '<p class="muted" style="font-size: var(--fs-sm)">Fix: move the last use of the other borrow above line ' + (res.errors[0].line + 1) + ', or remove it.</p>';
+    }
+    // A borrow can only be created once in this simplified playground.
+    SD.$$('#bc-palette button').forEach(function (b) {
+      var p = byText[b.getAttribute('data-text')];
+      b.disabled = !!(p.create && prog.some(function (s) { return s.create === p.create; }));
+    });
+  }
+
+  var pal = document.getElementById('bc-palette');
+  PALETTE.forEach(function (p) {
+    pal.appendChild(SD.h('button', { type: 'button', class: p.create ? (p.mut ? 'mut' : 'shared') : p.access === 'mut' || (p.use && p.use.charAt(0) === 'm') ? 'mut' : '', 'data-text': p.text, text: p.text,
+      on: { click: function () { prog.push(p); render(); } } }));
+  });
+  document.getElementById('bc-preset').addEventListener('input', function (e) {
+    if (!e.target.value) return;
+    prog = PRESETS[e.target.value].map(function (t) { return byText[t]; });
+    e.target.value = '';
+    render();
+  });
+  document.getElementById('bc-clear').addEventListener('click', function () { prog = []; render(); });
+  prog = PRESETS.invalidate.map(function (t) { return byText[t]; });
+  render();
+
+  /* ========================================================================
+     String slices: bytes vs characters
+     ======================================================================== */
+  function renderSlice() {
+    var text = document.getElementById('sl-text').value;
+    var enc = new TextEncoder(), bytes = enc.encode(text);
+    var startEl = document.getElementById('sl-start'), endEl = document.getElementById('sl-end');
+    startEl.max = endEl.max = bytes.length;
+    var start = Math.min(+startEl.value, bytes.length), end = Math.min(+endEl.value, bytes.length);
+    // Character boundaries: byte offsets where a character starts (+ the end).
+    var boundaries = {}, off = 0, owner = [];
+    Array.from(text).forEach(function (ch) { boundaries[off] = true; var n = enc.encode(ch).length; for (var k = 0; k < n; k++) owner.push(ch); off += n; });
+    boundaries[off] = true;
+    var row = document.getElementById('sl-bytes');
+    row.innerHTML = '';
+    for (var i = 0; i < bytes.length; i++) {
+      row.appendChild(SD.h('span', { class: (i >= start && i < end ? 'in' : '') + ((i === start && !boundaries[start]) || (i === end && !boundaries[end]) ? ' boundary-bad' : ''), html: SD.esc(boundaries[i] ? owner[i] : '·') + '<small>' + i + '</small>' }));
+    }
+    var res = document.getElementById('sl-result');
+    var code = '&s[' + start + '..' + end + ']';
+    if (start > end) res.innerHTML = '<pre class="rustc"><span class="e">thread \'main\' panicked: begin &lt;= end (' + start + ' &lt;= ' + end + ') when slicing</span></pre>';
+    else if (!boundaries[start] || !boundaries[end]) {
+      var bad = !boundaries[start] ? start : end;
+      res.innerHTML = '<pre class="rustc"><span class="e">thread \'main\' panicked: byte index ' + bad + ' is not a char boundary</span>\n' + SD.esc(code) + ' cuts a multi-byte character in half. Use s.chars(), s.char_indices() or s.get(' + start + '..' + end + ') (returns None).</pre>';
+    } else {
+      var slice = new TextDecoder().decode(bytes.slice(start, end));
+      res.innerHTML = '<p class="compile-ok" style="margin: var(--s-3) 0 0">' + SD.esc(code) + ' = "' + SD.esc(slice) + '" · ' + (end - start) + ' bytes, ' + Array.from(slice).length + ' chars. s.len() = ' + bytes.length + ' bytes, s.chars().count() = ' + Array.from(text).length + '</p>';
+    }
+  }
+  SD.$$('#sl-sim input').forEach(function (e) { e.addEventListener('input', renderSlice); });
+  renderSlice();
+
+  SD.quiz('#quiz-04', {
+    questions: [
+      {
+        q: 'Which combination of references to the same value is allowed at the same time?',
+        options: ['One &mut and one &', 'Two &mut', 'Any number of &', 'One &mut and the owner reading directly'],
+        answer: 2,
+        explain: 'Shared references can coexist. A &mut must be the only active access.'
+      },
+      {
+        q: 'Why does this compile? <code>let r = &v; println!("{:?}", r); v.push(4);</code>',
+        options: ['push takes &v', 'The borrow r ends at its last use (NLL), before push', 'Vec is Copy', 'It doesn\'t compile'],
+        answer: 1,
+        explain: 'Non-lexical lifetimes: r is not used after the println, so the mutable borrow for push doesn\'t conflict.'
+      },
+      {
+        q: '<code>let first = &v[0]; v.push(4); println!("{first}");</code> is rejected. What is the real danger?',
+        options: ['None; the compiler is overly strict', 'push may reallocate the buffer, leaving first dangling', 'push changes v[0]', 'first is Copy'],
+        answer: 1,
+        explain: 'A reallocation would free the memory first points into. E0502 prevents the use-after-free.'
+      },
+      {
+        q: 'Which parameter type accepts a string literal, a String and a substring?',
+        options: ['String', '&String', '&str', '&mut String'],
+        answer: 2,
+        explain: '&str is the general borrowed string type; &String derefs to it automatically.'
+      },
+      {
+        q: 'What does <code>&s[0..2]</code> do when s = "é…" (é is 2 bytes)?',
+        options: ['Returns the first 2 characters', 'Returns "é" (2 bytes)', 'Panics', 'Compile error'],
+        answer: 1,
+        explain: 'Slices are byte ranges. Bytes 0..2 are exactly é, so it works. 0..1 would panic: not a char boundary.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Learning Hub — System Design courses</title>
-  <meta name="description" content="Interactive courses: System Design 101 and Mobile System Design 101.">
+  <title>Learning Hub — System Design, Mobile and Rust courses</title>
+  <meta name="description" content="Interactive courses: System Design 101, Mobile System Design 101 and Rust 101.">
   <!-- Reuse the course design system so the hub looks like the courses. -->
   <link rel="stylesheet" href="system-design/assets/css/course.css">
   <script>
     /* Apply the theme before paint: the stored choice from either course, else the OS setting. */
     (function () {
       var theme = null;
-      ['sd101.v1', 'msd101.v1'].forEach(function (k) {
+      ['sd101.v1', 'msd101.v1', 'rust101.v1'].forEach(function (k) {
         try { var s = JSON.parse(localStorage.getItem(k) || 'null'); if (!theme && s && s.theme) theme = s.theme; } catch (e) {}
       });
       if (!theme) theme = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
@@ -39,7 +39,7 @@
 
   <main class="hub">
     <p class="eyebrow">Learning Hub</p>
-    <h1>Interactive system design courses</h1>
+    <h1>Interactive courses for full-stack and mobile developers</h1>
     <p class="lede">Learn by breaking things: every lesson has a diagram, a simulation, code, trade-offs, interview questions and a quiz. Your progress is saved in this browser, separately for each course.</p>
     <div class="courses" id="courses"></div>
   </main>
@@ -49,13 +49,17 @@
   <script>window.HUB_SD = window.SD_COURSE;</script>
   <script src="mobile-system-design/assets/js/course-data.js"></script>
   <script>window.HUB_MSD = window.SD_COURSE;</script>
+  <script src="rust/assets/js/course-data.js"></script>
+  <script>window.HUB_RUST = window.SD_COURSE;</script>
   <script>
     (function () {
       var COURSES = [
         { path: 'system-design/', data: window.HUB_SD, langs: ['Go', 'Java', 'JavaScript'],
           blurb: 'From one server to distributed, self-healing systems: scaling, databases, caching, queues, consistency, resilience and case studies.' },
         { path: 'mobile-system-design/', data: window.HUB_MSD, langs: ['Kotlin', 'Swift', 'Flutter', 'React Native'],
-          blurb: 'Mobile apps that are fast, work offline and survive millions of devices: architecture, sync, push, auth, releases and case studies.' }
+          blurb: 'Mobile apps that are fast, work offline and survive millions of devices: architecture, sync, push, auth, releases and case studies.' },
+        { path: 'rust/', data: window.HUB_RUST, langs: ['Rust', 'Axum', 'WebAssembly', 'UniFFI'],
+          blurb: 'Rust from scratch with ownership made visible, then real projects: REST API, auth, WebSocket chat, Wasm, and one Rust core for Android, iOS, Flutter and React Native.' }
       ];
 
       function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }

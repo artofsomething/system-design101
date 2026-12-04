@@ -41,7 +41,7 @@ server {
     }
 
     # A course's /lessons/ folder has no index: send people to that course's map.
-    location ~ ^/(system-design|mobile-system-design)/lessons/?$ {
+    location ~ ^/(system-design|mobile-system-design|rust)/lessons/?$ {
         return 302 /$1/;
     }
 

@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>03 · Ownership — Rust 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .prog { list-style: none; padding: 0; margin: 0; font-family: var(--font-mono); font-size: 13px; counter-reset: ln; }
+    .prog li { counter-increment: ln; padding: 3px 10px 3px 38px; position: relative; border-radius: 6px; color: var(--text-2); white-space: pre; }
+    .prog li::before { content: counter(ln); position: absolute; left: 10px; color: var(--text-3); }
+    .prog li.done { color: var(--text); }
+    .prog li.now { background: var(--accent-soft); color: var(--text); font-weight: 600; }
+    .prog li.err { background: var(--bad-soft); color: var(--bad); }
+    .own-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: var(--s-4); margin-top: var(--s-4); }
+    .drops { font-family: var(--font-mono); font-size: 12px; color: var(--text-3); margin-top: var(--s-2); }
+    .quiz-snippet { font-family: var(--font-mono); font-size: 13px; white-space: pre; padding: var(--s-3) var(--s-4); background: var(--code-bg); border: 1px solid var(--code-border); border-radius: var(--radius); overflow-x: auto; }
+    .wic-row { display: flex; gap: var(--s-2); align-items: center; margin-top: var(--s-3); flex-wrap: wrap; }
+    @media (max-width: 760px) { .own-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body data-root="../" data-lesson="03">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p><strong>Ownership</strong> is how Rust manages memory without a garbage collector. It is checked entirely at compile time, costs nothing at runtime, and is the single biggest new idea in Rust. Three rules:</p>
+    <ol>
+      <li>Each value has exactly <strong>one owner</strong> (a variable, a struct field, a collection slot).</li>
+      <li>Ownership can be <strong>moved</strong> to another owner; the old one can't be used afterwards.</li>
+      <li>When the owner goes <strong>out of scope</strong>, the value is <strong>dropped</strong> and its resources (heap memory, file handles, sockets, locks) are released.</li>
+    </ol>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🚗</span>
+      <div><span class="title">Analogy: a car title</span>
+        <p>A car has one registered owner. Selling it (a move) transfers the title: you can't drive it any more. Buying an identical second car (a clone) costs money and gives you two cars. When the owner leaves the country for good (end of scope), the car is scrapped automatically. Nobody can still be driving a car that was scrapped.</p>
+      </div>
+    </div>
+
+    <h3>Stack and heap</h3>
+    <ul>
+      <li>Fixed-size values (<code>i32</code>, <code>bool</code>, <code>[u8; 4]</code>, small structs of those) live on the <strong>stack</strong> and are freed when the function returns.</li>
+      <li>Growable data (<code>String</code>, <code>Vec</code>, <code>HashMap</code>, <code>Box</code>) keeps a small handle on the stack (pointer, length, capacity) and the contents on the <strong>heap</strong>. Ownership decides who frees that heap memory, exactly once.</li>
+    </ul>
+
+    <h3>Move, Copy, Clone</h3>
+    <ul>
+      <li><strong>Move</strong> (default for heap-owning types): <code>let b = a;</code>, passing <code>a</code> to a function, or returning it copies only the handle and makes <code>a</code> unusable. That prevents two owners freeing the same memory (double free).</li>
+      <li><strong>Copy</strong> (integers, floats, bool, char, and tuples/arrays of them): assignment copies the bits and both stay valid. No heap, nothing to free twice.</li>
+      <li><strong>Clone</strong>: an explicit deep copy with <code>.clone()</code>. You see the cost in the code.</li>
+    </ul>
+
+    <h3>Drop: deterministic cleanup</h3>
+    <p>Dropping happens at a known point, the closing brace, in reverse order of declaration. This is <strong>RAII</strong>: a <code>File</code> closes, a <code>MutexGuard</code> unlocks and a database transaction rolls back when it goes out of scope. You don't need <code>defer</code>, <code>finally</code> or <code>try-with-resources</code>.</p>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Rule of thumb for function parameters</span>
+        <p>Take <code>&amp;T</code> (borrow, lesson 04) when you only need to read; <code>&amp;mut T</code> when you need to change it; <code>T</code> (ownership) only when the function stores or consumes the value, for example putting it into a struct, sending it to another thread or returning a transformed version.</p>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">Moves out of collections</span>
+        <p><code>let first = names[0];</code> fails for a <code>Vec&lt;String&gt;</code> (E0507: cannot move out of index): moving one element out would leave a hole. Borrow it (<code>&amp;names[0]</code>), clone it, or take it out properly (<code>names.remove(0)</code>, <code>std::mem::take</code>).</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 260" role="img" aria-label="Passing a String into a function moves ownership into the function's stack frame. When the function returns, its parameter is dropped and the heap memory is freed, so main can no longer use the original variable.">
+        <rect class="zone" x="10" y="20" width="220" height="200" rx="12"/>
+        <text class="zone-label" x="22" y="40">main()</text>
+        <g class="node moved" transform="translate(26,56)"><rect width="188" height="48" rx="8"/><text x="94" y="16">s: String</text><text class="sub" x="94" y="33">moved into the call</text></g>
+        <text class="label muted" x="26" y="140">takes_ownership(s);</text>
+        <text class="label" x="26" y="168" fill="var(--bad)">println!("{s}"); // E0382</text>
+
+        <rect class="zone" x="270" y="20" width="220" height="200" rx="12"/>
+        <text class="zone-label" x="282" y="40">takes_ownership(some: String)</text>
+        <g class="node stack" transform="translate(286,56)"><rect width="188" height="48" rx="8"/><text x="94" y="16">some: String</text><text class="sub" x="94" y="33">now the owner</text></g>
+        <text class="label muted" x="286" y="140">… uses it …</text>
+        <text class="label" x="286" y="168">} // some dropped → heap freed</text>
+
+        <g class="node heap" transform="translate(540,56)"><rect width="160" height="48" rx="8"/><text x="80" y="16">"hello"</text><text class="sub" x="80" y="33">freed at the callee's }</text></g>
+        <path class="ptr" d="M474 80 H538" marker-end="url(#sd-arrow)"/>
+        <path class="edge accent dashed" d="M214 80 H284" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="250" y="72">move</text>
+        <text class="label muted" x="360" y="248" text-anchor="middle">Only the 24-byte handle moved; the heap bytes never moved or got copied.</text>
+      </svg>
+      <div class="legend" data-items="stack heap"></div>
+      <figcaption>Figure 1 — A move into a function. The callee becomes the owner and frees the memory when it returns.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+
+    <div class="sim" id="own-sim">
+      <div class="sim-head">
+        <h3>Ownership visualizer</h3>
+        <span class="spacer"></span>
+        <select id="own-prog" aria-label="Program">
+          <option value="fn">Move into a function</option>
+          <option value="ret">Give ownership back</option>
+          <option value="copy">Copy types</option>
+          <option value="vec">Move out of a Vec</option>
+          <option value="scope">Scopes and drop order</option>
+          <option value="reinit">Reassign after move</option>
+        </select>
+        <button type="button" class="btn btn-sm" id="own-prev">← Back</button>
+        <button type="button" class="btn btn-sm btn-primary" id="own-next">Next line →</button>
+      </div>
+      <div class="sim-body">
+        <div class="own-grid">
+          <div>
+            <ol class="prog" id="own-code"></ol>
+            <div id="own-msg" aria-live="polite"></div>
+            <div class="drops" id="own-drops"></div>
+          </div>
+          <div class="sim-stage" style="min-height: 0">
+            <svg id="own-svg" class="diagram" viewBox="0 0 470 280" role="img" aria-label="Stack frames and heap for the current line"></svg>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="sim" id="wic-sim">
+      <div class="sim-head"><h3>Will it compile?</h3><span class="hint" id="wic-progress"></span><span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="wic-next">Next snippet →</button></div>
+      <div class="sim-body">
+        <div class="quiz-snippet" id="wic-code"></div>
+        <div class="wic-row">
+          <button type="button" class="btn btn-primary" id="wic-yes">✓ Compiles</button>
+          <button type="button" class="btn btn-danger" id="wic-no">✗ Compile error</button>
+          <span class="muted" id="wic-score" style="font-size: var(--fs-sm)"></span>
+        </div>
+        <div id="wic-answer" aria-live="polite"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Run this in the Playground to watch ownership and drop order in action: <code>Drop</code> prints a line whenever a value is cleaned up. Compare with Go and TypeScript, where cleanup is up to the GC or an explicit <code>defer</code>/<code>finally</code>.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="rust" data-title="main.rs" data-playground>
+        // A type that announces when it's dropped, to make ownership visible.
+        struct Resource(&'static str);
+
+        impl Drop for Resource {
+            fn drop(&mut self) {
+                println!("  drop {}", self.0);
+            }
+        }
+
+        fn take(r: Resource) {               // takes ownership
+            println!("take() owns {}", r.0);
+        }                                    // r dropped here
+
+        fn make(name: &'static str) -> Resource {
+            Resource(name)                   // ownership moves out to the caller
+        }
+
+        fn main() {
+            let a = Resource("a");
+            take(a);                         // moved: `a` can't be used after this line
+            // println!("{}", a.0);          // error[E0382]: borrow of moved value: `a`
+
+            let b = make("b");               // ownership returned from a function
+            {
+                let c = Resource("c");
+                println!("inner scope ends");
+            }                                // c dropped here, at the inner brace
+
+            let d = Resource("d");
+            let numbers = vec![1, 2, 3];
+            let copy = numbers.clone();      // explicit deep copy
+            let x = 5;
+            let y = x;                       // i32 is Copy: both usable
+            println!("{x} {y} {:?} {:?} {}", numbers, copy, b.0);
+            drop(d);                         // drop early, explicitly
+            println!("end of main");
+        }                                    // b dropped here (reverse declaration order)
+      </script>
+
+      <script type="text/plain" class="code" data-lang="go" data-title="main.go">
+        package main
+
+        import (
+            "fmt"
+            "os"
+        )
+
+        func main() {
+            f, err := os.Create("out.txt")
+            if err != nil {
+                panic(err)
+            }
+            defer f.Close()       // cleanup is manual: forget defer and the file leaks
+            fmt.Fprintln(f, "hi")
+
+            a := []string{"x"}
+            b := a                // no move: both share the backing array
+            b[0] = "changed"
+            fmt.Println(a[0])     // "changed" — two names, one value, freed by the GC later
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="main.ts">
+        import { open } from 'node:fs/promises';
+
+        const file = await open('out.txt', 'w');
+        try {
+          await file.write('hi');
+        } finally {
+          await file.close();   // cleanup by hand; the GC never closes OS resources promptly
+        }
+
+        // TS 5.2+ has `using` declarations — explicit resource management close to Rust's Drop:
+        // await using f = await open('out.txt', 'w');  // closed automatically at end of scope
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="ownership.js" data-run>
+        // A tiny ownership checker: who may use a value after each line?
+        const program = [
+          ['let', 's1'], ['move', 's1', 's2'], ['use', 's1'], ['use', 's2'],
+        ];
+        const alive = new Set();
+        for (const [op, a, b] of program) {
+          if (op === 'let') { alive.add(a); console.log(`let ${a} = String::from(..)  → owner: ${a}`); }
+          if (op === 'move') { alive.delete(a); alive.add(b); console.log(`let ${b} = ${a};             → owner: ${b} (${a} moved)`); }
+          if (op === 'use') console.log(`use ${a}                     → ${alive.has(a) ? 'ok' : 'error[E0382]: use of moved value'}`);
+        }
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Approach</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Ownership (Rust)</td><td>Predictable latency, low memory, deterministic cleanup</td><td>Graph-heavy data with many owners (use Rc/Arc or arenas, lesson 11)</td><td>No GC, no leaks of resources, no double free, compile-time checked</td><td>Learning curve; some designs need restructuring</td></tr>
+          <tr><td>Garbage collection (Go, JVM, JS)</td><td>Fast development, shared object graphs</td><td>Hard latency limits, tight memory budgets</td><td>Easy to write, cycles handled</td><td>Pauses, higher memory, non-deterministic cleanup of OS resources</td></tr>
+          <tr><td>Reference counting (Swift ARC, Rc/Arc)</td><td>Shared ownership with deterministic release</td><td>Hot paths (count updates cost), cyclic graphs</td><td>Deterministic, simple model</td><td>Cycles leak without weak refs; atomic counts cost</td></tr>
+          <tr><td>Manual (C)</td><td>Rarely, today</td><td>Almost always</td><td>Total control</td><td>Use-after-free, double free, leaks</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> State Rust's ownership rules.</summary>
+      <div class="answer"><p>Each value has one owner; there can only be one owner at a time; when the owner goes out of scope the value is dropped. Ownership transfers by moving (assignment, passing to a function, returning). Borrowing lets others use a value temporarily without taking ownership.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why can you still use an i32 after assigning it, but not a String?</summary>
+      <div class="answer"><p><code>i32</code> implements <code>Copy</code>: assignment duplicates the bits and both copies are independent. <code>String</code> owns heap memory; copying only the handle would create two owners of the same buffer (a double free), so assignment moves instead and invalidates the source.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What is RAII and how does Rust use it?</summary>
+      <div class="answer"><p>Resource Acquisition Is Initialization: a resource is tied to an object's lifetime, acquired when it's created and released when it's dropped. In Rust, files close, mutex guards unlock, transactions roll back and sockets close in <code>Drop</code> at scope end. No <code>defer</code>/<code>finally</code> needed, and it's impossible to forget.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Can a type be both Copy and implement Drop?</summary>
+      <div class="answer"><p>No. A type that needs custom cleanup can't be implicitly copied: two copies would both run the cleanup. The compiler forbids <code>Copy</code> on types implementing <code>Drop</code> (or containing such types).</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> When is .clone() a code smell, and when is it fine?</summary>
+      <div class="answer"><p>It's a smell when used to silence the borrow checker in hot paths (cloning big Vecs/Strings per request) or when a borrow would do. It's fine for cheap clones (<code>Rc</code>/<code>Arc</code> clones just bump a counter; small structs), for configuration at startup, and when you genuinely need an independent copy. Profile before optimising clones away.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-03"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>One owner per value; when it goes out of scope the value is dropped, exactly once.</li>
+      <li>Assigning, passing or returning a heap-owning value moves it; the old binding becomes unusable.</li>
+      <li>Copy types (numbers, bool, char) are duplicated implicitly; everything else needs an explicit <code>.clone()</code>.</li>
+      <li>Drop gives deterministic cleanup of memory <em>and</em> resources (files, locks, connections): RAII.</li>
+      <li>Take <code>&amp;T</code> to read, <code>&amp;mut T</code> to modify, <code>T</code> only when you consume or store the value.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Ownership visualizer
+     ------------------------------------------------------------------------
+     Each program line carries a complete memory snapshot:
+       frames: [{ name, slots: [{ name, type, kind, points?, value? }] }]
+       heap:   [{ id, text, freed? }]
+       note | error, drops (printed when values are dropped on this line)
+     Rendering draws frames stacked on the left, heap on the right.
+     ======================================================================== */
+  var S = function (name, type, kind, extra) { return Object.assign({ name: name, type: type, kind: kind }, extra || {}); };
+  var PROGRAMS = {
+    fn: [
+      { code: 'let s = String::from("hello");', frames: [{ name: 'main', slots: [S('s', 'String', 'stack', { points: 'h1' })] }], heap: [{ id: 'h1', text: '"hello"' }], note: 's owns the heap buffer.' },
+      { code: 'takes_ownership(s);', frames: [{ name: 'main', slots: [S('s', 'String', 'moved')] }, { name: 'takes_ownership', slots: [S('some', 'String', 'stack', { points: 'h1' })] }], heap: [{ id: 'h1', text: '"hello"' }], note: 'Calling the function moves s into its parameter. main\'s s is now moved out.' },
+      { code: '    // inside: } ends', frames: [{ name: 'main', slots: [S('s', 'String', 'moved')] }], heap: [{ id: 'h1', text: '"hello"', freed: true }], note: 'The callee\'s parameter goes out of scope when the function returns: the String is dropped and the heap freed.', drops: ['drop some ("hello")'] },
+      { code: 'println!("{s}");', frames: [{ name: 'main', slots: [S('s', 'String', 'moved')] }], heap: [{ id: 'h1', text: '"hello"', freed: true }],
+        error: 'error[E0382]: borrow of moved value: `s`\n  |\n1 | let s = String::from("hello");\n  |     - move occurs because `s` has type `String`, which does not implement the `Copy` trait\n2 | takes_ownership(s);\n  |                 - value moved here\n4 | println!("{s}");\n  |           ^^^ value borrowed here after move\n  = help: consider borrowing instead: `takes_ownership(&s)` (and change the parameter to &String)' }
+    ],
+    ret: [
+      { code: 'let s1 = gives_ownership();', frames: [{ name: 'main', slots: [S('s1', 'String', 'stack', { points: 'h1' })] }], heap: [{ id: 'h1', text: '"yours"' }], note: 'The function created a String and returned it: ownership moved out to s1.' },
+      { code: 'let s2 = String::from("hi");', frames: [{ name: 'main', slots: [S('s1', 'String', 'stack', { points: 'h1' }), S('s2', 'String', 'stack', { points: 'h2' })] }], heap: [{ id: 'h1', text: '"yours"' }, { id: 'h2', text: '"hi"' }], note: 's2 owns a second buffer.' },
+      { code: 'let s3 = takes_and_gives_back(s2);', frames: [{ name: 'main', slots: [S('s1', 'String', 'stack', { points: 'h1' }), S('s2', 'String', 'moved'), S('s3', 'String', 'stack', { points: 'h2' })] }], heap: [{ id: 'h1', text: '"yours"' }, { id: 'h2', text: '"hi"' }], note: 'Ownership went into the function and came back out as s3. The same heap buffer, never copied. (Borrowing would be simpler: lesson 04.)' },
+      { code: '}', frames: [], heap: [{ id: 'h1', text: '"yours"', freed: true }, { id: 'h2', text: '"hi"', freed: true }], note: 's3 then s1 are dropped. s2 was moved, so it drops nothing.', drops: ['drop s3 ("hi")', 'drop s1 ("yours")'] }
+    ],
+    copy: [
+      { code: 'let x: i32 = 5;', frames: [{ name: 'main', slots: [S('x', 'i32', 'stack', { value: '5' })] }], heap: [], note: 'An i32 lives entirely on the stack.' },
+      { code: 'let y = x;', frames: [{ name: 'main', slots: [S('x', 'i32', 'stack', { value: '5' }), S('y', 'i32', 'stack', { value: '5' })] }], heap: [], note: 'i32 is Copy: the 4 bytes are copied. Both are valid and independent.' },
+      { code: 'let p = (1.5, true);', frames: [{ name: 'main', slots: [S('x', 'i32', 'stack', { value: '5' }), S('y', 'i32', 'stack', { value: '5' }), S('p', '(f64, bool)', 'stack', { value: '(1.5, true)' })] }], heap: [], note: 'Tuples of Copy types are Copy too.' },
+      { code: 'println!("{x} {y} {:?}", p);', frames: [{ name: 'main', slots: [S('x', 'i32', 'stack', { value: '5' }), S('y', 'i32', 'stack', { value: '5' }), S('p', '(f64, bool)', 'stack', { value: '(1.5, true)' })] }], heap: [], note: 'Prints 5 5 (1.5, true). Nothing on the heap, nothing to free.' }
+    ],
+    vec: [
+      { code: 'let names = vec![String::from("ana"), String::from("ben")];', frames: [{ name: 'main', slots: [S('names', 'Vec<String>', 'stack', { points: 'v' })] }], heap: [{ id: 'v', text: '[String, String]' }, { id: 'a', text: '"ana"' }, { id: 'b', text: '"ben"' }], note: 'The Vec owns its buffer, and each String in it owns its own text.' },
+      { code: 'let first = names[0];', frames: [{ name: 'main', slots: [S('names', 'Vec<String>', 'stack', { points: 'v' })] }], heap: [{ id: 'v', text: '[String, String]' }, { id: 'a', text: '"ana"' }, { id: 'b', text: '"ben"' }],
+        error: 'error[E0507]: cannot move out of index of `Vec<String>`\n  |\n2 | let first = names[0];\n  |             ^^^^^^^^ move occurs because value has type `String`, which does not implement the `Copy` trait\n  = help: consider borrowing here: `&names[0]`' },
+      { code: 'let first = &names[0];', frames: [{ name: 'main', slots: [S('names', 'Vec<String>', 'stack', { points: 'v' }), S('first', '&String', 'borrow', { points: 'names' })] }], heap: [{ id: 'v', text: '[String, String]' }, { id: 'a', text: '"ana"' }, { id: 'b', text: '"ben"' }], note: 'Borrowing the element works: names still owns everything.' },
+      { code: 'let owned = names[1].clone();', frames: [{ name: 'main', slots: [S('names', 'Vec<String>', 'stack', { points: 'v' }), S('first', '&String', 'borrow', { points: 'names' }), S('owned', 'String', 'stack', { points: 'c' })] }], heap: [{ id: 'v', text: '[String, String]' }, { id: 'a', text: '"ana"' }, { id: 'b', text: '"ben"' }, { id: 'c', text: '"ben" (clone)' }], note: 'Or clone the element to get an independent owned copy.' }
+    ],
+    scope: [
+      { code: 'let outer = String::from("outer");', frames: [{ name: 'main', slots: [S('outer', 'String', 'stack', { points: 'o' })] }], heap: [{ id: 'o', text: '"outer"' }], note: 'outer lives until the end of main.' },
+      { code: '{  let inner = String::from("inner");', frames: [{ name: 'main', slots: [S('outer', 'String', 'stack', { points: 'o' }), S('inner', 'String', 'stack', { points: 'i' })] }], heap: [{ id: 'o', text: '"outer"' }, { id: 'i', text: '"inner"' }], note: 'A block creates a nested scope.' },
+      { code: '}  // inner block ends', frames: [{ name: 'main', slots: [S('outer', 'String', 'stack', { points: 'o' })] }], heap: [{ id: 'o', text: '"outer"' }, { id: 'i', text: '"inner"', freed: true }], note: 'inner is dropped at the inner brace, right away.', drops: ['drop inner'] },
+      { code: 'let a = String::from("a"); let b = String::from("b");', frames: [{ name: 'main', slots: [S('outer', 'String', 'stack', { points: 'o' }), S('a', 'String', 'stack', { points: 'ha' }), S('b', 'String', 'stack', { points: 'hb' })] }], heap: [{ id: 'o', text: '"outer"' }, { id: 'ha', text: '"a"' }, { id: 'hb', text: '"b"' }], note: 'Three owners in main.' },
+      { code: '}  // main ends', frames: [], heap: [{ id: 'o', text: '"outer"', freed: true }, { id: 'ha', text: '"a"', freed: true }, { id: 'hb', text: '"b"', freed: true }], note: 'Dropped in reverse order of declaration.', drops: ['drop b', 'drop a', 'drop outer'] }
+    ],
+    reinit: [
+      { code: 'let mut s = String::from("first");', frames: [{ name: 'main', slots: [S('s', 'String', 'stack', { points: 'h1' })] }], heap: [{ id: 'h1', text: '"first"' }], note: 's owns "first".' },
+      { code: 'let t = s;', frames: [{ name: 'main', slots: [S('s', 'String', 'moved'), S('t', 'String', 'stack', { points: 'h1' })] }], heap: [{ id: 'h1', text: '"first"' }], note: 'Moved to t. s is uninitialised now…' },
+      { code: 's = String::from("second");', frames: [{ name: 'main', slots: [S('s', 'String', 'stack', { points: 'h2' }), S('t', 'String', 'stack', { points: 'h1' })] }], heap: [{ id: 'h1', text: '"first"' }, { id: 'h2', text: '"second"' }], note: '…but a mut variable can be given a new value, and then it\'s usable again.' },
+      { code: 'println!("{s} {t}");', frames: [{ name: 'main', slots: [S('s', 'String', 'stack', { points: 'h2' }), S('t', 'String', 'stack', { points: 'h1' })] }], heap: [{ id: 'h1', text: '"first"' }, { id: 'h2', text: '"second"' }], note: 'Prints "second first". The compiler tracks initialisation per line.' }
+    ]
+  };
+
+  var prog = 'fn', line = 0, svg = document.getElementById('own-svg');
+
+  function render() {
+    var lines = PROGRAMS[prog], cur = lines[line];
+    var codeEl = document.getElementById('own-code');
+    codeEl.innerHTML = '';
+    lines.forEach(function (l, i) { codeEl.appendChild(SD.h('li', { class: i < line ? 'done' : i === line ? (l.error ? 'err' : 'now') : '', text: l.code })); });
+    document.getElementById('own-msg').innerHTML = cur.error
+      ? '<pre class="rustc"><span class="e">' + SD.esc(cur.error.split('\n')[0]) + '</span>\n' + SD.esc(cur.error.split('\n').slice(1).join('\n')) + '</pre>'
+      : '<p class="compile-ok" style="font-size: var(--fs-sm); margin: var(--s-3) 0 0">✓ ' + SD.esc(cur.note) + '</p>';
+    document.getElementById('own-drops').textContent = cur.drops ? 'Drop: ' + cur.drops.join(' → ') : '';
+
+    svg.innerHTML = '';
+    var edges = SD.s('g'); svg.appendChild(edges);
+    svg.appendChild(SD.s('text', { class: 'zone-label', x: 10, y: 16, text: 'Stack frames' }));
+    svg.appendChild(SD.s('text', { class: 'zone-label', x: 300, y: 16, text: 'Heap' }));
+    var heapPos = {}, slotPos = {};
+    cur.heap.forEach(function (hp, i) {
+      var y = 28 + i * 54;
+      var g = SD.svgNode({ type: 'heap', x: 300, y: y, w: 160, h: 42, label: hp.text, sub: hp.freed ? 'freed' : 'heap' });
+      if (hp.freed) g.classList.add('moved');
+      svg.appendChild(g); heapPos[hp.id] = y + 21;
+    });
+    var y = 26;
+    cur.frames.forEach(function (fr) {
+      var h = 22 + fr.slots.length * 50;
+      svg.appendChild(SD.s('rect', { class: 'zone', x: 6, y: y, width: 206, height: h, rx: 10 }));
+      svg.appendChild(SD.s('text', { class: 'zone-label', x: 16, y: y + 15, text: fr.name + '()' }));
+      fr.slots.forEach(function (sl, k) {
+        var sy = y + 22 + k * 50;
+        var g = SD.svgNode({ type: sl.kind === 'moved' ? 'stack' : sl.kind, x: 14, y: sy, w: 190, h: 42, label: sl.name + ': ' + sl.type, sub: sl.kind === 'moved' ? 'moved out' : sl.value ? 'value ' + sl.value : sl.kind === 'borrow' ? 'reference' : 'ptr · len · cap' });
+        if (sl.kind === 'moved') g.classList.add('moved');
+        svg.appendChild(g);
+        slotPos[sl.name] = sy + 21;
+        if (sl.points && heapPos[sl.points] !== undefined) edges.appendChild(SD.s('path', { class: 'ptr', d: 'M204 ' + (sy + 21) + ' C 250 ' + (sy + 21) + ', 255 ' + heapPos[sl.points] + ', 298 ' + heapPos[sl.points], 'marker-end': 'url(#sd-arrow)' }));
+      });
+      y += h + 10;
+    });
+    // Borrows point back at their owner slot.
+    cur.frames.forEach(function (fr) {
+      fr.slots.forEach(function (sl) {
+        if (sl.kind === 'borrow' && slotPos[sl.points] !== undefined) {
+          var fy = slotPos[sl.name], ty = slotPos[sl.points];
+          edges.appendChild(SD.s('path', { class: 'ptr borrow', d: 'M204 ' + fy + ' C 240 ' + fy + ', 240 ' + (ty + 8) + ', 206 ' + (ty + 8), 'marker-end': 'url(#sd-arrow)' }));
+        }
+      });
+    });
+    if (!cur.frames.length) svg.appendChild(SD.s('text', { class: 'label muted', x: 16, y: 56, text: '(all frames returned)' }));
+    var needed = Math.max(y + 10, 28 + cur.heap.length * 54 + 10, 200);
+    svg.setAttribute('viewBox', '0 0 470 ' + needed);
+    document.getElementById('own-prev').disabled = line === 0;
+    document.getElementById('own-next').disabled = line === lines.length - 1;
+  }
+  document.getElementById('own-prev').addEventListener('click', function () { if (line > 0) { line--; render(); } });
+  document.getElementById('own-next').addEventListener('click', function () { if (line < PROGRAMS[prog].length - 1) { line++; render(); } });
+  document.getElementById('own-prog').addEventListener('input', function (e) { prog = e.target.value; line = 0; render(); });
+  render();
+
+  /* ========================================================================
+     Will it compile?
+     ======================================================================== */
+  var SNIPPETS = [
+    { code: 'let a = String::from("x");\nlet b = a;\nprintln!("{a}");', ok: false, why: 'error[E0382]: borrow of moved value: `a`. `a` moved into `b`.' },
+    { code: 'let a = 10;\nlet b = a;\nprintln!("{a} {b}");', ok: true, why: 'i32 is Copy: both stay valid. Prints "10 10".' },
+    { code: 'let a = String::from("x");\nlet b = a.clone();\nprintln!("{a} {b}");', ok: true, why: 'clone() makes an independent copy.' },
+    { code: 'fn show(s: String) { println!("{s}"); }\nlet name = String::from("ana");\nshow(name);\nshow(name);', ok: false, why: 'error[E0382]: use of moved value: `name`. The first call moved it. Take &str or &String instead.' },
+    { code: 'let v = vec![String::from("a")];\nlet s = v[0];', ok: false, why: 'error[E0507]: cannot move out of index of `Vec<String>`. Use &v[0] or v[0].clone().' },
+    { code: 'let mut s = String::from("a");\nlet t = s;\ns = String::from("b");\nprintln!("{s} {t}");', ok: true, why: 'A moved-from mut variable can be reassigned and then used again.' },
+    { code: 'fn make() -> String { String::from("hi") }\nlet s = make();\nlet t = &s;\nprintln!("{s} {t}");', ok: true, why: 'make() returns ownership to s; t only borrows it.' },
+    { code: 'let pair = (String::from("a"), 5);\nlet (text, n) = pair;\nprintln!("{}", pair.1);', ok: true, why: 'Destructuring moves pair.0 (a String) out, but pair.1 is an i32 (Copy) and the tuple field is still readable: a partial move. Using pair.0 or pair as a whole would fail.' }
+  ];
+  var idx = 0, right = 0, answered = 0, done = false;
+  function showSnippet() {
+    done = false;
+    document.getElementById('wic-code').innerHTML = SD.highlight(SNIPPETS[idx].code, 'rust');
+    document.getElementById('wic-answer').innerHTML = '';
+    document.getElementById('wic-progress').textContent = 'Snippet ' + (idx + 1) + ' of ' + SNIPPETS.length;
+  }
+  function answer(saysOk) {
+    if (done) return;
+    done = true; answered++;
+    var s = SNIPPETS[idx], correct = saysOk === s.ok;
+    if (correct) right++;
+    document.getElementById('wic-answer').innerHTML = '<p class="' + (correct ? 'compile-ok' : 'compile-err') + '" style="margin: var(--s-3) 0 0"><strong>' + (correct ? 'Right.' : 'Not quite.') + '</strong> ' +
+      (s.ok ? 'It compiles. ' : 'It doesn\'t compile. ') + SD.esc(s.why) + '</p>';
+    document.getElementById('wic-score').textContent = right + ' / ' + answered + ' correct';
+  }
+  document.getElementById('wic-yes').addEventListener('click', function () { answer(true); });
+  document.getElementById('wic-no').addEventListener('click', function () { answer(false); });
+  document.getElementById('wic-next').addEventListener('click', function () { idx = (idx + 1) % SNIPPETS.length; showSnippet(); });
+  showSnippet();
+
+  SD.quiz('#quiz-03', {
+    questions: [
+      {
+        q: 'What happens to a String\'s heap memory when its owner goes out of scope?',
+        options: ['The GC frees it later', 'It\'s dropped and freed immediately, at the closing brace', 'It leaks unless you call free()', 'It\'s freed when the program exits'],
+        answer: 1,
+        explain: 'Drop runs at the end of the owner\'s scope: deterministic, no collector.'
+      },
+      {
+        q: 'You call <code>fn greet(name: String)</code> as <code>greet(user)</code>. Can you use <code>user</code> afterwards?',
+        options: ['Yes, always', 'No: user was moved into the function', 'Only if greet returns', 'Only in release builds'],
+        answer: 1,
+        explain: 'Passing by value moves. Change the parameter to &str (or &String) to borrow instead.'
+      },
+      {
+        q: 'Which type is NOT Copy?',
+        options: ['u64', 'char', '(i32, bool)', 'Vec<i32>'],
+        answer: 3,
+        explain: 'Vec owns heap memory, so it moves. The others are fixed-size values with no resources.'
+      },
+      {
+        q: 'In which order are a, b and c dropped? <code>let a = ..; let b = ..; let c = ..; }</code>',
+        options: ['a, b, c', 'c, b, a', 'Random', 'Only when memory is low'],
+        answer: 1,
+        explain: 'Reverse order of declaration, so later values (which may depend on earlier ones) go first.'
+      },
+      {
+        q: 'Why does <code>let s = v[0];</code> fail for a <code>Vec&lt;String&gt;</code>?',
+        options: ['Vec doesn\'t support indexing', 'Moving one element out would leave the Vec with a hole', 'Strings can\'t be in a Vec', 'Index 0 is reserved'],
+        answer: 1,
+        explain: 'E0507. Borrow it (&v[0]), clone it, or remove it from the Vec properly.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

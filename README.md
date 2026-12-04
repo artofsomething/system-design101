@@ -1,34 +1,37 @@
-# Learning Hub: interactive system design courses
+# Learning Hub: interactive courses for full-stack and mobile developers
 
-One repository, two courses, one Cloud Run container. Plain HTML, CSS and vanilla
+One repository, three courses, one Cloud Run container. Plain HTML, CSS and vanilla
 JavaScript: no build step, no frameworks, no CDN. Every page opens by double-clicking.
 
 | URL path | Course | Folder | Code languages |
 |---|---|---|---|
-| `/` | Landing page: both courses, published parts, your progress | `index.html` | — |
+| `/` | Landing page: all courses, published parts, your progress | `index.html` | — |
 | `/system-design/` | System Design 101 | `system-design/` | Go, Java, JavaScript |
 | `/mobile-system-design/` | Mobile System Design 101 | `mobile-system-design/` | Kotlin, Swift, Flutter (Dart), React Native (TS), JavaScript |
+| `/rust/` | Rust 101: from scratch to web & mobile projects | `rust/` | Rust (+ Go, TypeScript, Kotlin, Swift, Dart comparisons) |
 
 Each course is self-contained: its own `assets/` (CSS + JS engine), `lessons/`,
 course map and README with the full outline. Progress is stored per course
-(`sd101.v1` and `msd101.v1` in localStorage), so the two never mix.
+(`sd101.v1`, `msd101.v1` and `rust101.v1` in localStorage), so they never mix.
 
 ## Repository layout
 
 ```
-index.html                    landing page (reads both courses' registries)
+index.html                    landing page (reads every course's registry)
 system-design/                System Design 101
   index.html  assets/  lessons/  README.md
 mobile-system-design/         Mobile System Design 101
+  index.html  assets/  lessons/  README.md
+rust/                         Rust 101
   index.html  assets/  lessons/  README.md
 Dockerfile                    nginx image serving everything above
 nginx/default.conf.template   $PORT from Cloud Run, gzip, caching, security headers
 .claude/launch.json           local preview server (python http.server)
 ```
 
-The two courses share the same engine design but each keeps its own copy of
+The courses share the same engine design but each keeps its own copy of
 `assets/`, so they can evolve separately. A fix to shared code (core.js, quiz.js,
-sim.js, course.css) has to be copied to the other course if it should get it too.
+sim.js, course.css) has to be copied to the other courses if they should get it too.
 
 ## Development phases (independent per course)
 
@@ -55,6 +58,15 @@ what is live.
 | 4 | Part 3 – Talking to the backend (09–12) | next |
 | 5 | Part 4 – Shipping and operating at scale (13–16) | |
 | 6 | Part 5 – Case studies (17–21) | |
+
+### Rust 101 (`rust/`)
+| Phase | Contents | Status |
+|---|---|---|
+| 1 | Outline, engine (+ Rust/TOML highlighting, Playground button, memory-diagram colours), home page, showcase | ✅ done |
+| 2 | Part 1 – Rust from scratch (01–07) | ✅ done |
+| 3 | Part 2 – Going deeper (08–13) | next |
+| 4 | Part 3 – Web development projects (14–19) | |
+| 5 | Part 4 – Mobile development projects (20–24) | |
 
 ## Run locally
 
@@ -85,7 +97,7 @@ Then open http://localhost:8080.
 The site is static, so free static hosts work too (Cloudflare Pages, GitHub Pages,
 Firebase Hosting): publish the repository root with no build command.
 
-## Adding a third course later
+## Adding another course later
 
 Create a new folder (copy one course's `assets/` as a starting point, with a new
 `storageKey` in its `course-data.js`), add three `COPY` lines to the `Dockerfile`,
