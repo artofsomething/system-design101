@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>18 · Case Study: Photo Feed — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .cells { display: grid; grid-template-columns: repeat(20, 1fr); gap: 3px; margin-top: var(--s-4); }
+    .cells span { aspect-ratio: 1; border-radius: 3px; background: var(--surface-3); position: relative; }
+    .cells span.ready { background: color-mix(in srgb, var(--ok) 70%, var(--surface)); }
+    .cells span.ph { background: color-mix(in srgb, var(--warn) 55%, var(--surface)); }
+    .cells span.blank { background: color-mix(in srgb, var(--bad) 70%, var(--surface)); }
+    .cells span.waste { background: repeating-linear-gradient(45deg, var(--surface-3), var(--surface-3) 3px, var(--text-3) 3px, var(--text-3) 4px); }
+    .cells span.cancel { background: var(--surface-3); outline: 1px dashed var(--text-3); }
+    .cells span.stop { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .cell-key { display: flex; flex-wrap: wrap; gap: var(--s-4); font-size: var(--fs-sm); margin-top: var(--s-2); }
+    .cell-key i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 4px; }
+  </style>
+</head>
+<body data-root="../" data-lesson="18">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>"Design Instagram's feed" tests whether you can make an <strong>image-heavy, infinitely scrolling</strong> screen feel instant on a mid-range phone with a mediocre connection, while not burning through the user's data plan or memory. The backend ranks and paginates; the client decides <em>what to download, at what size, and when</em>.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🍣</span>
+      <div><span class="title">Analogy: a sushi conveyor belt</span>
+        <p>The kitchen prepares plates a little before they reach you (prefetching). Too few and you stare at an empty belt (blank cells). Too many and plates go round uneaten and get thrown away (wasted data). The kitchen also cuts portions to plate size (resizing images for the screen) instead of serving a whole fish.</p>
+      </div>
+    </div>
+
+    <h3>Requirements</h3>
+    <ul>
+      <li><strong>Functional</strong>: ranked feed of posts (images, carousels, video), infinite scroll, like/comment, post a photo with caption, pull to refresh, works offline with the last feed.</li>
+      <li><strong>Non-functional</strong>: first content in under ~1 s on launch, 60 fps scrolling, minimal blank cells, data-conscious on cellular, memory-safe on low-end devices, resumable uploads.</li>
+    </ul>
+
+    <h3>Client design</h3>
+    <ul>
+      <li><strong>Feed API</strong>: <code>GET /feed?cursor=…&amp;limit=20</code> returns post metadata (ids, author, caption, counts) plus image <em>variants</em> (URLs per width, aspect ratio, a tiny blurhash/thumbhash). Cache the first page in the local DB for an instant cold start (lesson 06), refresh in the background.</li>
+      <li><strong>Image pipeline</strong> (Coil, Glide, Kingfisher/Nuke, cached_network_image, expo-image): pick the variant closest to <em>cell width × screen density</em>, memory LRU cache of decoded bitmaps, disk cache of bytes, request de-duplication, decode off the main thread, downsample to view size.</li>
+      <li><strong>Prefetching</strong>: when cell <em>i</em> appears, start loading images for cells <em>i+1 … i+N</em>; fetch the next page when ~5 cells from the end. Adapt <em>N</em> to network quality and scroll velocity; <strong>cancel</strong> requests for cells that scrolled away before loading.</li>
+      <li><strong>Placeholders</strong>: reserve exact space from the aspect ratio (no layout jumps), show the blurhash colour/blur instantly, fade in the image.</li>
+      <li><strong>Upload</strong>: resize/compress on device (e.g. 1080 px, HEIC/WebP), upload via a background, resumable transfer (tus/S3 multipart, background URLSession, WorkManager), show the post optimistically with progress.</li>
+    </ul>
+
+    <h3>Evolution: 1K → 1M → 100M users</h3>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Stage</th><th>Backend</th><th>Client</th></tr></thead>
+        <tbody>
+          <tr><td>1K</td><td>Chronological feed from a SQL query; images in object storage behind a CDN; resize on upload with a worker</td><td>Image library defaults, offset pagination is "fine"</td></tr>
+          <tr><td>1M</td><td>Cursor pagination, precomputed feeds (fan-out on write for most users), image variants (several widths, WebP/AVIF), CDN everywhere</td><td>Variant selection by width, prefetch window, first page cached, background resumable upload</td></tr>
+          <tr><td>100M</td><td>ML ranking service, hybrid fan-out (celebrities on read), edge image resizing, video transcoding ladders (HLS), regional storage</td><td>Adaptive prefetch by network/velocity, video preloading of first seconds, memory tiers per device class, data-saver mode</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 270" role="img" aria-label="The feed screen asks the repository for pages; the repository serves the cached first page from the local DB and fetches more from the feed API by cursor. Visible and soon-visible cells request images from the image pipeline, which checks the memory cache, then the disk cache, then downloads the right-size variant from the CDN.">
+        <rect class="device" x="8" y="12" width="430" height="246"/>
+        <text class="device-label" x="24" y="34">App</text>
+        <g class="node ui" transform="translate(24,48)"><rect width="150" height="64" rx="9"/><text x="75" y="20">Feed screen</text><text class="sub" x="75" y="38">visible: 12–14</text><text class="sub" x="75" y="52">prefetch: 15–20</text></g>
+        <g class="node repo" transform="translate(24,150)"><rect width="150" height="40" rx="8"/><text x="75" y="15">Feed repository</text><text class="sub" x="75" y="30">cursor · page cache</text></g>
+        <g class="node localdb" transform="translate(24,210)"><rect width="150" height="36" rx="8"/><text x="75" y="18">Local DB (page 1)</text></g>
+        <g class="node state" transform="translate(220,48)"><rect width="200" height="44" rx="8"/><text x="100" y="17">Image pipeline</text><text class="sub" x="100" y="33">pick variant · dedupe · cancel</text></g>
+        <g class="node cache" transform="translate(220,118)"><rect width="95" height="40" rx="8"/><text x="47" y="15">Memory</text><text class="sub" x="47" y="30">decoded LRU</text></g>
+        <g class="node cache" transform="translate(325,118)"><rect width="95" height="40" rx="8"/><text x="47" y="15">Disk</text><text class="sub" x="47" y="30">bytes</text></g>
+        <path class="edge" d="M99 112 V148" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M99 190 V208" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M174 70 H218" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M268 92 V116" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M372 92 V116" marker-end="url(#sd-arrow)"/>
+
+        <g class="node api" transform="translate(500,160)"><rect width="200" height="44" rx="8"/><text x="100" y="17">Feed API</text><text class="sub" x="100" y="33">GET /feed?cursor · ranked</text></g>
+        <g class="node cdn" transform="translate(500,50)"><rect width="200" height="44" rx="8"/><text x="100" y="17">Image CDN</text><text class="sub" x="100" y="33">/img/abc?w=720&amp;fmt=webp</text></g>
+        <g class="node storage" transform="translate(540,224)"><rect width="120" height="34" rx="8"/><text x="60" y="17">Object storage</text></g>
+        <path class="edge" d="M174 170 C 300 200, 420 190, 498 182" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M420 138 C 460 130, 470 90, 498 76" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="460" y="112">miss → right-size variant</text>
+        <path class="edge dashed" d="M600 94 C 720 140, 700 210, 662 236" marker-end="url(#sd-arrow)"/>
+      </svg>
+      <div class="legend" data-items="ui repo localdb state cache api cdn storage"></div>
+      <figcaption>Figure 1 — Metadata comes page by page from the feed API; image bytes come from a CDN in the size the cell actually needs, through memory and disk caches.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>A user flicks through the feed and stops at post 50 (blue outline). Each square is one post. Tune the prefetch window, image size and network, and watch blank cells (red) trade against wasted downloads (striped).</p>
+
+    <div class="sim" id="feed-sim">
+      <div class="sim-head"><h3>Prefetch window vs blank cells</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Prefetch ahead <output id="feed-win-out"></output></span><input type="range" id="feed-win" min="0" max="30" value="6"></label>
+          <label class="ctl"><span class="ctl-label">Scroll speed <output id="feed-v-out"></output></span><input type="range" id="feed-v" min="1" max="10" step="0.5" value="3"></label>
+          <label class="ctl"><span class="ctl-label">Network</span>
+            <select id="feed-net">
+              <option value="1.5">3G-ish · 1.5 Mbps</option>
+              <option value="8" selected>4G · 8 Mbps</option>
+              <option value="40">Wi-Fi · 40 Mbps</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">Image served</span>
+            <select id="feed-size">
+              <option value="2000">Original upload (≈ 2 MB)</option>
+              <option value="150" selected>Variant for cell width (≈ 150 KB)</option>
+              <option value="60">Variant + AVIF (≈ 60 KB)</option>
+            </select></label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="feed-ph" checked> Blurhash placeholder + reserved aspect ratio</label>
+            <label class="check"><input type="checkbox" id="feed-cancel" checked> Cancel downloads for cells that scrolled away</label>
+          </div>
+        </div>
+        <div class="cells" id="feed-cells" aria-label="One square per post"></div>
+        <div class="cell-key">
+          <span><i style="background: color-mix(in srgb, var(--ok) 70%, var(--surface))"></i>ready when shown</span>
+          <span><i style="background: color-mix(in srgb, var(--warn) 55%, var(--surface))"></i>placeholder shown briefly</span>
+          <span><i style="background: color-mix(in srgb, var(--bad) 70%, var(--surface))"></i>blank when shown</span>
+          <span><i style="background: repeating-linear-gradient(45deg, var(--surface-3), var(--surface-3) 3px, var(--text-3) 3px, var(--text-3) 4px)"></i>downloaded, never seen</span>
+        </div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Cells shown without image</span><span class="stat-value" id="feed-blank">—</span></div>
+          <div class="stat"><span class="stat-label">Avg wait on those</span><span class="stat-value" id="feed-wait">—</span></div>
+          <div class="stat"><span class="stat-label">Data used</span><span class="stat-value" id="feed-data">—</span></div>
+          <div class="stat"><span class="stat-label">Wasted (never seen)</span><span class="stat-value" id="feed-waste">—</span></div>
+          <div class="stat"><span class="stat-label">Decoded images in memory</span><span class="stat-value" id="feed-mem">—</span></div>
+        </div>
+        <p class="muted" id="feed-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+        <p class="muted" style="font-size: var(--fs-sm); margin: 0">Model: 4 parallel downloads sharing the bandwidth, 120 ms latency each; a post is "shown" when it scrolls into view and stays for 3 posts' worth of scrolling; prefetch for post i starts when post i − N appears.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The feed list on each platform with the three things that matter most: request the right image size, prefetch ahead of the scroll position, and keep layout stable with a placeholder.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="FeedScreen.kt" data-note="Compose + Coil 3 + Paging 3. Coil downsamples to the view size and caches in memory and on disk.">
+        @Composable
+        fun FeedScreen(viewModel: FeedViewModel) {
+            val posts = viewModel.feed.collectAsLazyPagingItems()      // Paging 3: cursor-based, prefetchDistance = 5
+            val listState = rememberLazyListState()
+            val context = LocalContext.current
+            val cellWidthPx = with(LocalDensity.current) { LocalConfiguration.current.screenWidthDp.dp.roundToPx() }
+
+            // Prefetch images for the next N posts as the visible window moves.
+            LaunchedEffect(listState) {
+                snapshotFlow { listState.firstVisibleItemIndex }.distinctUntilChanged().collect { first ->
+                    val ahead = viewModel.prefetchWindow()               // smaller on slow/metered networks
+                    for (i in first + 1..first + ahead) {
+                        val post = posts.peek(i) ?: continue
+                        context.imageLoader.enqueue(ImageRequest.Builder(context)
+                            .data(post.image.urlFor(cellWidthPx))        // right-size variant
+                            .size(cellWidthPx, (cellWidthPx / post.image.aspectRatio).toInt())
+                            .build())
+                    }
+                }
+            }
+
+            LazyColumn(state = listState) {
+                items(posts.itemCount, key = posts.itemKey { it.id }) { i ->
+                    val post = posts[i] ?: return@items
+                    AsyncImage(
+                        model = post.image.urlFor(cellWidthPx),
+                        placeholder = BlurHashPainter(post.image.blurhash),  // instant colour, no blank cell
+                        contentDescription = post.altText,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxWidth().aspectRatio(post.image.aspectRatio), // reserved space
+                    )
+                }
+            }
+        }
+
+        fun ImageInfo.urlFor(widthPx: Int): String = variants.minBy { abs(it.width - widthPx) }.url
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="FeedView.swift" data-note="SwiftUI + Nuke (NukeUI + ImagePrefetcher). The prefetcher cancels when items leave the window.">
+        import SwiftUI
+        import NukeUI
+        import Nuke
+
+        struct FeedView: View {
+            @State var model: FeedModel
+            private let prefetcher = ImagePrefetcher(destination: .memoryCache)
+            @Environment(\.displayScale) private var scale
+
+            var body: some View {
+                GeometryReader { geo in
+                    let widthPx = Int(geo.size.width * scale)
+                    ScrollView {
+                        LazyVStack(spacing: 12) {
+                            ForEach(Array(model.posts.enumerated()), id: \.element.id) { index, post in
+                                LazyImage(url: post.image.url(forWidth: widthPx)) { state in
+                                    if let image = state.image { image.resizable().scaledToFill() }
+                                    else { BlurHashView(hash: post.image.blurhash) }      // placeholder
+                                }
+                                .aspectRatio(post.image.aspectRatio, contentMode: .fit)  // stable layout
+                                .clipped()
+                                .onAppear {
+                                    let ahead = model.posts.dropFirst(index + 1).prefix(model.prefetchWindow)
+                                    prefetcher.startPrefetching(with: ahead.map { $0.image.url(forWidth: widthPx) })
+                                    if index >= model.posts.count - 5 { Task { await model.loadNextPage() } }
+                                }
+                                .onDisappear {
+                                    prefetcher.stopPrefetching(with: [post.image.url(forWidth: widthPx)])
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="feed_screen.dart" data-note="cached_network_image + flutter_blurhash. precacheImage warms the cache for upcoming posts.">
+        class FeedScreen extends ConsumerWidget {
+          const FeedScreen({super.key});
+
+          @override
+          Widget build(BuildContext context, WidgetRef ref) {
+            final posts = ref.watch(feedProvider);
+            final widthPx = (MediaQuery.sizeOf(context).width * MediaQuery.devicePixelRatioOf(context)).round();
+            final window = ref.watch(prefetchWindowProvider); // adapts to connectivity
+
+            return ListView.builder(
+              itemCount: posts.length,
+              itemBuilder: (context, i) {
+                if (i >= posts.length - 5) ref.read(feedProvider.notifier).loadNextPage();
+                for (final next in posts.skip(i + 1).take(window)) {
+                  precacheImage(CachedNetworkImageProvider(next.image.urlFor(widthPx)), context);
+                }
+                final post = posts[i];
+                return AspectRatio(
+                  aspectRatio: post.image.aspectRatio,          // reserved space
+                  child: CachedNetworkImage(
+                    imageUrl: post.image.urlFor(widthPx),
+                    memCacheWidth: widthPx,                       // decode at display size
+                    placeholder: (_, __) => BlurHash(hash: post.image.blurhash),
+                    fit: BoxFit.cover,
+                  ),
+                );
+              },
+            );
+          }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="FeedScreen.tsx" data-note="React Native with FlashList + expo-image (memory/disk cache, blurhash placeholders, Image.prefetch).">
+        import { FlashList, ViewToken } from '@shopify/flash-list';
+        import { Image } from 'expo-image';
+        import { useWindowDimensions, PixelRatio } from 'react-native';
+        import { useCallback } from 'react';
+
+        export function FeedScreen({ posts, loadMore, prefetchWindow }: Props) {
+          const { width } = useWindowDimensions();
+          const widthPx = PixelRatio.getPixelSizeForLayoutSize(width);
+
+          const onViewable = useCallback(({ viewableItems }: { viewableItems: ViewToken[] }) => {
+            const last = Math.max(...viewableItems.map((v) => v.index ?? 0));
+            const ahead = posts.slice(last + 1, last + 1 + prefetchWindow).map((p) => urlFor(p.image, widthPx));
+            Image.prefetch(ahead, 'memory-disk');
+          }, [posts, prefetchWindow, widthPx]);
+
+          return (
+            <FlashList
+              data={posts}
+              estimatedItemSize={width}
+              onEndReachedThreshold={0.5}
+              onEndReached={loadMore}
+              onViewableItemsChanged={onViewable}
+              renderItem={({ item }) => (
+                <Image
+                  source={urlFor(item.image, widthPx)}
+                  placeholder={{ blurhash: item.image.blurhash }}
+                  transition={150}
+                  contentFit="cover"
+                  style={{ width, aspectRatio: item.image.aspectRatio }}
+                />
+              )}
+            />
+          );
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="variant.js" data-run>
+        // Pick the image variant for a cell: width × screen density, never upscale beyond what's needed.
+        const variants = [{ w: 320, kb: 25 }, { w: 640, kb: 70 }, { w: 1080, kb: 160 }, { w: 1440, kb: 260 }, { w: 2048, kb: 520 }, { w: 4032, kb: 2100 }];
+        function pick(cellDp, density) {
+          const need = cellDp * density;
+          return variants.find((v) => v.w >= need) ?? variants.at(-1);
+        }
+        for (const [label, dp, d] of [['grid thumb on 3× phone', 120, 3], ['full-width post on 3× phone', 390, 3], ['full-width on 2× tablet', 820, 2]]) {
+          const v = pick(dp, d);
+          console.log(`${label.padEnd(28)} needs ${dp * d}px → ${v.w}px variant (${v.kb} KB) vs original 2100 KB`);
+        }
+        // Decoded size matters too: a 4032×3024 bitmap is 4032*3024*4 bytes:
+        console.log('decoded original:', (4032 * 3024 * 4 / 1e6).toFixed(1), 'MB per image in memory');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Decision</th><th>Option A</th><th>Option B</th><th>Guidance</th></tr></thead>
+        <tbody>
+          <tr><td>Prefetch window</td><td>Small (2–4)</td><td>Large (15+)</td><td>Adaptive: larger on Wi-Fi and fast scrolls, smaller on metered or slow networks and data-saver mode.</td></tr>
+          <tr><td>Pagination</td><td>Offset (<code>?page=3</code>)</td><td>Cursor (<code>?cursor=…</code>)</td><td>Cursor: stable when new posts arrive at the top; offset duplicates or skips items.</td></tr>
+          <tr><td>Feed generation</td><td>Fan-out on write (precomputed per user)</td><td>Fan-out on read (merge at request time)</td><td>Hybrid: write for normal accounts, read for celebrities with millions of followers.</td></tr>
+          <tr><td>Image formats</td><td>JPEG everywhere</td><td>WebP/AVIF per client support</td><td>Modern formats save 30–50%; negotiate via Accept header or URL parameter at the CDN.</td></tr>
+          <tr><td>Video</td><td>Autoplay everything</td><td>Preload first seconds of the visible item only</td><td>Preload a small segment, play when mostly visible, pause and release players off-screen.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How do you make the feed show content instantly on launch?</summary>
+      <div class="answer"><p>Persist the first page (metadata) in the local DB and images in the disk cache. On launch, render from cache immediately, then fetch a fresh page in the background and merge, keeping scroll position. Show placeholders from blurhash/aspect ratio for anything not cached.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why not just download the original photo?</summary>
+      <div class="answer"><p>A 12 MP original is 2–5 MB and decodes to ~48 MB of bitmap; a phone cell needs maybe 1080 px. Serving variants sized to the cell cuts data 10–30× and memory even more, and makes scrolling smooth. The CDN or an image service generates and caches the variants.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you avoid OOM crashes in an image-heavy feed?</summary>
+      <div class="answer"><p>Decode at display size (downsampling), use RGB_565/hardware bitmaps where appropriate, a memory cache sized as a fraction of available memory, release off-screen images and video players, recycle cells, respond to onTrimMemory / memory warnings by clearing caches, and test on low-RAM devices.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Design uploading a photo post that survives the app being closed.</summary>
+      <div class="answer"><p>Compress and resize on device, write the draft post and file to local storage, then use a background-capable resumable upload (background URLSession / WorkManager with tus or S3 multipart). Ask the backend for an upload URL, upload chunks with retries, then create the post with the uploaded object key and an idempotency key. Show the post optimistically with progress and a retry state.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> The feed is janky on mid-range Android. How do you find and fix it?</summary>
+      <div class="answer"><p>Measure: Macrobenchmark/JankStats or Perfetto traces while scrolling, frozen frame rate in production vitals. Typical culprits: image decoding or JSON parsing on the main thread, oversized bitmaps, deep or unstable layouts (recomposition storms in Compose, missing keys), synchronous disk access, and too many simultaneous video players. Fix the hot path, add baseline profiles, and add a performance test to CI.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-18"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Serve image variants sized to the cell; it's the biggest win for speed, data and memory.</li>
+      <li>Prefetch a window ahead of the scroll, adapt it to network and velocity, and cancel what scrolled away.</li>
+      <li>Reserve space and show blurhash placeholders so nothing jumps and cells are never truly blank.</li>
+      <li>Cursor pagination and a cached first page make the feed stable and instant.</li>
+      <li>At scale: precomputed hybrid feeds, ML ranking, edge image resizing and careful video preloading.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Prefetch window vs blank cells (100 posts, user stops at post 50)
+     ------------------------------------------------------------------------
+     Post i appears at t_i = i / v and is on screen until t_i + 3 / v.
+     Its download is requested at max(0, (i − N) / v) (when post i − N
+     appears); posts beyond STOP + N are never requested.
+     4 parallel slots share the bandwidth; each download = latency +
+     size / (bandwidth / 4). Requests are served in order.
+     Cancel: a request still waiting/in flight after its post left the
+     screen is dropped (counts the bytes received so far).
+     A post shown before its image is ready is "blank" (or "placeholder" when
+     blurhash is on, which users perceive far better).
+     ======================================================================== */
+  var TOTAL = 100, STOP = 50, SLOTS = 4, LAT = 0.12;
+  function $(id) { return document.getElementById(id); }
+  var cellsEl = $('feed-cells');
+  for (var i = 0; i < TOTAL; i++) cellsEl.appendChild(SD.h('span', { title: 'post ' + (i + 1) }));
+
+  function simulate(N, v, mbps, kb, cancel) {
+    var bytesPerSec = mbps * 1e6 / 8, perSlot = bytesPerSec / SLOTS, dur = LAT + kb * 1000 / perSlot;
+    var slotsFree = []; for (var s = 0; s < SLOTS; s++) slotsFree.push(0);
+    var posts = [];
+    var lastRequested = Math.min(TOTAL - 1, STOP + N);
+    for (var p = 0; p <= lastRequested; p++) {
+      var appear = p / v, leave = p <= STOP ? appear + 3 / v : Infinity;
+      if (p >= STOP) leave = Infinity; // user stopped scrolling here: stays on screen
+      var req = Math.max(0, (p - N) / v);
+      slotsFree.sort(function (a, b) { return a - b; });
+      var start = Math.max(req, slotsFree[0]);
+      var done = start + dur, cancelled = false, bytes = kb * 1000;
+      if (cancel && p < STOP && done > leave) {
+        cancelled = true;
+        bytes = start < leave ? Math.max(0, (leave - start - LAT)) * perSlot : 0;
+        done = Math.max(start, leave);
+      }
+      slotsFree[0] = done;
+      posts.push({ p: p, appear: appear, leave: leave, done: cancelled ? null : done, bytes: Math.min(bytes, kb * 1000), cancelled: cancelled, seen: p <= STOP + 2 });
+    }
+    return posts;
+  }
+
+  function render() {
+    var N = +$('feed-win').value, v = +$('feed-v').value, mbps = +$('feed-net').value, kb = +$('feed-size').value;
+    var ph = $('feed-ph').checked, cancel = $('feed-cancel').checked;
+    $('feed-win-out').textContent = N + ' posts';
+    $('feed-v-out').textContent = v + ' posts/s';
+    var posts = simulate(N, v, mbps, kb, cancel);
+    var blank = 0, waitSum = 0, total = 0, waste = 0;
+    var cells = cellsEl.children;
+    for (var i = 0; i < TOTAL; i++) {
+      var c = cells[i], post = posts[i];
+      c.className = i === STOP ? 'stop' : '';
+      if (!post) continue;
+      total += post.bytes;
+      var seen = i <= STOP + 2; // a couple below the stop point are visible
+      if (!seen) { waste += post.bytes; c.classList.add('waste'); continue; }
+      var readyAt = post.done === null ? Infinity : post.done;
+      if (readyAt <= post.appear + 0.05) c.classList.add('ready');
+      else {
+        blank++;
+        waitSum += Math.min(readyAt, post.leave) - post.appear;
+        c.classList.add(ph ? 'ph' : 'blank');
+      }
+    }
+    var seenCount = STOP + 3;
+    SD.setStat('feed-blank', blank + ' of ' + seenCount, blank > seenCount * 0.3 ? 'bad' : blank > 3 ? 'warn' : 'ok');
+    SD.setStat('feed-wait', blank ? SD.fmt.duration(waitSum / blank) : '—');
+    SD.setStat('feed-data', SD.fmt.bytes(total), total > 50e6 ? 'bad' : total > 15e6 ? 'warn' : 'ok');
+    SD.setStat('feed-waste', SD.fmt.bytes(waste) + ' (' + SD.fmt.pct(total ? waste / total : 0, 0) + ')', waste / Math.max(total, 1) > 0.3 ? 'bad' : waste / Math.max(total, 1) > 0.1 ? 'warn' : 'ok');
+    var decodedPer = kb >= 2000 ? 4032 * 3024 * 4 : 1080 * 1350 * 4;
+    SD.setStat('feed-mem', SD.fmt.bytes(decodedPer * Math.min(20, N + 3)) + ' for ' + Math.min(20, N + 3) + ' images', kb >= 2000 ? 'bad' : 'ok');
+
+    var notes = [];
+    if (kb >= 2000) notes.push('Full originals are ~13× bigger than a cell-sized variant: almost every cell loads late, data usage explodes, and each decoded original takes ~49 MB of memory.');
+    var imgsPerSec = SLOTS / (LAT + kb * 1000 / (mbps * 1e6 / 8 / SLOTS));
+    if (imgsPerSec < v) notes.push('The network delivers only ~' + imgsPerSec.toFixed(1) + ' images/s but the user scrolls ' + v + ' posts/s: no prefetch window can keep up. Only smaller images, placeholders or fewer images per post help.');
+    if (N === 0) notes.push('No prefetch: every image starts downloading only when its post appears, so you always see the loading state.');
+    if (N >= 15) notes.push('A big window removes blank cells on fast networks, but everything prefetched past where the user stopped is wasted data.');
+    if (!cancel && v >= 5) notes.push('Without cancellation, fast flicks queue downloads for posts already gone, delaying the ones the user is looking at.');
+    if (imgsPerSec >= v && N >= 3 && N < 15 && kb < 2000) notes.push('On this network a small window is enough: the first few posts load at launch (cache the first page to fix those), and everything after is ready in time.');
+    if (ph) notes.push('With blurhash placeholders, the late cells show colour and shape instantly; users perceive this far better than empty boxes.');
+    $('feed-note').textContent = notes.join(' ');
+  }
+
+  ['feed-win', 'feed-v', 'feed-net', 'feed-size', 'feed-ph', 'feed-cancel'].forEach(function (id) { $(id).addEventListener('input', render); });
+  render();
+
+  SD.quiz('#quiz-18', {
+    questions: [
+      {
+        q: 'What\'s the single biggest improvement for an image feed\'s data use and speed?',
+        options: ['A bigger memory cache', 'Serving image variants sized for the cell', 'Offset pagination', 'Disabling placeholders'],
+        answer: 1,
+        explain: 'Originals are many times larger than needed; right-size variants fix speed, data and memory at once.'
+      },
+      {
+        q: 'The prefetch window is too large. What\'s the cost?',
+        options: ['More blank cells', 'Downloaded images the user never sees (wasted data and battery)', 'Layout jumps', 'Duplicate posts'],
+        answer: 1,
+        explain: 'Prefetch trades data for smoothness; adapt it to network and scroll speed.'
+      },
+      {
+        q: 'Why use cursor-based pagination for a feed?',
+        options: ['Smaller responses', 'New posts at the top don\'t cause duplicates or skipped items between pages', 'It enables caching', 'Stores require it'],
+        answer: 1,
+        explain: 'Offsets shift when items are inserted; a cursor marks an exact position.'
+      },
+      {
+        q: 'Why reserve each cell\'s space from the aspect ratio before the image loads?',
+        options: ['To save memory', 'So the layout doesn\'t jump when images arrive', 'To enable prefetch', 'For accessibility labels'],
+        answer: 1,
+        explain: 'Stable layout plus a blurhash placeholder makes loading feel smooth.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

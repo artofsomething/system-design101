@@ -16,7 +16,7 @@ separate progress key (`msd101.v1`), so the two courses never mix progress.
 | 3 | Part 2 – Data on the device (05–08) | ✅ done |
 | 4 | Part 3 – Talking to the backend (09–12) | ✅ done |
 | 5 | Part 4 – Shipping and operating at scale (13–16) | ✅ done |
-| 6 | Part 5 – Case studies (17–21) | next |
+| 6 | Part 5 – Case studies (17–21) | ✅ done |
 
 ## File structure
 

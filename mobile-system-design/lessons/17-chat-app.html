@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>17 · Case Study: Chat App — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .chat-stage { display: grid; grid-template-columns: 1fr 150px 1fr; gap: var(--s-3); margin-top: var(--s-4); align-items: start; }
+    @media (max-width: 680px) { .chat-stage { grid-template-columns: 1fr; } }
+    .phone { border: 2px solid var(--border-strong); border-radius: 22px; padding: var(--s-3); min-height: 250px; background: var(--surface); }
+    .phone h4 { margin: 0 0 var(--s-2); font-size: var(--fs-sm); display: flex; justify-content: space-between; }
+    .bubbles { display: flex; flex-direction: column; gap: 6px; }
+    .bubble { max-width: 85%; padding: 6px 10px; border-radius: 14px; font-size: var(--fs-sm); line-height: 1.3; }
+    .bubble.me { align-self: flex-end; background: color-mix(in srgb, var(--c-state) 22%, var(--surface)); }
+    .bubble.them { align-self: flex-start; background: var(--surface-3); }
+    .bubble.dup { outline: 2px dashed var(--bad); }
+    .bubble .tick { font-size: 11px; margin-left: 6px; color: var(--text-3); white-space: nowrap; }
+    .bubble .tick.read { color: var(--accent); font-weight: 700; }
+    .server-box { border: 1px dashed var(--border-strong); border-radius: var(--radius); padding: var(--s-2); font-size: 12px; text-align: center; background: var(--surface-2); }
+    .server-box .row { font-family: var(--font-mono); text-align: left; }
+    .notif { font-size: 12px; padding: 6px 8px; border-radius: 10px; background: color-mix(in srgb, var(--c-push) 16%, var(--surface)); margin-bottom: 6px; }
+    .chat-log { font-family: var(--font-mono); font-size: 12px; max-height: 160px; overflow-y: auto; margin-top: var(--s-3); padding: var(--s-2) var(--s-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--code-bg); line-height: 1.55; }
+    .chat-log .bad { color: var(--bad); } .chat-log .ok { color: var(--ok); } .chat-log .warn { color: var(--warn); }
+  </style>
+</head>
+<body data-root="../" data-lesson="17">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>"Design WhatsApp" is the classic mobile system design interview. It pulls together almost everything in this course: local-first storage (lesson 07), an outbox, real-time connections (10), push (09), background work (08), auth (11) and API evolution (12). The hard part isn't sending a message; it's guaranteeing that every message arrives <strong>exactly once, in order, with honest status ticks</strong>, on networks that drop constantly.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">✉️</span>
+      <div><span class="title">Analogy: registered mail</span>
+        <p>You write the letter and drop it in your own outbox (pending 🕓). The post office stamps it with a tracking number (sent ✓). The recipient's mailbox signs for it (delivered ✓✓), and later they open it (read, blue ✓✓). If you're not sure the post office got it, you send a copy with the <em>same</em> tracking number, so the recipient never gets it twice.</p>
+      </div>
+    </div>
+
+    <h3>Requirements</h3>
+    <ul>
+      <li><strong>Functional</strong>: 1:1 and group chats, text and media, sent/delivered/read receipts, push when the app is closed, history on a new device, typing indicators and presence.</li>
+      <li><strong>Non-functional</strong>: send feels instant (optimistic UI), works offline (compose, read history), no lost or duplicated messages, per-conversation order, battery-friendly, end-to-end encryption at larger scale.</li>
+    </ul>
+
+    <h3>Client design</h3>
+    <ul>
+      <li><strong>Local DB is the source of truth</strong>: the chat screen observes <code>messages WHERE conversation_id = ? ORDER BY server_seq, local_ts</code>. Sending inserts a row with status <code>pending</code> and a <strong>client message id</strong> (UUID) before any network call.</li>
+      <li><strong>Outbox worker</strong> sends pending rows over the socket (or HTTP fallback), retries with backoff, and survives app kills via WorkManager / background URLSession.</li>
+      <li><strong>Server assigns a per-conversation sequence number</strong> and dedupes by client message id, so retries are safe. The ack carries the seq; the client updates the row to <code>sent</code>.</li>
+      <li><strong>Receive path</strong>: WebSocket in the foreground; push in the background (visible notification, or a data push that triggers a sync); on reconnect, <code>sync(since = last_seq)</code> fills any gap. Everything writes to the same table, deduped by message id.</li>
+      <li><strong>Receipts</strong> are just small messages flowing back ("delivered up to seq 1043", "read up to seq 1043"), batched to save traffic.</li>
+      <li><strong>Media</strong>: upload to object storage first (resumable, background), then send a message with the media URL and a small thumbnail/blurhash.</li>
+    </ul>
+
+    <h3>Evolution: 1K → 1M → 100M users</h3>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Stage</th><th>Backend</th><th>Client</th></tr></thead>
+        <tbody>
+          <tr><td>1K</td><td>One app server + Postgres; polling or a single WebSocket server; FCM/APNs directly</td><td>Local DB + outbox from day one (cheap now, painful to add later)</td></tr>
+          <tr><td>1M</td><td>Stateless WebSocket gateways + pub/sub (Redis/NATS) to route to the right connection; messages in a partitioned store (Cassandra/Scylla by conversation); push service with queues</td><td>Sync by sequence, receipt batching, media via CDN, background upload</td></tr>
+          <tr><td>100M</td><td>Multi-region gateways, per-user mailbox queues, end-to-end encryption (Signal protocol: server stores ciphertext only), fan-out workers for large groups, abuse/spam systems</td><td>E2EE key management per device, multi-device sync, on-device search, aggressive battery tuning</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 280" role="img" aria-label="Sender: the chat screen writes a pending message into the local database, the outbox sends it over the WebSocket gateway with a client message id. The chat service dedupes, assigns a sequence number, stores it and acks. It routes to the recipient's gateway if online, otherwise sends a push. The recipient writes it into its local database and sends a delivered receipt back.">
+        <rect class="device" x="8" y="14" width="190" height="252"/>
+        <text class="device-label" x="22" y="34">Alice</text>
+        <g class="node ui" transform="translate(24,46)"><rect width="158" height="34" rx="8"/><text x="79" y="17">Chat screen</text></g>
+        <g class="node localdb" transform="translate(24,108)"><rect width="158" height="40" rx="8"/><text x="79" y="15">Local DB</text><text class="sub" x="79" y="30">pending · client_id</text></g>
+        <g class="node queue" transform="translate(24,176)"><rect width="158" height="40" rx="8"/><text x="79" y="15">Outbox worker</text><text class="sub" x="79" y="30">retry + backoff</text></g>
+        <path class="edge" d="M103 80 V106" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M103 148 V174" marker-end="url(#sd-arrow)"/>
+
+        <g class="node api" transform="translate(250,60)"><rect width="110" height="40" rx="8"/><text x="55" y="15">WS gateway</text><text class="sub" x="55" y="30">stateless</text></g>
+        <g class="node api" transform="translate(250,150)"><rect width="110" height="50" rx="8"/><text x="55" y="16">Chat service</text><text class="sub" x="55" y="31">dedupe · seq</text><text class="sub" x="55" y="44">store · route</text></g>
+        <g class="node localdb" transform="translate(250,226)"><rect width="110" height="36" rx="8"/><text x="55" y="18">Messages</text></g>
+        <path class="edge" d="M182 196 L248 92" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="200" y="132">send(client_id)</text>
+        <path class="edge" d="M305 100 V148" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M305 200 V224" marker-end="url(#sd-arrow)"/>
+        <path class="edge accent dashed" d="M250 170 C 220 170, 200 190, 184 196" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="214" y="222">ack(seq) ✓</text>
+
+        <g class="node queue" transform="translate(400,150)"><rect width="100" height="40" rx="8"/><text x="50" y="15">Pub/sub</text><text class="sub" x="50" y="30">user → gateway</text></g>
+        <g class="node push" transform="translate(400,226)"><rect width="100" height="36" rx="8"/><text x="50" y="18">Push (offline)</text></g>
+        <path class="edge" d="M360 170 H398" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M360 190 L398 236" marker-end="url(#sd-arrow)"/>
+
+        <rect class="device" x="530" y="14" width="182" height="252"/>
+        <text class="device-label" x="544" y="34">Bob</text>
+        <g class="node api" transform="translate(546,60)"><rect width="150" height="34" rx="8"/><text x="75" y="17">WS (foreground)</text></g>
+        <g class="node localdb" transform="translate(546,130)"><rect width="150" height="40" rx="8"/><text x="75" y="15">Local DB</text><text class="sub" x="75" y="30">insert-or-ignore by id</text></g>
+        <g class="node ui" transform="translate(546,206)"><rect width="150" height="34" rx="8"/><text x="75" y="17">Chat screen</text></g>
+        <path class="edge" d="M500 165 C 520 120, 530 90, 544 80" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M500 244 C 525 230, 530 180, 544 160" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M621 94 V128" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M621 170 V204" marker-end="url(#sd-arrow)"/>
+        <path class="edge accent dashed" d="M546 77 C 470 40, 400 40, 362 70" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="455" y="34">delivered / read receipts ✓✓</text>
+      </svg>
+      <div class="legend" data-items="ui localdb queue api push"></div>
+      <figcaption>Figure 1 — Write locally first, send through an outbox with a client id, let the server dedupe and order, and deliver by socket or push.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Alice sends five messages in a row on a flaky connection. Change Bob's situation and the client's safeguards, then scrub through the first 20 seconds and watch the ticks change.</p>
+
+    <div class="sim" id="chat-sim">
+      <div class="sim-head"><h3>Two phones, one spotty network</h3><span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="chat-reseed">↻ Another run</button>
+        <button type="button" class="btn btn-sm btn-primary" id="chat-play">▶ Play</button></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Alice's packet loss <output id="chat-loss-out"></output></span><input type="range" id="chat-loss" min="0" max="60" step="5" value="30"></label>
+          <label class="ctl"><span class="ctl-label">Bob</span>
+            <select id="chat-bob">
+              <option value="fg">Has the chat open (foreground)</option>
+              <option value="bg" selected>App in background → push, opens it at 12 s</option>
+              <option value="off">No signal until 10 s (in a lift), chat open after</option>
+            </select></label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="chat-dedupe" checked> Server dedupes by client message id</label>
+            <label class="check"><input type="checkbox" id="chat-outbox" checked> Persisted outbox with retries (vs. fire once)</label>
+          </div>
+          <label class="ctl"><span class="ctl-label">Time <output id="chat-t-out"></output></span><input type="range" id="chat-t" min="0" max="20" step="0.1" value="20"></label>
+        </div>
+
+        <div class="chat-stage">
+          <div class="phone"><h4><span>📱 Alice</span><span class="muted" id="chat-a-net"></span></h4><div class="bubbles" id="chat-a"></div></div>
+          <div class="server-box"><strong>Server</strong><div id="chat-srv"></div></div>
+          <div class="phone"><h4><span>📱 Bob</span><span class="muted" id="chat-b-state"></span></h4><div id="chat-notif"></div><div class="bubbles" id="chat-b"></div></div>
+        </div>
+        <div class="chat-log" id="chat-log" aria-live="polite"></div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Delivered to Bob</span><span class="stat-value" id="chat-deliv">—</span></div>
+          <div class="stat"><span class="stat-label">Duplicates on Bob's screen</span><span class="stat-value" id="chat-dups">—</span></div>
+          <div class="stat"><span class="stat-label">Lost</span><span class="stat-value" id="chat-lost">—</span></div>
+          <div class="stat"><span class="stat-label">Retries</span><span class="stat-value" id="chat-retries">—</span></div>
+          <div class="stat"><span class="stat-label">Avg time to ✓ (sent)</span><span class="stat-value" id="chat-sent">—</span></div>
+          <div class="stat"><span class="stat-label">Avg time to ✓✓ (delivered)</span><span class="stat-value" id="chat-dlv">—</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The heart of the client: send = insert a pending row with a client id and let the outbox deliver it; receive = insert-or-ignore by id, whatever the source (socket, push, sync). The screen only observes the database.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="ChatRepository.kt" data-note="Room + WorkManager + the RealtimeClient from lesson 10. Status enum: PENDING → SENT → DELIVERED → READ.">
+        @Entity(tableName = "messages", indices = [Index(value = ["clientId"], unique = true), Index("conversationId", "serverSeq")])
+        data class MessageEntity(
+            @PrimaryKey val clientId: String,          // UUID generated on the sender's device
+            val conversationId: String,
+            val senderId: String,
+            val body: String,
+            val serverSeq: Long?,                      // null until the server acks
+            val localTs: Long,
+            val status: Status,
+        )
+
+        class ChatRepository(
+            private val dao: MessageDao,
+            private val outbox: OutboxScheduler,
+            private val me: String,
+        ) {
+            fun messages(conversationId: String): Flow<List<MessageEntity>> =
+                dao.observe(conversationId)            // ORDER BY serverSeq IS NULL, serverSeq, localTs
+
+            suspend fun send(conversationId: String, body: String) {
+                dao.insert(MessageEntity(UUID.randomUUID().toString(), conversationId, me, body,
+                    serverSeq = null, localTs = System.currentTimeMillis(), status = Status.PENDING))
+                outbox.kick()                          // WorkManager unique work; also runs on reconnect
+            }
+
+            // Called by socket, push handler and sync alike
+            suspend fun onIncoming(msg: MessageDto) {
+                dao.upsertKeepingHighestStatus(msg.toEntity())   // insert-or-ignore by clientId; never downgrade status
+                receipts.markDelivered(msg.conversationId, msg.serverSeq) // batched receipt
+            }
+
+            suspend fun onAck(clientId: String, serverSeq: Long) = dao.markSent(clientId, serverSeq)
+        }
+
+        class OutboxWorker(ctx: Context, p: WorkerParameters) : CoroutineWorker(ctx, p) {
+            override suspend fun doWork(): Result {
+                for (m in dao.pending()) {
+                    val ack = runCatching { api.send(SendRequest(m.clientId, m.conversationId, m.body)) }
+                        .getOrElse { return Result.retry() }       // exponential backoff
+                    dao.markSent(m.clientId, ack.serverSeq)         // same clientId on retry → server returns the same seq
+                }
+                return Result.success()
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="ChatStore.swift" data-note="SwiftData (or GRDB) as the store; the outbox runs on reconnect and in a background URLSession for long sends.">
+        import SwiftData
+
+        @Model final class Message {
+            @Attribute(.unique) var clientId: String
+            var conversationId: String
+            var senderId: String
+            var body: String
+            var serverSeq: Int?
+            var localTs: Date
+            var statusRaw: Int                       // 0 pending, 1 sent, 2 delivered, 3 read
+
+            init(clientId: String = UUID().uuidString, conversationId: String, senderId: String, body: String) {
+                self.clientId = clientId; self.conversationId = conversationId
+                self.senderId = senderId; self.body = body
+                self.localTs = .now; self.statusRaw = 0
+            }
+        }
+
+        @ModelActor
+        actor ChatStore {
+            func send(_ body: String, in conversationId: String, from me: String) throws {
+                modelContext.insert(Message(conversationId: conversationId, senderId: me, body: body))
+                try modelContext.save()
+                Task { await Outbox.shared.flush() }
+            }
+
+            /// Socket, push (Notification Service Extension) and sync all end up here.
+            func receive(_ dto: MessageDTO) throws {
+                let id = dto.clientId
+                let existing = try modelContext.fetch(FetchDescriptor<Message>(predicate: #Predicate { $0.clientId == id })).first
+                if let m = existing {
+                    m.serverSeq = dto.serverSeq
+                    m.statusRaw = max(m.statusRaw, dto.status.rawValue)   // never go backwards
+                } else {
+                    modelContext.insert(dto.toModel())
+                }
+                try modelContext.save()
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="chat_repository.dart" data-note="drift (SQLite) with a unique clientId; the UI watches the query stream.">
+        class ChatRepository {
+          ChatRepository(this.db, this.outbox, this.me);
+          final AppDatabase db;
+          final Outbox outbox;
+          final String me;
+
+          Stream<List<Message>> watch(String conversationId) => (db.select(db.messages)
+                ..where((m) => m.conversationId.equals(conversationId))
+                ..orderBy([(m) => OrderingTerm(expression: m.serverSeq.isNull()), (m) => OrderingTerm(expression: m.serverSeq), (m) => OrderingTerm(expression: m.localTs)]))
+              .watch();
+
+          Future<void> send(String conversationId, String body) async {
+            await db.into(db.messages).insert(MessagesCompanion.insert(
+              clientId: const Uuid().v4(),
+              conversationId: conversationId,
+              senderId: me,
+              body: body,
+              localTs: DateTime.now(),
+              status: MessageStatus.pending,
+            ));
+            unawaited(outbox.flush());
+          }
+
+          Future<void> onIncoming(MessageDto dto) =>
+              db.into(db.messages).insertOnConflictUpdate(dto.toCompanion()); // dedupe by clientId
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="chatRepository.ts" data-note="React Native with WatermelonDB or op-sqlite; the screen subscribes to the query.">
+        import { v4 as uuid } from 'uuid';
+        import { db } from './db';
+        import { outbox } from './outbox';
+
+        export async function send(conversationId: string, body: string, me: string) {
+          await db.execute(
+            `INSERT INTO messages (client_id, conversation_id, sender_id, body, server_seq, local_ts, status)
+             VALUES (?, ?, ?, ?, NULL, ?, 'pending')`,
+            [uuid(), conversationId, me, body, Date.now()],
+          );
+          outbox.flush();                         // retries with backoff, runs again on reconnect / foreground
+        }
+
+        // Socket, push handler and sync all call this.
+        export async function onIncoming(m: { clientId: string; conversationId: string; senderId: string; body: string; serverSeq: number }) {
+          await db.execute(
+            `INSERT INTO messages (client_id, conversation_id, sender_id, body, server_seq, local_ts, status)
+             VALUES (?, ?, ?, ?, ?, ?, 'delivered')
+             ON CONFLICT(client_id) DO UPDATE SET server_seq = excluded.server_seq`,
+            [m.clientId, m.conversationId, m.senderId, m.body, m.serverSeq, Date.now()],
+          );
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="server-dedupe.js" data-run>
+        // Server side: idempotent send. Same client id → same seq, stored once.
+        const byClientId = new Map();
+        let seq = 1000;
+        function send({ clientId, body }) {
+          if (byClientId.has(clientId)) return { seq: byClientId.get(clientId).seq, duplicate: true };
+          const msg = { clientId, body, seq: ++seq };
+          byClientId.set(clientId, msg);
+          return { seq: msg.seq, duplicate: false };
+        }
+
+        console.log(send({ clientId: 'a1', body: 'hi' }));
+        console.log(send({ clientId: 'a1', body: 'hi' }));   // retry after a lost ack
+        console.log(send({ clientId: 'a2', body: 'are you there?' }));
+        console.log('stored messages:', byClientId.size);
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Decision</th><th>Option A</th><th>Option B</th><th>Guidance</th></tr></thead>
+        <tbody>
+          <tr><td>Ordering</td><td>Server sequence per conversation</td><td>Client timestamps</td><td>Server seq: one truth for everyone. Client clocks drift; use local ts only for pending messages.</td></tr>
+          <tr><td>Delivery guarantee</td><td>At-least-once + dedupe by id</td><td>"Exactly once" transport</td><td>Exactly-once networks don't exist; at-least-once with idempotent writes gives the same result.</td></tr>
+          <tr><td>Group fan-out</td><td>Fan-out on write (copy to each member's mailbox)</td><td>Fan-out on read (members pull the group log)</td><td>Write for small groups (fast reads); read for huge groups/channels.</td></tr>
+          <tr><td>Receipts</td><td>Per message</td><td>"Up to seq N", batched</td><td>Batched cumulative receipts cut traffic dramatically, especially in groups.</td></tr>
+          <tr><td>Encryption</td><td>TLS only (server can read)</td><td>End-to-end (Signal protocol)</td><td>E2EE for private messaging; costs server-side search, moderation and multi-device complexity.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How does the send button feel instant?</summary>
+      <div class="answer"><p>Optimistic UI: the message is written to the local DB with status pending and shown immediately; the network happens in the background via the outbox. The tick changes when the server acks. If sending ultimately fails, the bubble shows a retry affordance.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How do you avoid duplicate messages when retrying?</summary>
+      <div class="answer"><p>Each message gets a client-generated UUID. The server stores it with a unique constraint and returns the same sequence number if it sees the id again. Receivers insert-or-ignore by the same id, so socket, push and sync can't create duplicates either.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How does a user see messages that arrived while their phone was off for a day?</summary>
+      <div class="answer"><p>Push notifications may have shown some (APNs keeps only the latest per device), but the source of truth is sync: on launch or reconnect the client sends its last seen seq per conversation (or a global per-user cursor) and the server returns everything after it, paginated. The client inserts them and sends batched delivered receipts.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do read receipts work in a 200-person group without flooding everyone?</summary>
+      <div class="answer"><p>Send cumulative "read up to seq N" per member, batched and throttled (e.g. at most every few seconds). Store per-member high-water marks server-side; clients fetch "read by" details only when the user opens message info. Many apps disable read receipts for large groups altogether.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> What changes when you add end-to-end encryption and multiple devices per user?</summary>
+      <div class="answer"><p>Each device has its own identity keys; senders encrypt per recipient device (sender keys for groups), so fan-out becomes per device. The server only routes ciphertext, so search, link previews and moderation move to the client. New devices need history transfer from an existing device or encrypted backups. Push payloads are encrypted and decrypted in a Notification Service Extension. Key changes must be surfaced to users (safety numbers).</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-17"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Write to the local DB first; the UI observes it, and the outbox delivers in the background.</li>
+      <li>Client message ids + server dedupe turn at-least-once delivery into "exactly once" for the user.</li>
+      <li>The server's per-conversation sequence number defines order and powers gap-free sync.</li>
+      <li>Socket in the foreground, push in the background, sync on reconnect, all into the same table.</li>
+      <li>Scale by making gateways stateless, routing via pub/sub, partitioning by conversation, and batching receipts.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Two phones, one spotty network (discrete-event model, 0–20 s)
+     ------------------------------------------------------------------------
+     Alice sends 5 messages at 0, 0.6, 1.2 … s. Each attempt to the server:
+       lost with probability = loss; half the losses drop the request
+       (server never sees it), half drop the ack (server stored it).
+       Timeout 2 s, then retry after backoff 1, 2, 4 s (+ jitter) if the
+       outbox is on; without an outbox the message is sent once.
+     Server: stores the message (seq++), deduping by client id if enabled.
+     Bob:
+       fg  → socket: displayed 0.2 s later, delivered receipt, read +1 s
+       bg  → push notification 1–2 s later; data push syncs it (delivered);
+             read when he opens the app at 12 s
+       off → nothing until 10 s, then sync from last seq; read at 11 s
+     Receipts back to Alice take 0.3 s and are reliable here.
+     ======================================================================== */
+  var TEXTS = ['Hey! 👋', 'Running 10 min late', 'Save me a seat', 'Traffic is awful', 'Here now!'];
+  var seed = 6967, playing = null; // a run with one lost ack and a retry
+  function $(id) { return document.getElementById(id); }
+
+  function simulate(loss, bob, dedupe, outbox) {
+    var rng = SD.rng(seed), log = [], seq = 1040, stored = [], byClient = {}, retries = 0;
+    var msgs = TEXTS.map(function (t, i) { return { id: 'c' + (i + 1), text: t, sentAt: i * 0.6, ack: null, delivered: null, read: null, attempts: [] }; });
+    function L(t, cls, text) { log.push({ t: t, cls: cls, text: text }); }
+
+    msgs.forEach(function (m) {
+      var t = m.sentAt, k = 0;
+      L(t, '', 'Alice: "' + m.text + '" saved locally (pending 🕓, id ' + m.id + ')');
+      while (k < 6) {
+        m.attempts.push(t);
+        if (k > 0) { retries++; L(t, 'warn', 'Alice: retry #' + k + ' for ' + m.id); }
+        var lost = rng.chance(loss), reqLost = lost && rng.chance(0.5), ackLost = lost && !reqLost;
+        if (!reqLost) {
+          var arrive = t + 0.15;
+          if (dedupe && byClient[m.id]) { L(arrive, 'ok', 'Server: ' + m.id + ' already stored as #' + byClient[m.id].seq + ', re-acking (no duplicate)'); }
+          else {
+            var rec = { id: m.id, text: m.text, seq: ++seq, at: arrive, dup: !!byClient[m.id] };
+            stored.push(rec);
+            if (!byClient[m.id]) byClient[m.id] = rec;
+            L(arrive, rec.dup ? 'bad' : '', 'Server: stored ' + m.id + ' as #' + rec.seq + (rec.dup ? ' — DUPLICATE (no dedupe)' : ''));
+          }
+        } else L(t + 0.15, 'bad', 'Network: request for ' + m.id + ' lost');
+        if (!lost) { m.ack = t + 0.3; L(m.ack, 'ok', 'Alice: ' + m.id + ' ✓ sent (#' + byClient[m.id].seq + ')'); break; }
+        if (ackLost) L(t + 0.3, 'bad', 'Network: ack for ' + m.id + ' lost (server has it, Alice doesn\'t know)');
+        if (!outbox) { L(t + 2, 'bad', 'Alice: ' + m.id + ' timed out; no outbox → shown as failed ❗'); break; }
+        t = t + 2 + Math.pow(2, k) * rng.range(0.5, 1); k++;
+      }
+    });
+
+    // Bob receives every stored record
+    var bobView = [], notifs = [];
+    var openAt = bob === 'bg' ? 12 : bob === 'off' ? 11 : null;
+    stored.forEach(function (rec) {
+      var shown;
+      if (bob === 'fg') shown = rec.at + 0.2;
+      else if (bob === 'bg') { var n = rec.at + rng.range(1, 2); notifs.push({ t: n, text: rec.text, dup: rec.dup }); shown = n + 0.3; }
+      else shown = Math.max(rec.at + 0.2, 10.4);
+      bobView.push({ rec: rec, shown: shown });
+      var m = msgs.filter(function (x) { return x.id === rec.id; })[0];
+      if (!rec.dup) {
+        m.delivered = shown + 0.3;
+        m.read = (openAt ? Math.max(openAt, shown) : shown + 1) + 0.3;
+      }
+    });
+    if (bob === 'off') L(10, 'warn', 'Bob: back online → sync(since #1040)');
+    if (bob === 'bg') L(12, '', 'Bob: opens the chat');
+    bobView.sort(function (a, b) { return a.rec.seq - b.rec.seq; });
+    log.sort(function (a, b) { return a.t - b.t; });
+
+    var deliveredCount = msgs.filter(function (m) { return m.delivered !== null; }).length;
+    var acked = msgs.filter(function (m) { return m.ack !== null; });
+    var dl = msgs.filter(function (m) { return m.delivered !== null; });
+    return {
+      msgs: msgs, stored: stored, bobView: bobView, notifs: notifs, log: log, retries: retries,
+      delivered: deliveredCount, dups: stored.filter(function (r) { return r.dup; }).length,
+      lost: msgs.length - deliveredCount,
+      avgSent: acked.length ? acked.reduce(function (a, m) { return a + m.ack - m.sentAt; }, 0) / acked.length : null,
+      avgDel: dl.length ? dl.reduce(function (a, m) { return a + m.delivered - m.sentAt; }, 0) / dl.length : null
+    };
+  }
+
+  var R = null;
+  function recompute() {
+    var loss = +$('chat-loss').value / 100;
+    $('chat-loss-out').textContent = Math.round(loss * 100) + '%';
+    R = simulate(loss, $('chat-bob').value, $('chat-dedupe').checked, $('chat-outbox').checked);
+    SD.setStat('chat-deliv', R.delivered + ' / 5', R.delivered === 5 ? 'ok' : 'bad');
+    SD.setStat('chat-dups', String(R.dups), R.dups ? 'bad' : 'ok');
+    SD.setStat('chat-lost', String(R.lost), R.lost ? 'bad' : 'ok');
+    SD.setStat('chat-retries', String(R.retries), R.retries > 5 ? 'warn' : null);
+    SD.setStat('chat-sent', R.avgSent === null ? '—' : SD.fmt.duration(R.avgSent));
+    SD.setStat('chat-dlv', R.avgDel === null ? '—' : SD.fmt.duration(R.avgDel));
+    renderAt(+$('chat-t').value);
+  }
+
+  function tick(m, t) {
+    if (m.read !== null && t >= m.read) return '<span class="tick read">✓✓</span>';
+    if (m.delivered !== null && t >= m.delivered) return '<span class="tick">✓✓</span>';
+    if (m.ack !== null && t >= m.ack) return '<span class="tick">✓</span>';
+    if (m.ack === null && !$('chat-outbox').checked && t >= m.attempts[0] + 2) return '<span class="tick" style="color: var(--bad)">❗ failed</span>';
+    return '<span class="tick">🕓</span>';
+  }
+
+  function renderAt(t) {
+    $('chat-t-out').textContent = t.toFixed(1) + ' s';
+    var bob = $('chat-bob').value;
+    $('chat-a-net').textContent = Math.round(+$('chat-loss').value) + '% loss';
+    $('chat-b-state').textContent = bob === 'fg' ? 'chat open' : bob === 'bg' ? (t < 12 ? 'in background' : 'chat open') : (t < 10 ? 'no signal' : 'chat open');
+    $('chat-a').innerHTML = R.msgs.filter(function (m) { return t >= m.sentAt; }).map(function (m) { return '<div class="bubble me">' + SD.esc(m.text) + tick(m, t) + '</div>'; }).join('');
+    $('chat-srv').innerHTML = R.stored.filter(function (r) { return t >= r.at; }).map(function (r) { return '<div class="row"' + (r.dup ? ' style="color: var(--bad)"' : '') + '>#' + r.seq + ' ' + r.id + (r.dup ? ' dup' : '') + '</div>'; }).join('') || '<span class="muted">empty</span>';
+    var chatOpen = bob === 'fg' || (bob === 'bg' && t >= 12) || (bob === 'off' && t >= 10);
+    $('chat-notif').innerHTML = bob === 'bg' && t < 12 ? R.notifs.filter(function (n) { return t >= n.t; }).slice(-2).map(function (n) { return '<div class="notif">🔔 Alice: ' + SD.esc(n.text) + '</div>'; }).join('') : '';
+    $('chat-b').innerHTML = chatOpen ? R.bobView.filter(function (v) { return t >= v.shown; }).map(function (v) { return '<div class="bubble them' + (v.rec.dup ? ' dup' : '') + '">' + SD.esc(v.rec.text) + '</div>'; }).join('') : '';
+    $('chat-log').innerHTML = R.log.filter(function (e) { return e.t <= t; }).map(function (e) { return '<div class="' + e.cls + '">' + e.t.toFixed(1).padStart(4, ' ') + 's  ' + SD.esc(e.text) + '</div>'; }).join('');
+  }
+
+  ['chat-loss', 'chat-bob', 'chat-dedupe', 'chat-outbox'].forEach(function (id) { $(id).addEventListener('input', recompute); });
+  $('chat-t').addEventListener('input', function () { renderAt(+this.value); });
+  $('chat-reseed').addEventListener('click', function () { seed = (seed * 31 + 7) % 10007; recompute(); });
+  $('chat-play').addEventListener('click', function () {
+    clearInterval(playing);
+    var slider = $('chat-t'), t = 0;
+    if (SD.reducedMotion()) { slider.value = 20; renderAt(20); return; }
+    playing = setInterval(function () {
+      t = Math.min(20, t + 0.2); slider.value = t; renderAt(t);
+      if (t >= 20) clearInterval(playing);
+    }, 80);
+  });
+  recompute();
+
+  SD.quiz('#quiz-17', {
+    questions: [
+      {
+        q: 'Alice\'s message reached the server but the ack was lost. She retries. What prevents Bob from seeing it twice?',
+        options: ['TCP', 'A client-generated message id the server dedupes on', 'Push notifications', 'Read receipts'],
+        answer: 1,
+        explain: 'Same id → same stored message and seq. Receivers also insert-or-ignore by id.'
+      },
+      {
+        q: 'What should define message order in a conversation?',
+        options: ['Each phone\'s clock', 'A server-assigned per-conversation sequence number', 'Arrival order at the recipient', 'Alphabetical message ids'],
+        answer: 1,
+        explain: 'One authority for order; device clocks drift and arrival order varies.'
+      },
+      {
+        q: 'Bob\'s phone was offline for hours. How does he get every message?',
+        options: ['From the push notifications', 'Sync from his last seen sequence number when he reconnects', 'Alice resends them', 'He can\'t'],
+        answer: 1,
+        explain: 'Push is best-effort; cursor-based sync is the guarantee.'
+      },
+      {
+        q: 'Where does the chat screen read messages from?',
+        options: ['Directly from the WebSocket', 'The local database, which socket, push and sync all write to', 'The push payloads', 'A REST call on every render'],
+        answer: 1,
+        explain: 'Single source of truth on the device; the network only feeds it.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>20 · Case Study: Offline-First Notes App — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .devices { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s-3); margin-top: var(--s-4); }
+    @media (max-width: 680px) { .devices { grid-template-columns: 1fr; } }
+    .devices label { font-size: var(--fs-sm); font-weight: 650; display: block; margin-bottom: 4px; }
+    .devices textarea, .base-box { width: 100%; min-height: 120px; font-family: var(--font-mono); font-size: 13px; padding: var(--s-2); border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); color: var(--text); resize: vertical; box-sizing: border-box; }
+    .base-box { min-height: 0; white-space: pre-wrap; background: var(--surface-2); color: var(--text-2); }
+    .dev-a { border-left: 4px solid #2563eb !important; } .dev-b { border-left: 4px solid #db2777 !important; } .dev-c { border-left: 4px solid #059669 !important; }
+    .merged { font-family: var(--font-mono); font-size: 13px; white-space: pre-wrap; padding: var(--s-3); border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); margin-top: var(--s-3); min-height: 60px; }
+    .merged .ia { color: #2563eb; font-weight: 700; background: color-mix(in srgb, #2563eb 12%, transparent); }
+    .merged .ib { color: #db2777; font-weight: 700; background: color-mix(in srgb, #db2777 12%, transparent); }
+    .merged .ic { color: #059669; font-weight: 700; background: color-mix(in srgb, #059669 12%, transparent); }
+    .merged .del { color: var(--bad); text-decoration: line-through; opacity: 0.7; }
+    .copies { margin-top: var(--s-2); font-size: var(--fs-sm); }
+    .copies pre { font-size: 12px; margin: 4px 0 var(--s-2); padding: var(--s-2); background: var(--surface-2); border-radius: var(--radius-sm); white-space: pre-wrap; }
+  </style>
+</head>
+<body data-root="../" data-lesson="20">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>A notes app (Apple Notes, Notion, Bear, Google Keep) must open instantly, work on a plane, and sync across phone, tablet and laptop. The hard question is what happens when <strong>the same note was edited on two devices while both were offline</strong>. Lesson 07 introduced last-write-wins and merging; this case study builds a full sync engine and shows how text CRDTs merge edits character by character.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">📝</span>
+      <div><span class="title">Analogy: three people editing printed copies</span>
+        <p>Three colleagues each take a printout of the same agenda home and scribble changes. Next day you could keep only the last person's copy (last-write-wins), staple all three together and let someone sort it out (conflict copies), or merge every scribble into one clean version, because each change says exactly where it goes ("after the word 'milk'"). That last approach is what a CRDT does automatically.</p>
+      </div>
+    </div>
+
+    <h3>Requirements</h3>
+    <ul>
+      <li><strong>Functional</strong>: create, edit, delete, search notes; folders/tags; attachments (images, PDFs); sync across devices; share a note with others.</li>
+      <li><strong>Non-functional</strong>: everything works offline; no edit is ever silently lost; devices converge to the same content; sync is incremental and cheap; search works on device; optional end-to-end encryption.</li>
+    </ul>
+
+    <h3>Sync engine design</h3>
+    <ul>
+      <li><strong>Local DB is the source of truth</strong>: notes table plus a <strong>change log</strong> (outbox) of operations, each with a note id, a device id and a <strong>hybrid logical clock</strong> (HLC) timestamp: wall clock + counter, so ordering survives skewed device clocks.</li>
+      <li><strong>Push</strong>: upload unsent operations in batches (idempotent by operation id). <strong>Pull</strong>: <code>GET /changes?since=cursor</code> returns operations from other devices; apply them and store the new cursor.</li>
+      <li><strong>Per-field strategy</strong>: title, folder, pinned → last-write-wins per field by HLC (small values, conflicts rare). Body text → a sequence CRDT (Yjs/Yrs, Automerge) so concurrent edits merge. Deletes → tombstones (a deleted flag that syncs), garbage-collected later.</li>
+      <li><strong>Attachments</strong>: content-addressed (hash as the key), uploaded separately in the background; the note only stores the hash, so duplicates and retries are free.</li>
+      <li><strong>Search</strong>: an on-device full-text index (SQLite FTS5 / Core Spotlight), updated when notes change.</li>
+    </ul>
+
+    <h3>Evolution: 1K → 1M → 100M users</h3>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Stage</th><th>Backend</th><th>Client</th></tr></thead>
+        <tbody>
+          <tr><td>1K</td><td>REST CRUD with <code>updated_at</code>; whole-note last-write-wins; conflicts saved as copies</td><td>Local DB + outbox, full re-sync on login</td></tr>
+          <tr><td>1M</td><td>Change log per user with cursors; CRDT updates stored and compacted into snapshots; attachments in object storage + CDN</td><td>HLC timestamps, per-field LWW + text CRDT, background sync, FTS search</td></tr>
+          <tr><td>100M</td><td>Partition by user/workspace; real-time collaboration servers for shared notes (WebSocket relay of CRDT updates); E2EE where the server stores only encrypted updates</td><td>Shared sync core (often Rust, via UniFFI/FFI) for identical merge logic on iOS, Android, desktop and web</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">CRDTs guarantee convergence, not meaning</span>
+        <p>Every device ends up with the same text, but if one person changes "3pm" to "4pm" and another to "3:30pm", the merged result can be "4:30pm": consistent, and wrong. For structured fields (times, prices, statuses) use LWW or explicit conflict UI; reserve text CRDTs for prose.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 250" role="img" aria-label="Each device has an editor, a local database and a change log. A sync engine pushes local operations to the sync service and pulls other devices' operations since its cursor. The service appends operations to a per-user log, compacts them into snapshots, and stores attachments by hash in object storage.">
+        <rect class="device" x="8" y="14" width="250" height="222"/>
+        <text class="device-label" x="22" y="34">Phone (any device)</text>
+        <g class="node ui" transform="translate(24,46)"><rect width="100" height="40" rx="8"/><text x="50" y="15">Editor</text><text class="sub" x="50" y="30">typing → ops</text></g>
+        <g class="node localdb" transform="translate(140,46)"><rect width="104" height="40" rx="8"/><text x="52" y="15">Local DB</text><text class="sub" x="52" y="30">notes · CRDT · FTS</text></g>
+        <g class="node queue" transform="translate(24,118)"><rect width="220" height="40" rx="8"/><text x="110" y="15">Change log (outbox)</text><text class="sub" x="110" y="30">op id · device · HLC</text></g>
+        <g class="node repo" transform="translate(24,184)"><rect width="220" height="40" rx="8"/><text x="110" y="15">Sync engine</text><text class="sub" x="110" y="30">push ops · pull since cursor · merge</text></g>
+        <path class="edge" d="M124 66 H138" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M74 86 V116" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M134 158 V182" marker-end="url(#sd-arrow)"/>
+
+        <g class="node api" transform="translate(330,100)"><rect width="150" height="54" rx="9"/><text x="75" y="18">Sync service</text><text class="sub" x="75" y="34">append-only op log</text><text class="sub" x="75" y="47">per user · cursors</text></g>
+        <path class="edge" d="M244 200 C 290 200, 300 150, 328 136" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="300" y="210">push / pull</text>
+        <g class="node localdb" transform="translate(540,60)"><rect width="160" height="40" rx="8"/><text x="80" y="15">Op log + snapshots</text><text class="sub" x="80" y="30">compacted CRDT state</text></g>
+        <g class="node storage" transform="translate(540,150)"><rect width="160" height="40" rx="8"/><text x="80" y="15">Attachments</text><text class="sub" x="80" y="30">key = sha256(content)</text></g>
+        <path class="edge" d="M480 116 L538 86" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M480 140 L538 164" marker-end="url(#sd-arrow)"/>
+        <g class="node ui ghost" transform="translate(330,190)"><rect width="150" height="40" rx="8"/><text x="75" y="15">Tablet · Laptop</text><text class="sub" x="75" y="30">same engine</text></g>
+        <path class="edge dashed" d="M405 190 V156" marker-end="url(#sd-arrow)"/>
+      </svg>
+      <div class="legend" data-items="ui localdb queue repo api storage"></div>
+      <figcaption>Figure 1 — Every device records operations locally, then exchanges them through an append-only log; merging happens on each device with the same deterministic rules.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Three devices start from the same note, go offline, and each edits it. <strong>Type in the boxes</strong> to make your own edits, then compare how each strategy syncs them. Device C edited last.</p>
+
+    <div class="sim" id="notes-sim">
+      <div class="sim-head"><h3>Three devices, one note, no network</h3><span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="notes-ex1">Shopping list</button>
+        <button type="button" class="btn btn-sm" id="notes-ex2">Same word, two edits</button></div>
+      <div class="sim-body">
+        <div class="ctl"><span class="ctl-label">Sync strategy</span>
+          <div class="seg" id="notes-mode" role="group" aria-label="Sync strategy">
+            <button type="button" data-v="lww" aria-pressed="false">Last write wins</button>
+            <button type="button" data-v="copies" aria-pressed="false">Conflict copies</button>
+            <button type="button" data-v="crdt" aria-pressed="true">Text CRDT</button>
+          </div>
+        </div>
+        <div style="margin-top: var(--s-3)"><span class="ctl-label">Original (synced before going offline)</span><div class="base-box" id="notes-base"></div></div>
+        <div class="devices">
+          <div><label for="notes-a">📱 Device A · phone (edited 09:00)</label><textarea id="notes-a" class="dev-a" spellcheck="false"></textarea></div>
+          <div><label for="notes-b">📟 Device B · tablet (edited 09:05)</label><textarea id="notes-b" class="dev-b" spellcheck="false"></textarea></div>
+          <div><label for="notes-c">💻 Device C · laptop (edited 09:10)</label><textarea id="notes-c" class="dev-c" spellcheck="false"></textarea></div>
+        </div>
+        <div style="margin-top: var(--s-3)"><span class="ctl-label">After sync, every device shows</span><div class="merged" id="notes-out" aria-live="polite"></div><div class="copies" id="notes-copies"></div></div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Devices whose edits survive</span><span class="stat-value" id="notes-kept">—</span></div>
+          <div class="stat"><span class="stat-label">Characters lost</span><span class="stat-value" id="notes-lost">—</span></div>
+          <div class="stat"><span class="stat-label">Manual work for the user</span><span class="stat-value" id="notes-manual" style="font-size: var(--fs-base)">—</span></div>
+          <div class="stat"><span class="stat-label">All devices converge</span><span class="stat-value" id="notes-conv">—</span></div>
+        </div>
+        <p class="muted" id="notes-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+        <p class="muted" style="font-size: var(--fs-sm); margin: 0">The CRDT here works like real sequence CRDTs for this case: each device's edit is turned into "insert after character X" and "delete character Y" operations against the shared original. Deletes win, concurrent inserts at the same spot are ordered by device id, so every device computes the same result in any sync order. <span class="ia" style="color:#2563eb">A</span> / <span style="color:#db2777">B</span> / <span style="color:#059669">C</span> colours show whose insert it was; struck text was deleted.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Two layers: a sync engine that exchanges operations with hybrid logical clocks and per-field last-write-wins (Kotlin, Dart), and a text CRDT for note bodies, using Automerge (Swift, TypeScript). The JavaScript tab is a tiny working sequence CRDT.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="SyncEngine.kt" data-note="Room tables: notes, ops (outbox), sync_state (cursor). Text bodies would use a CRDT library (e.g. a Yrs/Automerge core via JNI/UniFFI); fields shown here use LWW.">
+        /** Hybrid logical clock: survives devices whose wall clocks are wrong. */
+        class Hlc(private val deviceId: String, private var wall: Long = 0, private var counter: Int = 0) {
+            @Synchronized fun now(): String {
+                val t = System.currentTimeMillis()
+                if (t > wall) { wall = t; counter = 0 } else counter++
+                return "%015d-%05d-%s".format(wall, counter, deviceId)      // sortable as a string
+            }
+            @Synchronized fun observe(remote: String) {                      // keep ahead of anything we've seen
+                val (w, c) = remote.split("-").let { it[0].toLong() to it[1].toInt() }
+                if (w > wall || (w == wall && c > counter)) { wall = w; counter = c }
+            }
+        }
+
+        data class Op(val id: String, val noteId: String, val field: String, val value: String?, val hlc: String)
+
+        class SyncEngine(private val db: NotesDb, private val api: SyncApi, private val hlc: Hlc) {
+
+            suspend fun setField(noteId: String, field: String, value: String?) = db.withTransaction {
+                val op = Op(UUID.randomUUID().toString(), noteId, field, value, hlc.now())
+                db.ops.insert(op)                  // outbox
+                apply(op)                          // local DB updated immediately
+            }
+
+            suspend fun sync() {
+                api.push(db.ops.unsent()).also { db.ops.markSent(it.acceptedIds) }    // idempotent by op id
+                val page = api.pull(since = db.syncState.cursor())
+                db.withTransaction {
+                    page.ops.forEach { hlc.observe(it.hlc); apply(it) }
+                    db.syncState.setCursor(page.nextCursor)
+                }
+            }
+
+            /** Per-field last-write-wins: the higher HLC wins, on every device, in any order. */
+            private suspend fun apply(op: Op) {
+                val current = db.fieldClock(op.noteId, op.field)
+                if (current == null || op.hlc > current) db.writeField(op.noteId, op.field, op.value, op.hlc)
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="NoteBody.swift" data-note="automerge-swift: the note body is an Automerge text object. Save the bytes in the local DB; exchange incremental changes with the server.">
+        import Automerge
+
+        final class NoteBody {
+            private(set) var doc: Document
+            private let text: ObjId
+
+            init(saved: Data?) throws {
+                if let saved {
+                    doc = try Document(saved)
+                    guard case .Object(let id, .Text) = try doc.get(obj: .ROOT, key: "body") else { throw NoteError.corrupt }
+                    text = id
+                } else {
+                    doc = Document()
+                    text = try doc.putObject(obj: .ROOT, key: "body", ty: .Text)
+                }
+            }
+
+            var string: String { (try? doc.text(obj: text)) ?? "" }
+
+            /// Called from the editor with the changed range: records an insert/delete operation.
+            func edit(at position: Int, deleting count: Int, inserting value: String) throws {
+                try doc.spliceText(obj: text, start: UInt64(position), delete: Int64(count), value: value)
+            }
+
+            /// Merge another device's version: deterministic, order-independent.
+            func merge(_ otherBytes: Data) throws {
+                try doc.merge(other: try Document(otherBytes))
+            }
+
+            func save() -> Data { doc.save() }        // store in SQLite; sync incremental changes in production
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="sync_engine.dart" data-note="drift tables for notes, ops and cursor. The same HLC + per-field LWW rules as the Kotlin tab; the body CRDT could come from a shared Rust core via flutter_rust_bridge.">
+        class Hlc {
+          Hlc(this.deviceId);
+          final String deviceId;
+          int _wall = 0, _counter = 0;
+
+          String now() {
+            final t = DateTime.now().millisecondsSinceEpoch;
+            if (t > _wall) { _wall = t; _counter = 0; } else { _counter++; }
+            return '${_wall.toString().padLeft(15, '0')}-${_counter.toString().padLeft(5, '0')}-$deviceId';
+          }
+
+          void observe(String remote) {
+            final parts = remote.split('-');
+            final w = int.parse(parts[0]), c = int.parse(parts[1]);
+            if (w > _wall || (w == _wall && c > _counter)) { _wall = w; _counter = c; }
+          }
+        }
+
+        class SyncEngine {
+          SyncEngine(this.db, this.api, this.hlc);
+          final NotesDb db;
+          final SyncApi api;
+          final Hlc hlc;
+
+          Future<void> setField(String noteId, String field, String? value) => db.transaction(() async {
+            final op = Op(id: const Uuid().v4(), noteId: noteId, field: field, value: value, hlc: hlc.now());
+            await db.insertOp(op);
+            await _apply(op);
+          });
+
+          Future<void> sync() async {
+            final accepted = await api.push(await db.unsentOps());
+            await db.markSent(accepted);
+            final page = await api.pull(since: await db.cursor());
+            await db.transaction(() async {
+              for (final op in page.ops) { hlc.observe(op.hlc); await _apply(op); }
+              await db.setCursor(page.nextCursor);
+            });
+          }
+
+          Future<void> _apply(Op op) async {
+            final current = await db.fieldClock(op.noteId, op.field);
+            if (current == null || op.hlc.compareTo(current) > 0) await db.writeField(op);
+          }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="noteBody.ts" data-note="React Native with @automerge/automerge (WASM build). Yjs is a popular alternative with editor bindings.">
+        import * as A from '@automerge/automerge';
+
+        type Note = { title: string; body: string };
+
+        export function createNote(title: string): A.Doc<Note> {
+          return A.from<Note>({ title, body: '' });
+        }
+
+        // Editor reports a change: insert/delete at a position → a CRDT operation
+        export function editBody(doc: A.Doc<Note>, pos: number, del: number, text: string): A.Doc<Note> {
+          return A.change(doc, (d) => { A.splice(d, ['body'], pos, del, text); });
+        }
+
+        // Merging is deterministic: A.merge(x, y) and A.merge(y, x) give the same document.
+        export function mergeFromServer(local: A.Doc<Note>, remoteBytes: Uint8Array): A.Doc<Note> {
+          return A.merge(local, A.load<Note>(remoteBytes));
+        }
+
+        export const persist = (doc: A.Doc<Note>): Uint8Array => A.save(doc); // store in SQLite / MMKV
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="tiny-crdt.js" data-run>
+        // A minimal sequence CRDT (RGA-style): every character has a unique id = [lamport counter, device]
+        // and remembers which character it was inserted after.
+        const newer = (a, b) => b.id[0] - a.id[0] || (a.id[1] < b.id[1] ? 1 : -1);  // higher counter first
+        function insertAfter(doc, after, ch, id) { doc.push({ id, after, ch, deleted: false }); }
+        function del(doc, id) { const c = doc.find((x) => x.id.join() === id.join()); if (c) c.deleted = true; }
+        function render(doc) {
+          const kids = {};
+          for (const c of doc) (kids[c.after?.join() ?? 'root'] ??= []).push(c);
+          for (const k in kids) kids[k].sort(newer);       // same rule on every device → same order
+          let out = '';
+          const walk = (key) => (kids[key] ?? []).forEach((c) => { if (!c.deleted) out += c.ch; walk(c.id.join()); });
+          walk('root');
+          return out;
+        }
+
+        // Shared original "cat": ids [1,'S'], [2,'S'], [3,'S']
+        const base = [];
+        'cat'.split('').forEach((ch, i) => insertAfter(base, i ? [i, 'S'] : null, ch, [i + 1, 'S']));
+
+        const phone = structuredClone(base), laptop = structuredClone(base);
+        insertAfter(phone, [3, 'S'], 's', [4, 'A']);                       // phone:  "cats"
+        del(laptop, [1, 'S']); insertAfter(laptop, null, 'b', [4, 'B']);   // laptop: "bat"
+
+        // Merge = union of all characters by id; a delete anywhere wins
+        const merged = base.map((c) => ({ ...c }));
+        for (const d of [phone, laptop]) for (const c of d) {
+          const m = merged.find((x) => x.id.join() === c.id.join());
+          if (m) m.deleted ||= c.deleted; else merged.push({ ...c });
+        }
+        console.log('phone :', render(phone));
+        console.log('laptop:', render(laptop));
+        console.log('merged:', render(merged), '← both edits kept, same result on every device');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Strategy</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Whole-record last-write-wins</td><td>Settings, single-device data, rarely edited records</td><td>Text edited on several devices</td><td>Trivial</td><td>Silently loses edits</td></tr>
+          <tr><td>Per-field LWW with HLC</td><td>Structured fields (title, folder, flags)</td><td>Long text bodies</td><td>Simple, rarely conflicts, robust to clock skew</td><td>Same-field concurrent edits still pick one</td></tr>
+          <tr><td>Conflict copies</td><td>File-based sync, binary formats</td><td>Frequent multi-device edits</td><td>Nothing lost</td><td>Users must merge by hand; clutter</td></tr>
+          <tr><td>Text CRDT (Yjs, Automerge)</td><td>Notes, documents, real-time collaboration</td><td>Values where merged meaning matters (prices, times)</td><td>Automatic merge, offline and real-time, converges</td><td>Metadata overhead, library size, needs compaction</td></tr>
+          <tr><td>Server-authoritative OT (Google Docs style)</td><td>Always-online collaborative editors</td><td>Offline-first mobile</td><td>Compact, proven</td><td>Needs a central server to transform operations</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What does "offline-first" mean for a notes app?</summary>
+      <div class="answer"><p>The app reads and writes only to its local database; the UI never waits for the network. A sync engine exchanges changes with the server in the background whenever possible. Being offline is a normal state, not an error.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why not use device timestamps to decide which edit wins?</summary>
+      <div class="answer"><p>Device clocks drift and can be set wrong (by minutes or years), so a device with a fast clock would always win. Hybrid logical clocks combine wall time with a counter and advance past any timestamp they've seen, giving a consistent order that respects causality.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you handle deletes in a sync system?</summary>
+      <div class="answer"><p>Soft delete with a tombstone (deleted = true with an HLC) that syncs like any other change, so devices that were offline learn about it and don't resurrect the note. Decide delete-vs-edit conflicts explicitly (e.g. edit after delete restores it). Garbage-collect tombstones after all devices have synced past them.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What is a CRDT and why does it suit mobile?</summary>
+      <div class="answer"><p>A conflict-free replicated data type is a data structure whose replicas can be updated independently and merged in any order to the same result. That matches mobile perfectly: devices edit offline, sync whenever, possibly via different paths, and still converge without a central coordinator.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> A user's notes database has grown to 500 MB of CRDT history. What do you do?</summary>
+      <div class="answer"><p>Compact: periodically snapshot the current state and drop history that all devices have acknowledged (track per-device version vectors), keep only recent operations for incremental sync, store large attachments outside the CRDT by hash, load documents lazily (only open notes), and choose a library with efficient encoding (Yjs/Yrs and Automerge 2 compress history heavily).</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-20"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Offline-first: local DB as truth, an operation log, background push/pull with cursors.</li>
+      <li>Order with hybrid logical clocks, not raw device time.</li>
+      <li>Per-field LWW for structured data; text CRDTs for note bodies; tombstones for deletes.</li>
+      <li>CRDTs converge in any order, but merged meaning can still be wrong; choose per field.</li>
+      <li>At scale: compaction, attachments by hash, and a shared sync core across platforms.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Three devices, one note
+     ------------------------------------------------------------------------
+     diff(base, edited) via LCS → for each base character: kept or deleted;
+     for each gap between base characters (0 … n): the text inserted there.
+     Strategies:
+       lww    → the note becomes device C's text (latest edit time)
+       copies → C's text wins; A and B (if changed) are saved as
+                "conflicted copy" notes for the user to merge by hand
+       crdt   → keep base char unless any device deleted it; at each gap,
+                concatenate inserts in device order A, B, C (deterministic
+                tie-break), so the result is identical in any sync order.
+     ======================================================================== */
+  var EXAMPLES = {
+    list: { base: 'Shopping list\n- milk\n- eggs\n- coffee', a: 'Shopping list\n- milk\n- eggs\n- coffee\n- bread', b: 'Shopping list\n- oat milk\n- eggs\n- coffee', c: 'Shopping list\n- milk\n- coffee' },
+    word: { base: 'Team sync: Friday at 3pm in room 2', a: 'Team sync: Friday at 4pm in room 2', b: 'Team sync: Friday at 3:30pm in room 2', c: 'Team sync: Friday at 3pm in room 5' }
+  };
+  var DEV = ['a', 'b', 'c'];
+  var base = '';
+  function $(id) { return document.getElementById(id); }
+  function seg(id) { return document.querySelector('#' + id + ' button[aria-pressed="true"]').getAttribute('data-v'); }
+
+  // LCS-based character diff: returns { keep: bool[n], ins: string[n+1] }
+  function diff(a, b) {
+    var n = a.length, m = b.length, dp = [];
+    for (var i = 0; i <= n; i++) { dp.push(new Uint16Array(m + 1)); }
+    for (i = n - 1; i >= 0; i--) for (var j = m - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    var keep = new Array(n).fill(false), ins = new Array(n + 1).fill('');
+    i = 0; j = 0;
+    while (i < n && j < m) {
+      if (a[i] === b[j]) { keep[i] = true; i++; j++; }
+      else if (dp[i + 1][j] >= dp[i][j + 1]) i++;     // delete a[i]
+      else { ins[i] += b[j]; j++; }                     // insert b[j] before a[i]
+    }
+    while (j < m) { ins[n] += b[j]; j++; }
+    return { keep: keep, ins: ins };
+  }
+
+  // syncOrder = the order devices' changes arrive. Concurrent inserts at the same spot are
+  // ordered by device id, NOT by arrival, which is what makes every replica identical.
+  function crdtMerge(syncOrder) {
+    var order = syncOrder.slice().sort();
+    var diffs = {}; syncOrder.forEach(function (d) { diffs[d] = diff(base, $('notes-' + d).value); });
+    var html = '', text = '', deleted = '';
+    for (var g = 0; g <= base.length; g++) {
+      order.forEach(function (d) {
+        var s = diffs[d].ins[g];
+        if (s) { html += '<span class="i' + d + '">' + SD.esc(s) + '</span>'; text += s; }
+      });
+      if (g < base.length) {
+        var gone = DEV.some(function (d) { return !diffs[d].keep[g]; });
+        if (gone) { html += '<span class="del">' + SD.esc(base[g]) + '</span>'; deleted += base[g]; }
+        else { html += SD.esc(base[g]); text += base[g]; }
+      }
+    }
+    return { html: html, text: text, diffs: diffs };
+  }
+
+  function changed(d) { return $('notes-' + d).value !== base; }
+
+  function render() {
+    var mode = seg('notes-mode');
+    $('notes-base').textContent = base;
+    var vals = {}; DEV.forEach(function (d) { vals[d] = $('notes-' + d).value; });
+    var changedDevs = DEV.filter(changed);
+    var out = $('notes-out'), copies = $('notes-copies');
+    copies.innerHTML = '';
+    var kept, lost = 0, manual, conv = true;
+
+    // characters each device added or removed relative to base
+    var crdt = crdtMerge(DEV);
+    function editSize(d) {
+      var df = crdt.diffs[d], n = df.ins.join('').length;
+      df.keep.forEach(function (k) { if (!k) n++; });
+      return n;
+    }
+    var winner = changedDevs.length ? changedDevs[changedDevs.length - 1] : 'c';
+
+    if (mode === 'lww') {
+      out.textContent = vals[winner];
+      kept = changedDevs.length ? 1 : 0;
+      changedDevs.forEach(function (d) { if (d !== winner) lost += editSize(d); });
+      manual = 'none (but data silently lost)';
+    } else if (mode === 'copies') {
+      out.textContent = vals[winner];
+      changedDevs.filter(function (d) { return d !== winner; }).forEach(function (d) {
+        copies.appendChild(SD.h('div', {}, [SD.h('strong', { text: '📄 "' + base.split('\n')[0] + ' (conflicted copy from device ' + d.toUpperCase() + ')"' }), SD.h('pre', { text: vals[d] })]));
+      });
+      kept = changedDevs.length;
+      manual = changedDevs.length > 1 ? 'merge ' + changedDevs.length + ' versions by hand' : 'none';
+    } else {
+      out.innerHTML = crdt.html || '<span class="muted">(empty)</span>';
+      kept = changedDevs.length;
+      manual = 'none';
+      // convergence: try every sync order and compare
+      var orders = [['a', 'b', 'c'], ['c', 'a', 'b'], ['b', 'c', 'a'], ['c', 'b', 'a']];
+      conv = orders.every(function (o) { return crdtMerge(o).text === crdt.text; });
+    }
+
+    SD.setStat('notes-kept', kept + ' of ' + changedDevs.length, kept === changedDevs.length ? 'ok' : 'bad');
+    SD.setStat('notes-lost', String(lost), lost ? 'bad' : 'ok');
+    SD.setStat('notes-manual', manual, manual.indexOf('none') === 0 && !lost ? 'ok' : 'warn');
+    SD.setStat('notes-conv', conv ? 'yes' : 'no', conv ? 'ok' : 'bad');
+
+    var notes = [];
+    if (mode === 'lww' && lost) notes.push('Device C edited last, so its version replaced everything. ' + changedDevs.filter(function (d) { return d !== winner; }).map(function (d) { return d.toUpperCase(); }).join(' and ') + '\'s edits are gone, and nobody is told.');
+    if (mode === 'copies' && changedDevs.length > 1) notes.push('Nothing is lost, but the user now has ' + changedDevs.length + ' versions of the note and must compare them by hand. That\'s fine once a year, and annoying every day.');
+    if (mode === 'crdt') {
+      notes.push('Every edit survives and every device computes this exact text, whichever device syncs first.');
+      // did two devices touch the same spot of the original?
+      var touched = {};
+      DEV.forEach(function (d) {
+        var df = crdt.diffs[d], mine = {};
+        df.keep.forEach(function (k, i) { if (!k) mine[i] = 1; });
+        df.ins.forEach(function (x, g) { if (x) { mine[g - 1] = 1; mine[g] = 1; } });
+        Object.keys(mine).forEach(function (i) { touched[i] = (touched[i] || 0) + 1; });
+      });
+      var overlap = Object.keys(touched).some(function (i) { return touched[i] > 1; });
+      if (overlap) notes.push('But two devices edited the same spot: the merge keeps both changes side by side, which can produce something nobody wrote (look closely at the coloured part). Converged, yet possibly wrong. For values like times or prices use LWW or a conflict prompt.');
+    }
+    $('notes-note').textContent = notes.join(' ');
+  }
+
+  function load(ex) {
+    base = EXAMPLES[ex].base;
+    DEV.forEach(function (d) { $('notes-' + d).value = EXAMPLES[ex][d]; });
+    render();
+  }
+
+  document.querySelectorAll('#notes-mode button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('#notes-mode button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+      render();
+    });
+  });
+  DEV.forEach(function (d) { $('notes-' + d).addEventListener('input', render); });
+  $('notes-ex1').addEventListener('click', function () { load('list'); });
+  $('notes-ex2').addEventListener('click', function () { load('word'); });
+  load('list');
+
+  SD.quiz('#quiz-20', {
+    questions: [
+      {
+        q: 'Two devices edit the same note offline. With whole-note last-write-wins, what happens?',
+        options: ['Both edits are merged', 'The later save replaces the earlier device\'s edits without telling anyone', 'Sync fails', 'The note is duplicated'],
+        answer: 1,
+        explain: 'LWW is simple but silently loses data for concurrently edited text.'
+      },
+      {
+        q: 'What property makes CRDTs a good fit for offline mobile sync?',
+        options: ['They are encrypted', 'Replicas merged in any order end up identical, without a central coordinator', 'They are small', 'They need no storage'],
+        answer: 1,
+        explain: 'Convergence regardless of sync order or path.'
+      },
+      {
+        q: 'Why use a hybrid logical clock instead of the device clock?',
+        options: ['It\'s faster', 'Device clocks drift or are wrong; an HLC gives a consistent order that respects causality', 'Stores require it', 'It saves battery'],
+        answer: 1,
+        explain: 'HLC = wall time + counter, always advancing past timestamps it has seen.'
+      },
+      {
+        q: 'Which field is a poor fit for a text CRDT merge?',
+        options: ['The note body', 'A meeting time like "3pm"', 'A long description', 'Comments'],
+        answer: 1,
+        explain: 'Merging characters of two different times can produce a value nobody entered.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

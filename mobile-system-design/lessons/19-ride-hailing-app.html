@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>19 · Case Study: Ride-Hailing App — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .map-svg { display: block; width: 100%; height: auto; margin-top: var(--s-4); border: 1px solid var(--border); border-radius: var(--radius); background: color-mix(in srgb, var(--surface-2) 70%, var(--surface)); }
+  </style>
+</head>
+<body data-root="../" data-lesson="19">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>"Design Uber" on mobile is two apps around one live object: the <strong>trip</strong>. The driver app streams its location for hours without killing the battery; the rider app shows a car gliding smoothly along the road even though it only hears from the driver every few seconds; and both apps must agree on the trip's state (requested, accepted, arriving, on trip, completed) through dropped connections and app restarts.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🗺️</span>
+      <div><span class="title">Analogy: a flight tracker</span>
+        <p>Flight tracking sites don't get a position every millisecond; they get one every few seconds and animate the plane along its known route in between. If updates stop, the plane keeps moving at its last speed for a bit (dead reckoning), then shows "estimated". Updating more often looks a little better and costs much more.</p>
+      </div>
+    </div>
+
+    <h3>Requirements</h3>
+    <ul>
+      <li><strong>Functional</strong>: rider requests a ride, sees nearby cars and ETA, gets matched, watches the driver approach, trip, payment, rating. Driver goes online, receives offers, navigates, streams location.</li>
+      <li><strong>Non-functional</strong>: location fresh within a few seconds; smooth map; driver battery lasts a shift; trip state survives crashes and network loss; correct even when two drivers accept at once; privacy for location data.</li>
+    </ul>
+
+    <h3>Client design</h3>
+    <ul>
+      <li><strong>Driver location</strong>: fused location provider / Core Location with an <em>automotive</em> activity type; interval adapted to state (offline: none; online and idle: 10–15 s; en route to pickup or on trip: 2–5 s), plus a distance filter. Android requires a <strong>foreground service</strong> with a visible notification; iOS needs background location mode and "Always" permission justification.</li>
+      <li><strong>Sending</strong>: batch points when connectivity is poor, send the latest on reconnect (old points are only useful for the trip's distance record, which can upload later in bulk).</li>
+      <li><strong>Rider map</strong>: receive driver updates over a socket (lesson 10), <strong>snap to road</strong>, and <strong>interpolate</strong> the marker between updates along the route, rotating by bearing; extrapolate briefly if updates stop, then show a "reconnecting" state.</li>
+      <li><strong>Trip state machine</strong> on the server is the truth; clients render the state they receive and re-fetch it on launch/reconnect. Commands (accept, start, end) carry idempotency keys and are validated against the current state (two accepts → one wins, the other gets "already taken").</li>
+    </ul>
+
+    <h3>Evolution: 1K → 1M → 100M users</h3>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Stage</th><th>Backend</th><th>Client</th></tr></thead>
+        <tbody>
+          <tr><td>1K</td><td>Postgres + PostGIS, drivers poll for offers, riders poll for driver location</td><td>Fixed 5 s updates, simple marker jumps</td></tr>
+          <tr><td>1M</td><td>In-memory geo index (Redis GEO, H3/geohash cells) for nearby drivers, WebSockets for live location, matching service, trip service with a state machine and event log</td><td>Adaptive intervals, interpolation + snap-to-road, offline-tolerant trip state</td></tr>
+          <tr><td>100M</td><td>City-partitioned services, location ingestion via a stream (Kafka) at hundreds of thousands of writes/s, ML ETAs and pricing, multi-region</td><td>Per-device battery tuning, map tile caching, predictive pre-loading of routes, low-end device modes</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 260" role="img" aria-label="Driver app sends location through a foreground service to the location ingest service, which updates a geo index of H3 cells. The matching service queries the index for nearby drivers when a rider requests. The trip service owns the state machine and pushes updates to both apps over WebSockets; the rider app interpolates the driver marker.">
+        <rect class="device" x="8" y="14" width="170" height="232"/>
+        <text class="device-label" x="22" y="34">Driver app</text>
+        <g class="node external" transform="translate(22,48)"><rect width="142" height="40" rx="8"/><text x="71" y="15">GPS / fused</text><text class="sub" x="71" y="30">automotive · 3–15 s</text></g>
+        <g class="node queue" transform="translate(22,118)"><rect width="142" height="40" rx="8"/><text x="71" y="15">Foreground service</text><text class="sub" x="71" y="30">batch · send latest</text></g>
+        <g class="node ui" transform="translate(22,190)"><rect width="142" height="36" rx="8"/><text x="71" y="18">Offer / trip screen</text></g>
+        <path class="edge" d="M93 88 V116" marker-end="url(#sd-arrow)"/>
+
+        <g class="node api" transform="translate(230,60)"><rect width="140" height="40" rx="8"/><text x="70" y="15">Location ingest</text><text class="sub" x="70" y="30">stream · validate</text></g>
+        <g class="node cache" transform="translate(230,140)"><rect width="140" height="40" rx="8"/><text x="70" y="15">Geo index</text><text class="sub" x="70" y="30">H3 cells → drivers</text></g>
+        <g class="node api" transform="translate(410,60)"><rect width="130" height="40" rx="8"/><text x="65" y="15">Matching</text><text class="sub" x="65" y="30">nearby · ETA</text></g>
+        <g class="node api" transform="translate(410,140)"><rect width="130" height="50" rx="8"/><text x="65" y="16">Trip service</text><text class="sub" x="65" y="31">state machine</text><text class="sub" x="65" y="44">event log</text></g>
+        <path class="edge" d="M164 138 L228 86" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M300 100 V138" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M370 160 L410 92" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="378" y="128">query</text>
+        <path class="edge" d="M475 100 V138" marker-end="url(#sd-arrow)"/>
+        <path class="edge accent dashed" d="M410 175 C 300 230, 220 230, 166 208" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="290" y="236">offer · state updates</text>
+
+        <rect class="device" x="572" y="14" width="140" height="232"/>
+        <text class="device-label" x="586" y="34">Rider app</text>
+        <g class="node ui" transform="translate(584,60)"><rect width="116" height="50" rx="8"/><text x="58" y="18">Map</text><text class="sub" x="58" y="34">snap + interpolate</text></g>
+        <g class="node state" transform="translate(584,150)"><rect width="116" height="40" rx="8"/><text x="58" y="15">Trip state</text><text class="sub" x="58" y="30">from server</text></g>
+        <path class="edge accent" d="M540 160 C 560 140, 570 110, 582 96" marker-end="url(#sd-arrow-accent)"/>
+        <path class="edge accent" d="M540 170 H582" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="556" y="210">WebSocket</text>
+      </svg>
+      <div class="legend" data-items="ui queue external api cache state"></div>
+      <figcaption>Figure 1 — Locations flow into a geo index for matching; the trip service owns state and streams it to both apps.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>A driver heads to the pickup, stopping twice at traffic lights. The grey line is where the car really is; dots are the GPS fixes the driver app sends; the coloured line is where the rider's map draws the car. Find a setting that looks good <em>and</em> lasts a shift.</p>
+
+    <div class="sim" id="ride-sim">
+      <div class="sim-head"><h3>Location updates vs battery and smoothness</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Send interval <output id="ride-int-out"></output></span><input type="range" id="ride-int" min="0" max="5" value="2"></label>
+          <label class="ctl"><span class="ctl-label">Location accuracy</span>
+            <select id="ride-acc">
+              <option value="5" selected>High (GPS, ±5 m)</option>
+              <option value="25">Balanced (Wi-Fi/cell, ±25 m)</option>
+              <option value="80">Low power (±80 m)</option>
+            </select></label>
+          <div class="ctl"><span class="ctl-label">Rider's map draws</span>
+            <div class="seg" id="ride-draw" role="group" aria-label="Rider map rendering">
+              <button type="button" data-v="jump" aria-pressed="false">Latest fix</button>
+              <button type="button" data-v="interp" aria-pressed="true">Snap + predict + ease</button>
+            </div>
+          </div>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="ride-adapt" checked> Adaptive: don't send while stopped (distance filter)</label>
+          </div>
+        </div>
+        <svg class="map-svg" id="ride-svg" viewBox="0 0 720 330" role="img" aria-label="Map with the true route, GPS fixes and the rider's rendered path"></svg>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Avg error on rider map</span><span class="stat-value" id="ride-err">—</span></div>
+          <div class="stat"><span class="stat-label">Biggest marker jump</span><span class="stat-value" id="ride-jump">—</span></div>
+          <div class="stat"><span class="stat-label">Driver battery / hour</span><span class="stat-value" id="ride-bat">—</span></div>
+          <div class="stat"><span class="stat-label">Updates sent / hour</span><span class="stat-value" id="ride-sent">—</span></div>
+          <div class="stat"><span class="stat-label">Data / 8 h shift</span><span class="stat-value" id="ride-data">—</span></div>
+          <div class="stat"><span class="stat-label">Server writes (1M drivers)</span><span class="stat-value" id="ride-srv">—</span></div>
+        </div>
+        <p class="muted" id="ride-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+        <p class="muted" style="font-size: var(--fs-sm); margin: 0">Model: car at 36 km/h with two 15 s stops; GPS error is random per fix; network delay 1 s. Battery: high-accuracy GPS ≈ 6%/h when kept on (intervals ≤ 10 s), radio ≈ 5%/h if it never sleeps (10 s tail), screen not included. Illustrative values.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Driver side: request location with the right priority, interval and distance filter, from a context the OS allows to run in the background. The JavaScript tab shows the rider-side trick: interpolating the marker along the road between updates.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="DriverLocationService.kt" data-note="Foreground service of type location (Android 14+ requires foregroundServiceType=&quot;location&quot; and the FOREGROUND_SERVICE_LOCATION permission).">
+        class DriverLocationService : LifecycleService() {
+            private val fused by lazy { LocationServices.getFusedLocationProviderClient(this) }
+            private val sender by lazy { LocationSender(api, scope = lifecycleScope) }
+
+            override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                super.onStartCommand(intent, flags, startId)
+                startForeground(NOTIF_ID, onlineNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+                lifecycleScope.launch { tripState.collect { requestUpdates(it) } }   // adapt to state
+                return START_STICKY
+            }
+
+            @SuppressLint("MissingPermission")
+            private fun requestUpdates(state: DriverState) {
+                fused.removeLocationUpdates(callback)
+                val (intervalMs, priority) = when (state) {
+                    DriverState.Offline -> return
+                    DriverState.Idle -> 15_000L to Priority.PRIORITY_BALANCED_POWER_ACCURACY
+                    DriverState.ToPickup, DriverState.OnTrip -> 4_000L to Priority.PRIORITY_HIGH_ACCURACY
+                }
+                val request = LocationRequest.Builder(priority, intervalMs)
+                    .setMinUpdateDistanceMeters(10f)            // don't report while stopped at a light
+                    .setMaxUpdateDelayMillis(intervalMs * 3)    // allow batching to save power
+                    .build()
+                fused.requestLocationUpdates(request, callback, Looper.getMainLooper())
+            }
+
+            private val callback = object : LocationCallback() {
+                override fun onLocationResult(result: LocationResult) {
+                    sender.enqueue(result.locations.map { it.toPoint() })  // send latest now, history later in bulk
+                }
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="DriverLocation.swift" data-note="Enable Background Modes → Location updates; explain 'Always' use in Info.plist. Show the blue status bar indicator while online.">
+        import CoreLocation
+
+        final class DriverLocation: NSObject, CLLocationManagerDelegate {
+            private let manager = CLLocationManager()
+            var onPoints: (([CLLocation]) -> Void)?
+
+            override init() {
+                super.init()
+                manager.delegate = self
+                manager.activityType = .automotiveNavigation        // lets iOS optimise for roads
+                manager.allowsBackgroundLocationUpdates = true
+                manager.showsBackgroundLocationIndicator = true
+                manager.pausesLocationUpdatesAutomatically = false  // drivers stop often but must stay visible
+            }
+
+            func apply(_ state: DriverState) {
+                switch state {
+                case .offline:
+                    manager.stopUpdatingLocation()
+                case .idle:
+                    manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+                    manager.distanceFilter = 50
+                    manager.startUpdatingLocation()
+                case .toPickup, .onTrip:
+                    manager.desiredAccuracy = kCLLocationAccuracyBest
+                    manager.distanceFilter = 10                       // metres; nothing sent while stopped
+                    manager.startUpdatingLocation()
+                }
+            }
+
+            func locationManager(_ m: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+                onPoints?(locations.filter { $0.horizontalAccuracy >= 0 && $0.horizontalAccuracy < 50 })
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="driver_location.dart" data-note="geolocator. On Android pass ForegroundNotificationConfig so updates continue in the background.">
+        import 'package:geolocator/geolocator.dart';
+
+        Stream<Position> driverPositions(DriverState state) {
+          final onTrip = state == DriverState.toPickup || state == DriverState.onTrip;
+          final settings = defaultTargetPlatform == TargetPlatform.android
+              ? AndroidSettings(
+                  accuracy: onTrip ? LocationAccuracy.high : LocationAccuracy.medium,
+                  distanceFilter: onTrip ? 10 : 50,
+                  intervalDuration: Duration(seconds: onTrip ? 4 : 15),
+                  foregroundNotificationConfig: const ForegroundNotificationConfig(
+                    notificationTitle: 'You are online',
+                    notificationText: 'Sharing your location with riders',
+                    enableWakeLock: true,
+                  ),
+                )
+              : AppleSettings(
+                  accuracy: onTrip ? LocationAccuracy.bestForNavigation : LocationAccuracy.medium,
+                  activityType: ActivityType.automotiveNavigation,
+                  distanceFilter: onTrip ? 10 : 50,
+                  pauseLocationUpdatesAutomatically: false,
+                  showBackgroundLocationIndicator: true,
+                );
+          return Geolocator.getPositionStream(locationSettings: settings);
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="driverLocation.ts" data-note="React Native with expo-location + expo-task-manager (background task). Libraries like react-native-background-geolocation add motion detection and batching.">
+        import * as Location from 'expo-location';
+        import * as TaskManager from 'expo-task-manager';
+
+        const TASK = 'driver-location';
+
+        TaskManager.defineTask(TASK, async ({ data, error }) => {
+          if (error) return;
+          const { locations } = data as { locations: Location.LocationObject[] };
+          await locationSender.enqueue(locations);          // latest now, history in bulk later
+        });
+
+        export async function applyDriverState(state: 'offline' | 'idle' | 'toPickup' | 'onTrip') {
+          if (await Location.hasStartedLocationUpdatesAsync(TASK)) await Location.stopLocationUpdatesAsync(TASK);
+          if (state === 'offline') return;
+          const onTrip = state !== 'idle';
+          await Location.startLocationUpdatesAsync(TASK, {
+            accuracy: onTrip ? Location.Accuracy.BestForNavigation : Location.Accuracy.Balanced,
+            timeInterval: onTrip ? 4000 : 15000,
+            distanceInterval: onTrip ? 10 : 50,
+            activityType: Location.ActivityType.AutomotiveNavigation,
+            pausesUpdatesAutomatically: false,
+            showsBackgroundLocationIndicator: true,
+            foregroundService: { notificationTitle: 'You are online', notificationBody: 'Sharing your location' },
+          });
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="interpolate.js" data-run>
+        // Rider side: animate the marker along the route between two updates instead of jumping.
+        const route = [[0, 0], [400, 0], [400, 300]];                 // metres
+        const segLen = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+        function pointAt(s) {                                         // position at distance s along the route
+          for (let i = 1; i < route.length; i++) {
+            const L = segLen(route[i - 1], route[i]);
+            if (s <= L) { const f = s / L; return route[i - 1].map((v, k) => Math.round(v + (route[i][k] - v) * f)); }
+            s -= L;
+          }
+          return route.at(-1);
+        }
+        // Updates arrive every 5 s: car was at s=350 m, now at s=400+50 m (it turned the corner).
+        const from = 350, to = 450;
+        for (let frame = 0; frame <= 5; frame++) {
+          const s = from + (to - from) * frame / 5;                   // spread over the 5 s until the next update
+          console.log(`t=${frame}s  s=${s}m  marker at`, pointAt(s));
+        }
+        console.log('A straight-line lerp would cut the corner through buildings; following the route does not.');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Decision</th><th>Option A</th><th>Option B</th><th>Guidance</th></tr></thead>
+        <tbody>
+          <tr><td>Update interval</td><td>1–2 s</td><td>10–15 s</td><td>Adaptive by state: frequent near pickup and on trip, sparse when idle; distance filter when stopped.</td></tr>
+          <tr><td>Accuracy</td><td>High (GPS)</td><td>Balanced (Wi-Fi/cell)</td><td>High for active trips; balanced is enough for "nearby cars" while idle.</td></tr>
+          <tr><td>Rider rendering</td><td>Jump to each fix</td><td>Snap + interpolate (+ short extrapolation)</td><td>Interpolation adds about one interval of lag but looks smooth and stays on roads.</td></tr>
+          <tr><td>Geo index</td><td>DB spatial query (PostGIS)</td><td>In-memory cells (H3/geohash, Redis GEO)</td><td>In-memory cells for high write rates; DB for history and analytics.</td></tr>
+          <tr><td>Trip state</td><td>Client-driven</td><td>Server state machine + events</td><td>Server owns it; clients send idempotent commands and render what the server says.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How often should the driver app send its location?</summary>
+      <div class="answer"><p>It depends on state: nothing when offline, every 10–15 s (balanced accuracy) when idle for the nearby-cars map and matching, every 2–5 s with high accuracy when heading to pickup or on trip, with a distance filter so a stopped car sends nothing. Batch when connectivity is poor and send the latest point first.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How does the rider see a smoothly moving car with updates every few seconds?</summary>
+      <div class="answer"><p>Snap each update to the road network, then animate the marker along the route from the previous to the new position over the expected interval, rotating to the bearing. If an update is late, extrapolate a little using speed and heading, then show a stale indicator.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you find the nearest available drivers quickly?</summary>
+      <div class="answer"><p>Index driver positions in cells (H3 hexagons or geohash prefixes) held in memory, keyed by cell → set of available drivers, updated on every location write. A query looks up the rider's cell and its neighbours (k-ring), filters by availability and vehicle type, then ranks by road ETA rather than straight-line distance.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Two drivers tap "Accept" for the same ride. What happens?</summary>
+      <div class="answer"><p>The trip service applies state transitions atomically (conditional update or a single-writer per trip): the first accept moves the trip from offered to accepted; the second sees the state already changed and gets "ride no longer available". Offers can also be sent to one driver at a time with a timeout to avoid races.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> The driver app's battery drain is the top complaint. How do you approach it?</summary>
+      <div class="answer"><p>Measure per state (Battery Historian, Energy Log, field telemetry): GPS duty cycle, radio wake-ups, screen brightness, CPU from map rendering. Then adapt intervals and accuracy to state, use distance filters and activity recognition, batch uploads, reduce socket heartbeats, cap map frame rate, prefer dark map styles on OLED, and stop high-accuracy GPS the moment a trip ends. Remember most drivers charge in the car, so also make sure charging plus navigation doesn't overheat the phone.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-19"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Adapt location interval and accuracy to the driver's state; use distance filters.</li>
+      <li>Background location needs a foreground service (Android) and background mode with clear justification (iOS).</li>
+      <li>Rider maps snap to roads and interpolate between updates instead of jumping.</li>
+      <li>An in-memory cell index (H3/geohash) makes nearby-driver queries fast at high write rates.</li>
+      <li>The server owns the trip state machine; clients send idempotent commands and render its state.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Location updates vs battery and smoothness
+     ------------------------------------------------------------------------
+     Route (metres): a city path of 1,600 m. Car at 10 m/s with 15 s stops at
+     s = 400 and s = 1,100. Every `interval` s the driver app takes a fix =
+     true position + Gaussian noise (σ = accuracy). Adaptive mode skips fixes
+     while stopped (distance filter). Fixes reach the rider 1 s later.
+     Rider rendering:
+       jump   → marker sits on the latest raw fix
+       interp → fixes snapped to the route; the app predicts the current
+                position from the last two fixes (speed along the route) and
+                eases the marker toward it, so it stays on the road and smooth
+     Error = distance between drawn and true position, sampled every 0.25 s.
+     ======================================================================== */
+  var INTERVALS = [1, 2, 4, 8, 15, 30];
+  var ROUTE = [[0, 0], [400, 0], [400, 300], [800, 300], [800, 500], [1100, 500]];
+  var SPEED = 10, STOPS = [[400, 15], [1100, 15]], LAT = 1;
+  var segs = [], LEN = 0;
+  for (var i = 1; i < ROUTE.length; i++) { var l = Math.hypot(ROUTE[i][0] - ROUTE[i - 1][0], ROUTE[i][1] - ROUTE[i - 1][1]); segs.push({ a: ROUTE[i - 1], b: ROUTE[i], len: l, s0: LEN }); LEN += l; }
+  var DURATION = LEN / SPEED + STOPS.reduce(function (a, s) { return a + s[1]; }, 0);
+  function $(id) { return document.getElementById(id); }
+  function seg(id) { return document.querySelector('#' + id + ' button[aria-pressed="true"]').getAttribute('data-v'); }
+
+  function sAt(t) {               // distance along route at time t, with stops
+    var s = 0, clock = 0;
+    for (var k = 0; k <= STOPS.length; k++) {
+      var target = k < STOPS.length ? STOPS[k][0] : LEN, travel = (target - s) / SPEED;
+      if (t <= clock + travel) return s + (t - clock) * SPEED;
+      clock += travel; s = target;
+      if (k < STOPS.length) { if (t <= clock + STOPS[k][1]) return s; clock += STOPS[k][1]; }
+    }
+    return LEN;
+  }
+  function pointAt(s) {
+    s = Math.max(0, Math.min(LEN, s));
+    for (var k = 0; k < segs.length; k++) {
+      var g = segs[k];
+      if (s <= g.s0 + g.len) { var f = (s - g.s0) / g.len; return [g.a[0] + (g.b[0] - g.a[0]) * f, g.a[1] + (g.b[1] - g.a[1]) * f]; }
+    }
+    return ROUTE[ROUTE.length - 1].slice();
+  }
+  function snap(p) {               // project onto the route → distance along it
+    var best = { d: Infinity, s: 0 };
+    segs.forEach(function (g) {
+      var dx = g.b[0] - g.a[0], dy = g.b[1] - g.a[1];
+      var f = Math.max(0, Math.min(1, ((p[0] - g.a[0]) * dx + (p[1] - g.a[1]) * dy) / (g.len * g.len)));
+      var q = [g.a[0] + dx * f, g.a[1] + dy * f], d = Math.hypot(p[0] - q[0], p[1] - q[1]);
+      if (d < best.d) best = { d: d, s: g.s0 + f * g.len };
+    });
+    return best.s;
+  }
+
+  function simulate(interval, acc, draw, adapt) {
+    var rng = SD.rng(21), fixes = [], lastSentS = -1;
+    for (var t = 0; t <= DURATION + 0.001; t += interval) {
+      var s = sAt(t);
+      if (adapt && lastSentS >= 0 && Math.abs(s - lastSentS) < 10) continue; // stopped: distance filter
+      var p = pointAt(s), noisy = [p[0] + rng.normal(0, acc), p[1] + rng.normal(0, acc)];
+      fixes.push({ t: t, recv: t + LAT, p: noisy, s: snap(noisy) });
+      lastSentS = s;
+    }
+    var drawn = [], errSum = 0, n = 0, maxJump = 0, prev = null, dispS = null;
+    for (var tt = 0; tt <= DURATION + LAT; tt += 0.25) {
+      var k = -1;
+      for (var j = 0; j < fixes.length; j++) if (fixes[j].recv <= tt) k = j;
+      if (k < 0) continue;
+      var pos;
+      if (draw === 'jump') pos = fixes[k].p;
+      else {
+        // predict where the car is now from the last two snapped fixes, then ease toward it
+        var cur = fixes[k], before = k > 0 ? fixes[k - 1] : cur;
+        var vEst = k > 0 && cur.t > before.t ? Math.max(0, (cur.s - before.s) / (cur.t - before.t)) : 0;
+        var ahead = Math.min(tt - cur.t, interval * 1.5);                 // don't extrapolate forever
+        var target = cur.s + vEst * ahead;
+        dispS = dispS === null ? target : dispS + (target - dispS) * Math.min(1, 0.25 / 0.75);
+        pos = pointAt(dispS);
+      }
+      var truth = pointAt(sAt(Math.min(tt, DURATION)));
+      errSum += Math.hypot(pos[0] - truth[0], pos[1] - truth[1]); n++;
+      if (prev) maxJump = Math.max(maxJump, Math.hypot(pos[0] - prev[0], pos[1] - prev[1]));
+      prev = pos; drawn.push(pos);
+    }
+    var sendsPerHour = fixes.length / DURATION * 3600;
+    var gpsOn = acc <= 5 ? (interval <= 10 ? 6 : 6 * 10 / interval + 0.5) : acc <= 25 ? 2 : 0.6;
+    var radio = 5 * Math.min(1, 10 / (3600 / Math.max(sendsPerHour, 1)));
+    return { fixes: fixes, drawn: drawn, err: errSum / n, maxJump: maxJump, sendsPerHour: sendsPerHour, battery: gpsOn + radio + 1 };
+  }
+
+  function render() {
+    var interval = INTERVALS[+$('ride-int').value], acc = +$('ride-acc').value, draw = seg('ride-draw'), adapt = $('ride-adapt').checked;
+    $('ride-int-out').textContent = 'every ' + interval + ' s';
+    var r = simulate(interval, acc, draw, adapt);
+    var sc = 0.6, ox = 30, oy = 15, X = function (p) { return (ox + p[0] * sc).toFixed(1); }, Y = function (p) { return (oy + p[1] * sc).toFixed(1); };
+    var s = '';
+    // blocks (decoration)
+    for (var bx = 0; bx < 1150; bx += 100) for (var by = -50; by < 550; by += 100) s += '<rect x="' + (ox + bx * sc + 6) + '" y="' + (oy + by * sc + 6) + '" width="' + (100 * sc - 12) + '" height="' + (100 * sc - 12) + '" rx="3" fill="var(--surface-3)" opacity="0.5"/>';
+    s += '<polyline points="' + ROUTE.map(function (p) { return X(p) + ',' + Y(p); }).join(' ') + '" fill="none" stroke="var(--border-strong)" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" opacity="0.6"/>';
+    s += '<polyline points="' + ROUTE.map(function (p) { return X(p) + ',' + Y(p); }).join(' ') + '" fill="none" stroke="var(--text-3)" stroke-width="2" stroke-dasharray="2 4"/>';
+    r.fixes.forEach(function (f) {
+      s += '<circle cx="' + X(f.p) + '" cy="' + Y(f.p) + '" r="' + Math.max(2, acc * sc) + '" fill="var(--c-external)" opacity="0.10"/>';
+      s += '<circle cx="' + X(f.p) + '" cy="' + Y(f.p) + '" r="2.5" fill="var(--c-external)"/>';
+    });
+    s += '<polyline points="' + r.drawn.map(function (p) { return X(p) + ',' + Y(p); }).join(' ') + '" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linejoin="round"/>';
+    STOPS.forEach(function (st) { var p = pointAt(st[0]); s += '<text x="' + (+X(p) + 8) + '" y="' + (+Y(p) - 8) + '" font-size="11" fill="var(--text-2)">🚦 15 s</text>'; });
+    var start = pointAt(0), end = pointAt(LEN);
+    s += '<text x="' + X(start) + '" y="' + (+Y(start) - 6) + '" font-size="12">🚗</text><text x="' + (+X(end) - 6) + '" y="' + (+Y(end) - 8) + '" font-size="12">📍 pickup</text>';
+    s += '<g font-size="11" fill="var(--text-2)"><text x="440" y="40">┅ true route</text><text x="440" y="56" fill="var(--c-external)">● GPS fixes sent (halo = accuracy)</text><text x="440" y="72" fill="var(--accent)">━ what the rider sees</text></g>';
+    $('ride-svg').innerHTML = s;
+
+    SD.setStat('ride-err', Math.round(r.err) + ' m', r.err > 60 ? 'bad' : r.err > 25 ? 'warn' : 'ok');
+    SD.setStat('ride-jump', Math.round(r.maxJump) + ' m', r.maxJump > 60 ? 'bad' : r.maxJump > 15 ? 'warn' : 'ok');
+    SD.setStat('ride-bat', SD.fmt.pct(r.battery / 100, 1), r.battery > 10 ? 'bad' : r.battery > 6 ? 'warn' : 'ok');
+    SD.setStat('ride-sent', SD.fmt.num(r.sendsPerHour, 0));
+    SD.setStat('ride-data', SD.fmt.bytes(r.sendsPerHour * 8 * 450));
+    SD.setStat('ride-srv', SD.fmt.num(1e6 * r.sendsPerHour / 3600) + ' writes/s', r.sendsPerHour > 1800 ? 'bad' : r.sendsPerHour > 600 ? 'warn' : 'ok');
+
+    var notes = [];
+    if (interval <= 2) notes.push('Very frequent fixes keep GPS and the radio permanently on, and at 1M drivers your ingest has to absorb hundreds of thousands of writes per second.');
+    if (interval >= 15) notes.push('Sparse updates are cheap, but the rider\'s car lags far behind reality and visibly teleports near the pickup, exactly when it matters most.');
+    if (acc >= 25) notes.push('Wi-Fi/cell positioning is fine for "cars nearby" while idle, but on a trip it zigzags across blocks; snapping to the road hides some of it.');
+    if (draw === 'jump') notes.push('Drawing the raw latest fix makes the marker jump, leave the road, and sit a full interval behind. Switch to snap + predict + ease.');
+    else notes.push('Snapping keeps the marker on the road; predicting from the last speed and easing toward it keeps it smooth and close to reality. Watch the traffic lights: the prediction overshoots a little when the car stops.');
+    if (!adapt) notes.push('Without a distance filter the app keeps sending identical points at every red light.');
+    $('ride-note').textContent = notes.join(' ');
+  }
+
+  document.querySelectorAll('#ride-draw button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('#ride-draw button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+      render();
+    });
+  });
+  ['ride-int', 'ride-acc', 'ride-adapt'].forEach(function (id) { $(id).addEventListener('input', render); });
+  render();
+
+  SD.quiz('#quiz-19', {
+    questions: [
+      {
+        q: 'What\'s the best location strategy for a driver who is online but waiting for a ride?',
+        options: ['High accuracy every second', 'Balanced accuracy every 10–15 s with a distance filter', 'No location at all', 'Only when the app is open'],
+        answer: 1,
+        explain: 'Enough for matching and the nearby-cars map without draining the battery.'
+      },
+      {
+        q: 'How does the rider\'s map avoid a jumping car marker?',
+        options: ['Ask for 10 updates per second', 'Snap updates to the road and interpolate along the route between them', 'Hide the car', 'Use a bigger marker'],
+        answer: 1,
+        explain: 'Smooth motion along the road with roughly one interval of lag.'
+      },
+      {
+        q: 'What lets an Android driver app keep receiving location with the screen off?',
+        options: ['A WorkManager job every 15 min', 'A foreground service of type location with a visible notification', 'Silent push', 'A wake lock alone'],
+        answer: 1,
+        explain: 'Background location for ongoing tasks requires a foreground service.'
+      },
+      {
+        q: 'Which structure makes "find drivers near me" fast with constant location writes?',
+        options: ['A full table scan', 'An in-memory cell index (H3 / geohash)', 'Sorting by driver id', 'Client-side search'],
+        answer: 1,
+        explain: 'Look up the rider\'s cell and its neighbours, then rank by ETA.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

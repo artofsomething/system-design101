@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>21 · Case Study: E-Commerce App and Checkout — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .outcomes { display: grid; gap: 6px; margin-top: var(--s-4); }
+    .oc-row { display: grid; grid-template-columns: 230px 1fr 90px; gap: var(--s-2); align-items: center; font-size: var(--fs-sm); }
+    .oc-bar { height: 18px; border-radius: 5px; background: var(--surface-3); overflow: hidden; }
+    .oc-bar > span { display: block; height: 100%; transition: width 250ms ease; }
+    .oc-row .n { font-family: var(--font-mono); text-align: right; }
+    @media (max-width: 560px) { .oc-row { grid-template-columns: 130px 1fr 70px; } }
+    .trace { font-family: var(--font-mono); font-size: 12px; margin-top: var(--s-3); padding: var(--s-2) var(--s-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--code-bg); line-height: 1.6; }
+    .trace .bad { color: var(--bad); } .trace .ok { color: var(--ok); } .trace .warn { color: var(--warn); }
+  </style>
+</head>
+<body data-root="../" data-lesson="21">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Browsing a shop is a feed problem (lesson 18). <strong>Checkout</strong> is where mobile gets dangerous: the user taps "Pay" in a train, the request reaches the server and the card is charged, but the response never comes back. Did it work? The app doesn't know; the user taps again. Without the right design, that's a double charge, an angry review and a support ticket. This case study is about making money movement <em>safe to retry</em>.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🧾</span>
+      <div><span class="title">Analogy: a numbered order slip</span>
+        <p>At a busy counter you hand over an order slip with a number on it. If you're not sure the cashier heard you, you ask again <em>with the same slip number</em>, and the cashier says "already rung up, here's your receipt" instead of charging you twice. The idempotency key is that slip number, and the app must reuse it for every retry of the same purchase.</p>
+      </div>
+    </div>
+
+    <h3>Requirements</h3>
+    <ul>
+      <li><strong>Functional</strong>: browse and search, product pages, cart synced across devices (guest cart merged at sign-in), checkout with saved cards/Apple Pay/Google Pay, order history and tracking, push for order updates.</li>
+      <li><strong>Non-functional</strong>: never charge twice, never lose a paid order, clear status even on flaky networks, correct prices and stock at checkout, PCI scope kept minimal (card data never touches your servers), fast product pages.</li>
+    </ul>
+
+    <h3>Checkout design</h3>
+    <ul>
+      <li><strong>Cart</strong>: server-side cart keyed by user (or a guest id), mirrored locally for instant UI; merge on sign-in; re-validate prices, stock and promotions at checkout (prices on the device may be stale).</li>
+      <li><strong>Idempotency key</strong>: the app creates one UUID <em>per checkout attempt</em> (not per tap), persists it with the pending order so it survives an app restart, and sends it on every retry: <code>Idempotency-Key: 7f3c…</code>. The server stores the result for that key and returns it again instead of charging again.</li>
+      <li><strong>Payment</strong> through a payment provider SDK (Stripe, Adyen, Braintree; Apple Pay/Google Pay sheets): card details go straight to the provider, 3-D Secure challenges are handled by the SDK. The server creates the payment intent; the provider's <strong>webhook</strong> is the source of truth for "paid".</li>
+      <li><strong>Order state machine</strong>: <code>created → payment_pending → paid → fulfilled</code> (or <code>failed</code> / <code>refunded</code>). The app shows the state from the server and polls/listens after a timeout instead of guessing.</li>
+      <li><strong>Unknown outcome</strong>: on a timeout, never show "failed". Show "Confirming payment…", query <code>GET /checkout/{key}</code>, and retry with the same key only if the server never saw it.</li>
+      <li><strong>Digital goods</strong> (subscriptions, coins, premium features) must use StoreKit / Google Play Billing in most cases. Validate receipts server-side, handle server notifications (App Store Server Notifications, Play Real-time Developer Notifications), and acknowledge Play purchases within 3 days or they're refunded.</li>
+    </ul>
+
+    <h3>Evolution: 1K → 1M → 100M users</h3>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Stage</th><th>Backend</th><th>Client</th></tr></thead>
+        <tbody>
+          <tr><td>1K</td><td>Monolith + Postgres, a payment provider's hosted checkout, idempotency keys from day one</td><td>Local cart, provider SDK sheet, order list from the API</td></tr>
+          <tr><td>1M</td><td>Cart, catalog, order and payment services; webhooks into a queue; inventory reservations with expiry; search index; CDN for images</td><td>Persisted pending checkout, status polling, Apple Pay/Google Pay, push for order updates</td></tr>
+          <tr><td>100M</td><td>Multi-region, flash-sale protection (queues, rate limits, pre-reserved stock), fraud scoring, payment routing across providers, reconciliation jobs</td><td>Waiting-room UX for drops, offline browsing cache, A/B tested checkout (lesson 13)</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 260" role="img" aria-label="The app sends POST checkout with an idempotency key. The order service looks up the key: if new, it creates the order, reserves stock and creates a payment intent with the provider, storing the result under the key. The provider confirms through a webhook which marks the order paid. A retry with the same key returns the stored result. After a timeout, the app checks the status by key.">
+        <rect class="device" x="8" y="20" width="180" height="220"/>
+        <text class="device-label" x="22" y="42">App</text>
+        <g class="node ui" transform="translate(24,58)"><rect width="148" height="40" rx="8"/><text x="74" y="15">Checkout screen</text><text class="sub" x="74" y="30">Pay · "Confirming…"</text></g>
+        <g class="node localdb" transform="translate(24,130)"><rect width="148" height="40" rx="8"/><text x="74" y="15">Pending checkout</text><text class="sub" x="74" y="30">key 7f3c… (persisted)</text></g>
+        <g class="node external" transform="translate(24,190)"><rect width="148" height="36" rx="8"/><text x="74" y="18">Payment SDK sheet</text></g>
+        <path class="edge" d="M98 98 V128" marker-end="url(#sd-arrow)"/>
+
+        <g class="node api" transform="translate(260,60)"><rect width="170" height="60" rx="9"/><text x="85" y="18">Order service</text><text class="sub" x="85" y="34">key seen? → stored result</text><text class="sub" x="85" y="48">else create · reserve · pay</text></g>
+        <g class="node localdb" transform="translate(260,160)"><rect width="170" height="40" rx="8"/><text x="85" y="15">idempotency_keys</text><text class="sub" x="85" y="30">key → order id + response</text></g>
+        <path class="edge" d="M172 72 L258 84" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="215" y="66">POST /checkout · Idempotency-Key</text>
+        <path class="edge" d="M345 120 V158" marker-end="url(#sd-arrow)"/>
+        <path class="edge accent dashed" d="M258 108 C 220 120, 200 140, 174 146" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="220" y="152">GET /checkout/{key}</text>
+
+        <g class="node external" transform="translate(510,60)"><rect width="190" height="44" rx="8"/><text x="95" y="17">Payment provider</text><text class="sub" x="95" y="33">intent · 3-D Secure · capture</text></g>
+        <g class="node queue" transform="translate(510,150)"><rect width="190" height="44" rx="8"/><text x="95" y="17">Webhook → queue</text><text class="sub" x="95" y="33">payment_succeeded (source of truth)</text></g>
+        <path class="edge" d="M430 82 H508" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M605 104 V148" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M510 172 C 470 172, 460 120, 432 108" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="470" y="206">order → paid · push to app</text>
+        <path class="edge dashed" d="M172 208 C 300 250, 520 250, 560 196" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="360" y="252">card data goes to the provider only</text>
+      </svg>
+      <div class="legend" data-items="ui localdb api external queue"></div>
+      <figcaption>Figure 1 — One idempotency key per checkout makes every retry safe; the provider's webhook, not the app, decides that an order is paid.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>10,000 people tap "Pay" on a connection that sometimes drops a request or its response. Choose how the app handles keys, timeouts and retries, and count the outcomes. Below is one example run.</p>
+
+    <div class="sim" id="pay-sim">
+      <div class="sim-head"><h3>"Pay" on a dropping connection</h3><span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="pay-trace-btn">↻ Another example</button></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Requests that get lost <output id="pay-p-out"></output></span><input type="range" id="pay-p" min="0" max="60" step="5" value="20"></label>
+          <label class="ctl"><span class="ctl-label">Idempotency key</span>
+            <select id="pay-key">
+              <option value="none">None</option>
+              <option value="tap">New key on every tap (common bug)</option>
+              <option value="attempt" selected>One key per checkout, persisted</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">User after a timeout</span>
+            <select id="pay-user">
+              <option value="patient">Waits for the app</option>
+              <option value="impatient" selected>Taps "Pay" again</option>
+            </select></label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="pay-retry" checked> App retries once automatically after a timeout</label>
+            <label class="check"><input type="checkbox" id="pay-status" checked> On timeout, show "Confirming…" and check status by key</label>
+          </div>
+        </div>
+        <div class="outcomes" id="pay-out"></div>
+        <div class="trace" id="pay-trace" aria-live="polite"></div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Double charges</span><span class="stat-value" id="pay-dbl">—</span></div>
+          <div class="stat"><span class="stat-label">Charged, but app said failed</span><span class="stat-value" id="pay-ghost">—</span></div>
+          <div class="stat"><span class="stat-label">Support tickets (est.)</span><span class="stat-value" id="pay-tickets">—</span></div>
+          <div class="stat"><span class="stat-label">Refund cost (avg order €60)</span><span class="stat-value" id="pay-cost">—</span></div>
+        </div>
+        <p class="muted" id="pay-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+        <p class="muted" style="font-size: var(--fs-sm); margin: 0">Model: each request is lost with the chosen probability, half before reaching the server (nothing happens) and half on the way back (the server already charged). Status checks can be lost too. Support tickets ≈ every double charge + 60% of "charged but app said failed".</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The client checkout flow: create and persist one key per checkout, send it on every attempt, treat a timeout as "unknown" and resolve it by asking the server. The last tab is the server's idempotency check.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="CheckoutViewModel.kt" data-note="The key lives in the pending_checkout table (Room), so process death or an app restart reuses it.">
+        sealed interface CheckoutUi {
+            data object Idle : CheckoutUi
+            data object Paying : CheckoutUi
+            data object Confirming : CheckoutUi                 // outcome unknown: never say "failed" here
+            data class Paid(val orderId: String) : CheckoutUi
+            data class Failed(val reason: String) : CheckoutUi  // only when the server says so
+        }
+
+        class CheckoutViewModel(private val api: CheckoutApi, private val pending: PendingCheckoutDao) : ViewModel() {
+            val ui = MutableStateFlow<CheckoutUi>(CheckoutUi.Idle)
+
+            fun pay(cartId: String) = viewModelScope.launch {
+                if (ui.value is CheckoutUi.Paying || ui.value is CheckoutUi.Confirming) return@launch // ignore double taps
+                val key = pending.keyFor(cartId) ?: UUID.randomUUID().toString().also { pending.save(cartId, it) }
+                ui.value = CheckoutUi.Paying
+                ui.value = attempt(cartId, key, retriesLeft = 1)
+            }
+
+            private suspend fun attempt(cartId: String, key: String, retriesLeft: Int): CheckoutUi = try {
+                val result = api.checkout(cartId, idempotencyKey = key)      // header: Idempotency-Key
+                pending.clear(cartId)
+                result.toUi()
+            } catch (e: IOException) {                                         // timeout / connection lost
+                ui.value = CheckoutUi.Confirming
+                when (val status = runCatching { api.status(key) }.getOrNull()) {
+                    null -> if (retriesLeft > 0) attempt(cartId, key, retriesLeft - 1) else CheckoutUi.Confirming
+                    is CheckoutStatus.NotFound -> if (retriesLeft > 0) attempt(cartId, key, retriesLeft - 1)
+                                                  else CheckoutUi.Failed("Couldn't reach the server. You were not charged.")
+                    else -> status.toUi().also { if (it is CheckoutUi.Paid) pending.clear(cartId) }
+                }
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="CheckoutModel.swift" data-note="URLError timeouts map to 'confirming'. The key is stored in the local DB alongside the cart until the order is resolved.">
+        @MainActor @Observable
+        final class CheckoutModel {
+            enum State { case idle, paying, confirming, paid(orderId: String), failed(String) }
+            private(set) var state: State = .idle
+            private let api: CheckoutAPI
+            private let pending: PendingCheckoutStore
+
+            init(api: CheckoutAPI, pending: PendingCheckoutStore) { self.api = api; self.pending = pending }
+
+            func pay(cartId: String) async {
+                if case .paying = state { return }
+                if case .confirming = state { return }
+                let key = pending.key(for: cartId) ?? pending.createKey(for: cartId)   // one per checkout
+                state = .paying
+                state = await attempt(cartId: cartId, key: key, retriesLeft: 1)
+            }
+
+            private func attempt(cartId: String, key: String, retriesLeft: Int) async -> State {
+                do {
+                    let order = try await api.checkout(cartId: cartId, idempotencyKey: key)
+                    pending.clear(cartId)
+                    return .paid(orderId: order.id)
+                } catch let error as URLError where [.timedOut, .networkConnectionLost, .notConnectedToInternet].contains(error.code) {
+                    state = .confirming
+                    switch try? await api.status(idempotencyKey: key) {
+                    case .some(.paid(let id)): pending.clear(cartId); return .paid(orderId: id)
+                    case .some(.notFound) where retriesLeft > 0, .none where retriesLeft > 0:
+                        return await attempt(cartId: cartId, key: key, retriesLeft: retriesLeft - 1)
+                    case .some(.notFound): return .failed("You were not charged. Please try again.")
+                    default: return .confirming     // keep checking in the background; push will tell us
+                    }
+                } catch {
+                    return .failed(error.localizedDescription)   // e.g. card declined: the server answered
+                }
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="checkout_controller.dart" data-note="Riverpod/Bloc-style controller; the pending key is stored with the cart in drift or shared storage.">
+        class CheckoutController extends StateNotifier<CheckoutState> {
+          CheckoutController(this.api, this.pending) : super(const CheckoutState.idle());
+          final CheckoutApi api;
+          final PendingCheckoutStore pending;
+
+          Future<void> pay(String cartId) async {
+            if (state is Paying || state is Confirming) return;          // ignore double taps
+            final key = await pending.keyFor(cartId) ?? await pending.create(cartId);
+            state = const CheckoutState.paying();
+            state = await _attempt(cartId, key, retriesLeft: 1);
+          }
+
+          Future<CheckoutState> _attempt(String cartId, String key, {required int retriesLeft}) async {
+            try {
+              final order = await api.checkout(cartId, idempotencyKey: key);
+              await pending.clear(cartId);
+              return CheckoutState.paid(order.id);
+            } on TimeoutException catch (_) {
+              return _resolveUnknown(cartId, key, retriesLeft);
+            } on SocketException catch (_) {
+              return _resolveUnknown(cartId, key, retriesLeft);
+            }
+          }
+
+          Future<CheckoutState> _resolveUnknown(String cartId, String key, int retriesLeft) async {
+            state = const CheckoutState.confirming();
+            final status = await api.status(key).catchError((_) => null);
+            if (status is PaidStatus) { await pending.clear(cartId); return CheckoutState.paid(status.orderId); }
+            if (retriesLeft > 0) return _attempt(cartId, key, retriesLeft: retriesLeft - 1);  // same key
+            return status is NotFoundStatus
+                ? const CheckoutState.failed('You were not charged. Please try again.')
+                : const CheckoutState.confirming();
+          }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="useCheckout.ts" data-note="React Native hook; the key is persisted (MMKV/AsyncStorage) per cart until the order resolves.">
+        import { useRef, useState } from 'react';
+        import { v4 as uuid } from 'uuid';
+        import { storage } from './storage';
+        import { api, isNetworkError } from './api';
+
+        type State = { kind: 'idle' | 'paying' | 'confirming' } | { kind: 'paid'; orderId: string } | { kind: 'failed'; message: string };
+
+        export function useCheckout(cartId: string) {
+          const [state, setState] = useState<State>({ kind: 'idle' });
+          const busy = useRef(false);
+
+          const keyFor = () => {
+            const k = storage.getString(`checkout-key:${cartId}`) ?? uuid();
+            storage.set(`checkout-key:${cartId}`, k);          // same key for every retry of this checkout
+            return k;
+          };
+
+          async function attempt(key: string, retriesLeft: number): Promise<State> {
+            try {
+              const order = await api.post('/checkout', { cartId }, { headers: { 'Idempotency-Key': key }, timeout: 15000 });
+              storage.delete(`checkout-key:${cartId}`);
+              return { kind: 'paid', orderId: order.data.id };
+            } catch (e) {
+              if (!isNetworkError(e)) return { kind: 'failed', message: 'Payment declined' };
+              setState({ kind: 'confirming' });
+              const status = await api.get(`/checkout/${key}`).then((r) => r.data).catch(() => null);
+              if (status?.state === 'paid') { storage.delete(`checkout-key:${cartId}`); return { kind: 'paid', orderId: status.orderId }; }
+              if (retriesLeft > 0) return attempt(key, retriesLeft - 1);
+              return status?.state === 'not_found' ? { kind: 'failed', message: 'You were not charged.' } : { kind: 'confirming' };
+            }
+          }
+
+          async function pay() {
+            if (busy.current) return;                           // double-tap guard
+            busy.current = true;
+            setState({ kind: 'paying' });
+            setState(await attempt(keyFor(), 1));
+            busy.current = false;
+          }
+
+          return { state, pay };
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="server-idempotency.js" data-run>
+        // Server: store the response per key; a repeat returns it instead of charging again.
+        const results = new Map();      // in production: a table with a unique key + TTL, written in the same transaction
+        let charges = 0;
+        function checkout(key, amount) {
+          if (key && results.has(key)) return { ...results.get(key), replayed: true };
+          charges++;                    // call the payment provider (also with an idempotency key!)
+          const response = { orderId: 'ord_' + charges, status: 'paid', amount };
+          if (key) results.set(key, response);
+          return response;
+        }
+
+        console.log(checkout('k-123', 60));   // first tap
+        console.log(checkout('k-123', 60));   // retry after a lost response → replayed, no charge
+        console.log(checkout(null, 60));      // no key...
+        console.log(checkout(null, 60));      // ...retry charges again
+        console.log('total charges:', charges);
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Decision</th><th>Option A</th><th>Option B</th><th>Guidance</th></tr></thead>
+        <tbody>
+          <tr><td>Key scope</td><td>Per tap / per request</td><td>Per checkout attempt, persisted</td><td>Per checkout: every retry, auto or manual, even after a restart, is recognised.</td></tr>
+          <tr><td>Timeout UX</td><td>"Payment failed"</td><td>"Confirming payment…" + status check</td><td>Never claim failure when the outcome is unknown; that causes retaps and duplicate orders.</td></tr>
+          <tr><td>Source of truth for "paid"</td><td>The app's response</td><td>Provider webhook</td><td>Webhooks (verified) mark orders paid; the app shows server state.</td></tr>
+          <tr><td>Stock</td><td>Check at add-to-cart</td><td>Reserve at checkout with expiry</td><td>Reserve briefly at checkout; release on timeout; handle oversell for flash sales with queues.</td></tr>
+          <tr><td>Checkout UI</td><td>Custom card form</td><td>Provider sheet / Apple Pay / Google Pay</td><td>Provider UI keeps you out of PCI scope and handles 3-D Secure; wallets convert better.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What is an idempotency key and where does it come from?</summary>
+      <div class="answer"><p>A unique id (UUID) the client generates for one logical operation, such as one checkout, and sends with every attempt. The server records the first result under that key and returns the same result for repeats, so retries can't create a second charge or order. Generate it when the user starts the checkout, persist it, and reuse it until the order is resolved.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> The request timed out. What should the app tell the user?</summary>
+      <div class="answer"><p>That it's confirming the payment, not that it failed. The charge may have succeeded. The app asks the server for the status of that idempotency key; if unknown it retries with the same key; if still unresolved it keeps the order in "pending" and updates via push or polling when the webhook arrives.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you keep card data out of your servers?</summary>
+      <div class="answer"><p>Use the payment provider's SDK or wallet sheets (Apple Pay, Google Pay), which tokenize card data directly with the provider. Your server only sees tokens and payment intent ids. This keeps you in the lightest PCI DSS scope and gives you 3-D Secure and fraud tools.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How should an app sell a premium subscription?</summary>
+      <div class="answer"><p>Through StoreKit 2 / Google Play Billing for digital content (store rules, with some regional and category exceptions). Send purchase tokens/transactions to your server, verify them with Apple/Google, grant entitlements server-side, listen to server notifications for renewals, refunds and cancellations, acknowledge Play purchases, and support restore purchases on new devices.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Design checkout for a limited sneaker drop with 2M users and 10K pairs.</summary>
+      <div class="answer"><p>Don't let 2M requests hit inventory at once: a virtual waiting room assigns queue positions (randomised at start time to remove the advantage of fast networks), admits users at a controlled rate, and gives each admitted user a short-lived reservation token. Inventory is decremented atomically (single-writer counters per SKU/size, or pre-allocated tokens). Checkout uses idempotency keys and the reservation token; reservations expire and return stock. Bots: device attestation (lesson 11), rate limits, risk scoring. The app shows honest queue status and handles reconnects without losing the position.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-21"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>A timeout means "unknown", not "failed".</li>
+      <li>One persisted idempotency key per checkout makes every retry, auto or manual, safe.</li>
+      <li>Resolve unknown outcomes by asking the server for the key's status before retrying.</li>
+      <li>The payment provider's webhook decides "paid"; card data never touches your servers.</li>
+      <li>At scale: reservations, waiting rooms for drops, fraud checks and reconciliation.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     "Pay" on a dropping connection (Monte Carlo, 10,000 checkouts)
+     ------------------------------------------------------------------------
+     A request is lost with probability p: half before the server (nothing
+     happens), half after (server charged, client got no answer).
+     Server: with a key it has seen → returns the stored result, no charge.
+     Flow per checkout:
+       tap 1 → attempt
+         timeout → (status check by key, if on and a key exists)
+                 → (one automatic retry, same key as this tap)
+       still unknown and impatient user → tap 2 (new key if "per tap",
+         same key if "per checkout", no key if none) → same handling
+     Outcomes: charged once & success shown · charged once but app says
+     failed · double charge · not charged (app says failed: honest).
+     ======================================================================== */
+  var N = 10000, traceSeed = 3;
+  function $(id) { return document.getElementById(id); }
+
+  function runOne(rng, cfg, trace) {
+    var p = cfg.p, charges = 0, seenKeys = {}, known = false, T = trace ? [] : null;
+    function log(cls, s) { if (T) T.push('<div class="' + cls + '">' + s + '</div>'); }
+    function send(key, label) {
+      var lost = rng.chance(p), before = lost && rng.chance(0.5);
+      if (before) { log('bad', label + ': request lost before the server → timeout'); return false; }
+      if (key && seenKeys[key]) log('ok', label + ': server recognises key ' + key + ' → returns stored result, no new charge');
+      else { charges++; if (key) seenKeys[key] = true; log(charges > 1 ? 'bad' : '', label + ': server charges the card' + (key ? ' (key ' + key + ')' : ' (no key)') + (charges > 1 ? ' — SECOND CHARGE' : '')); }
+      if (lost) { log('bad', label + ': response lost → app sees a timeout'); return false; }
+      log('ok', label + ': response received → app shows "Paid ✓"'); return true;
+    }
+    function check(key) {
+      if (!cfg.status || !key) return false;
+      if (rng.chance(p)) { log('warn', 'status check for ' + key + ' lost'); return false; }
+      if (seenKeys[key]) { log('ok', 'status check: key ' + key + ' was charged → app shows "Paid ✓"'); return true; }
+      log('', 'status check: server never saw ' + key);
+      return false;
+    }
+    function tap(n) {
+      var key = cfg.key === 'none' ? null : cfg.key === 'tap' ? 'k' + n : 'k1';
+      log('', 'Tap ' + n + (key ? ' (key ' + key + ')' : ''));
+      if (send(key, '  attempt')) return true;
+      if (check(key)) return true;
+      if (cfg.retry) { if (send(key, '  auto-retry')) return true; if (check(key)) return true; }
+      return false;
+    }
+    known = tap(1);
+    if (!known && cfg.user === 'impatient') known = tap(2);
+    if (!known) log(charges ? 'bad' : '', 'App ends with: ' + (cfg.status && cfg.key !== 'none' ? '"Still confirming… we\'ll notify you"' : '"Payment failed"') + ' — actual charges: ' + charges);
+    return { charges: charges, known: known, trace: T };
+  }
+
+  function render() {
+    var cfg = { p: +$('pay-p').value / 100, key: $('pay-key').value, user: $('pay-user').value, retry: $('pay-retry').checked, status: $('pay-status').checked };
+    $('pay-p-out').textContent = Math.round(cfg.p * 100) + '%';
+    var rng = SD.rng(99), once = 0, dbl = 0, ghost = 0, none = 0, pendingHonest = 0;
+    for (var i = 0; i < N; i++) {
+      var r = runOne(rng, cfg, false);
+      if (r.charges >= 2) dbl++;
+      else if (r.charges === 1 && r.known) once++;
+      else if (r.charges === 1) { if (cfg.status && cfg.key !== 'none') pendingHonest++; else ghost++; }
+      else none++;
+    }
+    var rows = [
+      ['Charged once, app shows success', once, 'var(--ok)'],
+      ['Charged once, app says "confirming"', pendingHonest, 'var(--warn)'],
+      ['Charged once, app says FAILED', ghost, 'var(--bad)'],
+      ['Charged twice or more', dbl, 'var(--bad)'],
+      ['Not charged (app says not completed)', none, 'var(--text-3)']
+    ];
+    var out = $('pay-out'); out.innerHTML = '';
+    rows.forEach(function (row) {
+      out.appendChild(SD.h('div', { class: 'oc-row' }, [SD.h('span', { text: row[0] }), SD.h('div', { class: 'oc-bar' }, [SD.h('span', { style: { width: (row[1] / N * 100).toFixed(2) + '%', background: row[2] } })]), SD.h('span', { class: 'n', text: SD.fmt.int(row[1]) })]));
+    });
+    var tickets = dbl + ghost * 0.6;
+    SD.setStat('pay-dbl', SD.fmt.int(dbl) + ' (' + SD.fmt.pct(dbl / N, 1) + ')', dbl ? 'bad' : 'ok');
+    SD.setStat('pay-ghost', SD.fmt.int(ghost), ghost ? 'bad' : 'ok');
+    SD.setStat('pay-tickets', SD.fmt.int(tickets), tickets > 100 ? 'bad' : tickets ? 'warn' : 'ok');
+    SD.setStat('pay-cost', '€' + SD.fmt.num(dbl * 60), dbl ? 'bad' : 'ok');
+
+    // example trace: find an interesting run for this configuration
+    var tr = null;
+    for (var s = traceSeed; s < traceSeed + 200; s++) {
+      var t = runOne(SD.rng(s * 7919), cfg, true);
+      if (t.trace.length > 3) { tr = t; traceSeed = s; break; }
+    }
+    $('pay-trace').innerHTML = '<strong>Example run</strong>' + (tr ? tr.trace.join('') : '<div>Every request went through on the first try.</div>');
+
+    var notes = [];
+    if (cfg.key === 'none' && cfg.retry) notes.push('Retrying without a key re-runs the charge whenever only the response was lost. That\'s where most double charges come from.');
+    if (cfg.key === 'tap' && cfg.user === 'impatient') notes.push('Auto-retries reuse the tap\'s key, but the user\'s second tap creates a new key, so the server can\'t tell it\'s the same purchase. Generate the key once per checkout.');
+    if (cfg.key === 'attempt' && dbl === 0) notes.push('One key per checkout: however many retries and taps, the server charges at most once.');
+    if (!cfg.status && cfg.key !== 'none') notes.push('Without a status check, a lost response leaves the app guessing. It shows "failed" while the card was charged, so users tap again or contact support.');
+    if (cfg.status && cfg.key !== 'none') notes.push('"Confirming…" plus a status check by key turns unknown outcomes into known ones, and is honest when it can\'t tell yet.');
+    $('pay-note').textContent = notes.join(' ');
+  }
+
+  ['pay-p', 'pay-key', 'pay-user', 'pay-retry', 'pay-status'].forEach(function (id) { $(id).addEventListener('input', render); });
+  $('pay-trace-btn').addEventListener('click', function () { traceSeed++; render(); });
+  render();
+
+  SD.quiz('#quiz-21', {
+    questions: [
+      {
+        q: 'The "Pay" request times out. What should the app show?',
+        options: ['"Payment failed, try again"', '"Confirming payment…" while it checks the order status', 'Nothing', 'A crash report'],
+        answer: 1,
+        explain: 'The charge may have gone through; claiming failure invites a second charge.'
+      },
+      {
+        q: 'When should the app generate the idempotency key?',
+        options: ['On every tap', 'Once per checkout, persisted until the order resolves', 'Once per app install', 'Never: the server does it'],
+        answer: 1,
+        explain: 'Per tap breaks dedupe for manual retries; per install would collide across orders.'
+      },
+      {
+        q: 'What should mark an order as paid?',
+        options: ['The app receiving a 200 response', 'The payment provider\'s verified webhook', 'The user\'s screenshot', 'A push notification'],
+        answer: 1,
+        explain: 'The provider is the source of truth; the app may never see the response.'
+      },
+      {
+        q: 'Why use the provider\'s payment sheet or Apple/Google Pay instead of your own card form?',
+        options: ['It looks nicer', 'Card data goes to the provider directly, keeping you out of most PCI scope, with 3-D Secure built in', 'It\'s required by HTTP', 'It avoids store review'],
+        answer: 1,
+        explain: 'Tokenization by the provider means your servers never handle raw card numbers.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

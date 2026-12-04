@@ -111,7 +111,7 @@ window.SD_COURSE = {
     {
       id: 'p5', number: 5, title: 'Case Studies',
       blurb: 'End-to-end mobile designs, each evolved from 1K → 1M → 100M users.',
-      ready: false,
+      ready: true,
       lessons: [
         { id: '17', slug: 'chat-app', minutes: 50,
           title: 'Case Study: Chat App',
