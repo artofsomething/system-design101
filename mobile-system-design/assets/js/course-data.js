@@ -65,7 +65,7 @@ window.SD_COURSE = {
     {
       id: 'p3', number: 3, title: 'Talking to the Backend',
       blurb: 'Push, real-time, authentication and APIs designed for clients you cannot update instantly.',
-      ready: false,
+      ready: true,
       lessons: [
         { id: '09', slug: 'push-notifications', minutes: 35,
           title: 'Push Notifications: FCM, APNs, Tokens and Delivery',

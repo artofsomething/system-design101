@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>11 · Authentication and Security — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .auth-svg { display: block; width: 100%; height: auto; margin-top: var(--s-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+    .verdict { margin-top: var(--s-3); padding: var(--s-3) var(--s-4); border-radius: var(--radius); font-weight: 600; }
+    .verdict.ok { background: color-mix(in srgb, var(--ok) 14%, var(--surface)); color: var(--ok); }
+    .verdict.bad { background: color-mix(in srgb, var(--bad) 14%, var(--surface)); color: var(--bad); }
+  </style>
+</head>
+<body data-root="../" data-lesson="11">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>A mobile app is a <strong>public client</strong>: anyone can download it, decompile it and read every string inside. So it can't keep a secret, it runs on devices you don't control, and its users expect to stay signed in for months. Mobile auth design is about short-lived credentials, storing the long-lived one safely, refreshing it without races, and assuming the network and the device may be hostile.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🏨</span>
+      <div><span class="title">Analogy: hotel key cards</span>
+        <p>At check-in you prove who you are once (sign-in). You get a key card that works for a day (access token) and a voucher at reception for a new card (refresh token). Lose a card and the damage is limited. If two people show up with the <em>same</em> voucher, reception knows one is a copy and cancels both, and you have to check in again (refresh-token reuse detection). That's exactly what happens when your app refreshes twice at once.</p>
+      </div>
+    </div>
+
+    <h3>Signing in: OAuth 2.0 Authorization Code + PKCE</h3>
+    <ul>
+      <li>Open the login page in the <strong>system browser</strong> (<code>ASWebAuthenticationSession</code>, Chrome Custom Tabs, AppAuth), never an embedded WebView: the user sees the real domain, password managers and passkeys work, and the app never touches the password.</li>
+      <li><strong>PKCE</strong>: the app creates a random <code>code_verifier</code>, sends its SHA-256 hash (<code>code_challenge</code>) with the login request, and later proves it has the original when exchanging the code. A malicious app that intercepts the redirect can't use the code.</li>
+      <li>Use claimed HTTPS redirects (App Links / Universal Links) where possible; custom schemes can be registered by other apps.</li>
+      <li>No client secret in the app: it would be extractable. Passkeys (WebAuthn) are the modern passwordless option on both platforms.</li>
+    </ul>
+
+    <h3>Tokens and storage</h3>
+    <ul>
+      <li><strong>Access token</strong>: short-lived (5–15 min), sent as <code>Authorization: Bearer</code>, kept in memory.</li>
+      <li><strong>Refresh token</strong>: long-lived, stored in the <strong>Keychain</strong> (iOS) or encrypted with a <strong>Keystore</strong>-backed key (Android). Never in plain SharedPreferences/UserDefaults, logs or analytics. Optionally gated by biometrics.</li>
+      <li><strong>Rotation</strong>: every refresh returns a new refresh token and invalidates the old one. <strong>Reuse detection</strong>: if an old one is presented again, the server assumes theft and revokes the whole session.</li>
+      <li>So the client must refresh <strong>once</strong>, even when ten requests fail with 401 at the same time. That's the simulation.</li>
+    </ul>
+
+    <h3>Network and device</h3>
+    <ul>
+      <li>HTTPS only (ATS on iOS, <code>cleartextTrafficPermitted=false</code> on Android). <strong>Certificate pinning</strong> (pin the public key, ship a backup pin, have a remote kill switch) defends against rogue CAs and corporate proxies, but a wrong pin bricks every installed app until users update.</li>
+      <li><strong>Device integrity</strong>: Play Integrity API and App Attest/DeviceCheck let the server verify that requests come from your genuine app on a non-tampered device. Use them for high-value actions, not as your only defence.</li>
+      <li>The server is the security boundary: validate everything, authorise every request, rate-limit sign-in. Client checks are UX, not security.</li>
+    </ul>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">Sign-out must actually sign out</span>
+        <p>Revoke the refresh token on the server, delete it from secure storage, clear caches and the local DB of personal data, and unregister the push token (lesson 09). Otherwise the next person on a shared device sees the previous user's data.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 280" role="img" aria-label="Authorization code with PKCE: the app generates a verifier and challenge, opens the system browser to the authorization server with the challenge, the user signs in, the browser redirects back with a code, the app exchanges code plus verifier for access and refresh tokens, stores the refresh token in the Keychain or Keystore, and calls the API with the access token.">
+        <rect class="device" x="8" y="10" width="250" height="260"/>
+        <text class="device-label" x="24" y="32">Phone</text>
+        <g class="node ui" transform="translate(28,46)"><rect width="210" height="40" rx="8"/><text x="105" y="14">App</text><text class="sub" x="105" y="29">verifier = random · challenge = SHA256</text></g>
+        <g class="node external" transform="translate(28,126)"><rect width="210" height="40" rx="8"/><text x="105" y="14">System browser</text><text class="sub" x="105" y="29">ASWebAuthSession / Custom Tabs</text></g>
+        <g class="node localdb" transform="translate(28,210)"><rect width="210" height="40" rx="8"/><text x="105" y="14">Keychain / Keystore</text><text class="sub" x="105" y="29">refresh token (encrypted)</text></g>
+
+        <g class="node api" transform="translate(470,100)"><rect width="220" height="44" rx="8"/><text x="110" y="16">Authorization server</text><text class="sub" x="110" y="32">/authorize · /token (rotation)</text></g>
+        <g class="node api" transform="translate(470,210)"><rect width="220" height="40" rx="8"/><text x="110" y="14">Your API</text><text class="sub" x="110" y="29">validates access token</text></g>
+
+        <path class="edge" d="M133 86 V124" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="140" y="108" text-anchor="start">① open with challenge</text>
+        <path class="edge" d="M238 140 L468 118" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="352" y="118">② user signs in</text>
+        <path class="edge accent" d="M468 132 L240 156" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="350" y="164">③ redirect ?code=…</text>
+        <path class="edge" d="M238 60 C 360 50, 470 70, 540 98" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="370" y="46">④ code + verifier → access + refresh</text>
+        <path class="edge dashed" d="M60 86 V208" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M238 230 H468" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="352" y="224">⑤ Bearer access token</text>
+      </svg>
+      <div class="legend" data-items="ui external localdb api"></div>
+      <figcaption>Figure 1 — Authorization Code + PKCE through the system browser. Only the refresh token is persisted, in hardware-backed storage.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>The user opens the app after lunch. The home screen fires several API calls at once, and the access token expired 10 minutes ago. Every call gets <code>401</code>. What does your refresh logic do?</p>
+
+    <div class="sim" id="auth-sim">
+      <div class="sim-head"><h3>Ten requests, one expired token</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Strategy</span>
+            <select id="auth-mode">
+              <option value="naive">Naive: every 401 triggers its own refresh</option>
+              <option value="single" selected>Single-flight: one refresh, others wait for it</option>
+              <option value="proactive">Proactive: refresh on app foreground if expiring soon (+ single-flight fallback)</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">Concurrent requests <output for="auth-n"></output></span><input type="range" id="auth-n" min="2" max="16" value="10"></label>
+          <label class="ctl"><span class="ctl-label">Network round trip <output id="auth-rtt-out"></output></span><input type="range" id="auth-rtt" min="50" max="600" step="25" value="150"></label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="auth-rot" checked> Server rotates refresh tokens with reuse detection (recommended by OAuth 2.0 Security BCP)</label>
+          </div>
+        </div>
+        <svg class="auth-svg" id="auth-svg" viewBox="0 0 720 300" role="img" aria-label="One lane per request showing the original call, the 401, refresh calls, waiting, and the retry"></svg>
+        <div class="verdict" id="auth-verdict" aria-live="polite"></div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Refresh calls</span><span class="stat-value" id="auth-refresh">—</span></div>
+          <div class="stat"><span class="stat-label">401 responses</span><span class="stat-value" id="auth-401">—</span></div>
+          <div class="stat"><span class="stat-label">Screen ready after</span><span class="stat-value" id="auth-time">—</span></div>
+          <div class="stat"><span class="stat-label">Total HTTP calls</span><span class="stat-value" id="auth-calls">—</span></div>
+        </div>
+        <p class="muted" id="auth-note" style="margin-top: var(--s-3)"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>A single-flight token refresher on every platform. The key trick: when a 401 comes back, check whether the token <em>already changed</em> since this request was sent (another request refreshed it); if so, just retry. Otherwise refresh, while holding a lock so only one refresh runs.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="TokenAuthenticator.kt" data-note="OkHttp calls the Authenticator on 401. runBlocking is acceptable here: OkHttp runs it on its own worker threads.">
+        class TokenAuthenticator(
+            private val tokens: TokenStore,            // access token in memory, refresh token Keystore-encrypted
+            private val authApi: AuthApi,              // separate OkHttpClient WITHOUT this authenticator
+            private val onSessionExpired: () -> Unit,
+        ) : Authenticator {
+            private val mutex = Mutex()
+
+            override fun authenticate(route: Route?, response: Response): Request? {
+                if (responseCount(response) >= 2) return null          // already retried once: give up
+                val failedToken = response.request.header("Authorization")?.removePrefix("Bearer ")
+
+                val fresh = runBlocking {
+                    mutex.withLock {
+                        val current = tokens.accessToken()
+                        if (current != null && current != failedToken) return@withLock current // someone else refreshed
+                        try {
+                            val pair = authApi.refresh(tokens.refreshToken() ?: return@withLock null)
+                            tokens.save(pair)                                 // persist the ROTATED refresh token
+                            pair.accessToken
+                        } catch (e: HttpException) {
+                            if (e.code() == 400 || e.code() == 401) { tokens.clear(); onSessionExpired() } // invalid_grant
+                            null
+                        }
+                    }
+                } ?: return null
+
+                return response.request.newBuilder().header("Authorization", "Bearer $fresh").build()
+            }
+
+            private fun responseCount(r: Response): Int = generateSequence(r) { it.priorResponse }.count()
+        }
+
+        // Proactive refresh on foreground (ProcessLifecycleOwner ON_START):
+        suspend fun refreshIfExpiringSoon(tokens: TokenStore, refresher: suspend () -> Unit) {
+            val exp = tokens.accessTokenExpiry() ?: return
+            if (exp.minusSeconds(60) <= Instant.now()) refresher() // 60 s margin for clock skew
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="AuthClient.swift" data-note="An actor serialises access; the in-flight Task is shared, so ten callers await one refresh. Store the refresh token with kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly.">
+        actor TokenRefresher {
+            private var accessToken: String?
+            private var inFlight: Task<String, Error>?
+            private let keychain: Keychain
+            private let authAPI: AuthAPI
+
+            init(keychain: Keychain, authAPI: AuthAPI) { self.keychain = keychain; self.authAPI = authAPI }
+
+            func currentToken() -> String? { accessToken }
+
+            /// Returns a valid token. Concurrent callers share one refresh.
+            func refreshed(after failed: String?) async throws -> String {
+                if let t = accessToken, t != failed { return t }       // already refreshed by someone else
+                if let task = inFlight { return try await task.value }  // join the refresh in progress
+
+                let task = Task { () throws -> String in
+                    guard let rt = try keychain.read("refresh_token") else { throw AuthError.signedOut }
+                    let pair = try await authAPI.refresh(refreshToken: rt)
+                    try keychain.write("refresh_token", pair.refreshToken)  // rotated
+                    return pair.accessToken
+                }
+                inFlight = task
+                defer { inFlight = nil }
+                do {
+                    let t = try await task.value
+                    accessToken = t
+                    return t
+                } catch {
+                    accessToken = nil
+                    try? keychain.delete("refresh_token")
+                    throw AuthError.signedOut
+                }
+            }
+        }
+
+        struct APIClient {
+            let refresher: TokenRefresher
+            func send<T: Decodable>(_ req: URLRequest) async throws -> T {
+                var request = req
+                let token = await refresher.currentToken()
+                request.setValue("Bearer \(token ?? "")", forHTTPHeaderField: "Authorization")
+                var (data, resp) = try await URLSession.shared.data(for: request)
+                if (resp as? HTTPURLResponse)?.statusCode == 401 {
+                    let fresh = try await refresher.refreshed(after: token)
+                    request.setValue("Bearer \(fresh)", forHTTPHeaderField: "Authorization")
+                    (data, resp) = try await URLSession.shared.data(for: request)   // retry once
+                }
+                return try JSONDecoder().decode(T.self, from: data)
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="auth_interceptor.dart" data-note="Dio. flutter_secure_storage keeps the refresh token in Keychain / Keystore-encrypted storage.">
+        class AuthInterceptor extends QueuedInterceptor {
+          AuthInterceptor(this.dio, this.tokens, this.authApi);
+          final Dio dio;
+          final TokenStore tokens;
+          final AuthApi authApi;
+          Future<String?>? _inFlight; // shared refresh
+
+          @override
+          void onRequest(RequestOptions o, RequestInterceptorHandler h) {
+            final t = tokens.access;
+            if (t != null) o.headers['Authorization'] = 'Bearer $t';
+            h.next(o);
+          }
+
+          @override
+          Future<void> onError(DioException e, ErrorInterceptorHandler h) async {
+            if (e.response?.statusCode != 401 || e.requestOptions.extra['retried'] == true) return h.next(e);
+            final sent = (e.requestOptions.headers['Authorization'] as String?)?.replaceFirst('Bearer ', '');
+
+            String? fresh = tokens.access != sent ? tokens.access : null;   // someone already refreshed
+            fresh ??= await (_inFlight ??= _refresh().whenComplete(() => _inFlight = null));
+            if (fresh == null) return h.reject(e);                            // signed out
+
+            final opts = e.requestOptions..headers['Authorization'] = 'Bearer $fresh'..extra['retried'] = true;
+            h.resolve(await dio.fetch(opts));
+          }
+
+          Future<String?> _refresh() async {
+            try {
+              final pair = await authApi.refresh(await tokens.readRefresh());
+              await tokens.save(pair);     // rotated refresh token
+              return pair.accessToken;
+            } on DioException {
+              await tokens.clear();
+              sessionExpired.add(null);    // router listens and shows sign-in
+              return null;
+            }
+          }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="apiClient.ts" data-note="React Native with axios. Store the refresh token with react-native-keychain or expo-secure-store.">
+        import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
+        import * as SecureStore from 'expo-secure-store';
+
+        let accessToken: string | null = null;
+        let inFlight: Promise<string | null> | null = null;
+
+        export const api = axios.create({ baseURL: 'https://api.example.com' });
+        const auth = axios.create({ baseURL: 'https://auth.example.com' }); // no interceptors here
+
+        api.interceptors.request.use((cfg) => {
+          if (accessToken) cfg.headers.Authorization = `Bearer ${accessToken}`;
+          return cfg;
+        });
+
+        api.interceptors.response.use(undefined, async (error: AxiosError) => {
+          const cfg = error.config as InternalAxiosRequestConfig & { _retried?: boolean };
+          if (error.response?.status !== 401 || cfg._retried) throw error;
+          const sent = String(cfg.headers.Authorization ?? '').replace('Bearer ', '');
+
+          const fresh = accessToken && accessToken !== sent
+            ? accessToken                                     // another request already refreshed
+            : await (inFlight ??= refresh().finally(() => { inFlight = null; }));
+          if (!fresh) throw error;
+
+          cfg._retried = true;
+          cfg.headers.Authorization = `Bearer ${fresh}`;
+          return api(cfg);
+        });
+
+        async function refresh(): Promise<string | null> {
+          try {
+            const refreshToken = await SecureStore.getItemAsync('refresh_token');
+            const { data } = await auth.post('/token', { grant_type: 'refresh_token', refresh_token: refreshToken });
+            await SecureStore.setItemAsync('refresh_token', data.refresh_token); // rotated
+            accessToken = data.access_token;
+            return accessToken;
+          } catch {
+            accessToken = null;
+            await SecureStore.deleteItemAsync('refresh_token');
+            onSessionExpired();
+            return null;
+          }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="single-flight.js" data-run>
+        // Fake auth server with refresh-token rotation + reuse detection.
+        let validRefresh = 'rt-1', revoked = false, refreshCalls = 0;
+        async function serverRefresh(rt) {
+          refreshCalls++;
+          await new Promise((r) => setTimeout(r, 50));
+          if (revoked || rt !== validRefresh) { revoked = true; throw new Error('invalid_grant: reuse detected, session revoked'); }
+          validRefresh = 'rt-' + (Number(rt.split('-')[1]) + 1);
+          return { access: 'at-' + validRefresh, refresh: validRefresh };
+        }
+
+        async function run(name, getToken) {
+          validRefresh = 'rt-1'; revoked = false; refreshCalls = 0;
+          let stored = 'rt-1';
+          const results = await Promise.allSettled(Array.from({ length: 5 }, () => getToken(() => stored, (s) => (stored = s))));
+          const failed = results.filter((r) => r.status === 'rejected').length;
+          console.log(`${name}: ${refreshCalls} refresh call(s), ${failed} failed${revoked ? ' → USER LOGGED OUT' : ''}`);
+        }
+
+        // Naive: each caller refreshes on its own
+        await run('naive', async (get, set) => { const p = await serverRefresh(get()); set(p.refresh); return p.access; });
+
+        // Single-flight: share one promise
+        let inFlight = null;
+        await run('single-flight', async (get, set) => {
+          inFlight ??= serverRefresh(get()).then((p) => { set(p.refresh); return p.access; }).finally(() => { inFlight = null; });
+          return inFlight;
+        });
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Decision</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Short access + rotating refresh tokens</td><td>Almost always</td><td>—</td><td>Stolen tokens expire fast; theft detectable</td><td>Client must refresh carefully (single-flight)</td></tr>
+          <tr><td>Long-lived access token only</td><td>Internal prototypes</td><td>Production apps</td><td>Simple</td><td>A leaked token works for weeks; no revocation story</td></tr>
+          <tr><td>Session cookie (first-party API)</td><td>Same team owns app + API, web + mobile share sessions</td><td>Third-party APIs, many services</td><td>Server-side revocation, simple</td><td>Cookie handling in native HTTP stacks; CSRF thinking</td></tr>
+          <tr><td>Certificate pinning</td><td>Banking, health, high-risk data</td><td>Teams without a pin-rotation and kill-switch process</td><td>Blocks MITM via rogue/corporate CAs</td><td>A mistake bricks old app versions; blocks debugging proxies</td></tr>
+          <tr><td>Device attestation (Play Integrity / App Attest)</td><td>Fraud-prone actions: payments, sign-up, promos</td><td>Every request (quota, latency)</td><td>Server knows it talks to your genuine app</td><td>Not bulletproof; false positives on custom ROMs</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why PKCE, and why the system browser instead of a WebView?</summary>
+      <div class="answer"><p>A mobile app can't keep a client secret, and another app could intercept the redirect URI. PKCE binds the authorization code to a secret verifier generated per login, so an intercepted code is useless. The system browser shows the real URL, shares the user's existing session and password manager/passkeys, and keeps credentials out of the app; providers like Google block embedded WebViews.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Where do you store tokens on the device?</summary>
+      <div class="answer"><p>Access token in memory. Refresh token in the iOS Keychain (with an accessibility class like AfterFirstUnlockThisDeviceOnly) or on Android encrypted with a Keystore key (DataStore + Tink, or the Keystore directly). Not in SharedPreferences/UserDefaults in plain text, not in logs, and excluded from backups.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Users get randomly logged out after the app was idle. What is likely going on?</summary>
+      <div class="answer"><p>Concurrent refreshes with rotating refresh tokens: several requests hit 401 together, each refreshes with the same refresh token, the server sees reuse and revokes the session. Fix with a single-flight refresher (mutex or shared promise), check whether the token changed before refreshing, and refresh proactively on foreground. Also check for refresh calls going through the same interceptor (recursion) and app extensions or widgets refreshing in parallel with the main app.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What are the risks of certificate pinning and how do you manage them?</summary>
+      <div class="answer"><p>If the server's key changes and the app's pin doesn't match, every installed version stops working until users update, which can take months. Pin the public key (SPKI) rather than the leaf certificate, include at least one backup pin for a key you hold offline, pin to your intermediate if appropriate, add an expiry or a remote-config kill switch, and monitor pin failures. Many apps skip pinning and rely on HTTPS plus Certificate Transparency.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Design auth for an app with a main app, a widget and a share extension.</summary>
+      <div class="answer"><p>One owner of the refresh token: share it through a Keychain access group (iOS) or a single process/content provider (Android), and coordinate refreshes across processes (file lock, or make extensions read-only users of a short-lived access token the main app stores in the shared group). With rotation, two processes refreshing at once revoke the session, so either centralise refresh or make the server tolerate a short grace period for the previous refresh token. Sign-out must clear all of them.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-11"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Mobile apps are public clients: Authorization Code + PKCE via the system browser, no secrets in the binary.</li>
+      <li>Short-lived access token in memory; refresh token in Keychain/Keystore; rotate refresh tokens.</li>
+      <li>Refresh once: single-flight with a token-changed check, plus a proactive refresh on foreground.</li>
+      <li>Pinning and attestation add protection but need an operational plan; the server is the real boundary.</li>
+      <li>Sign-out revokes server-side and wipes tokens, personal data and the push token.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Concurrent 401s
+     ------------------------------------------------------------------------
+     N requests start ~15 ms apart with an expired access token.
+       request: RTT → 401
+       refresh: RTT + 80 ms server work
+       retry:   RTT → 200
+     naive:     every 401 starts its own refresh with the SAME refresh token.
+                With rotation + reuse detection, the first one to reach the
+                server wins; the next presents a now-old token → the server
+                revokes the whole session → user logged out.
+                Without rotation, all succeed but the server does N refreshes.
+     single:    first 401 starts the refresh; later 401s join it; all retry
+                when it completes.
+     proactive: the app refreshed when it came to the foreground (before the
+                screen loaded), so requests go out with a valid token.
+     ======================================================================== */
+  function $(id) { return document.getElementById(id); }
+
+  function simulate(mode, N, RTT, rotation) {
+    var rng = SD.rng(5), SERVER = 80, lanes = [], refreshCalls = 0, n401 = 0, calls = 0, loggedOut = false;
+    var starts = []; for (var i = 0; i < N; i++) starts.push(i * 15 + rng.int(0, 20));
+
+    if (mode === 'proactive') {
+      var pre = RTT + SERVER; refreshCalls = 1; calls = 1;
+      for (var a = 0; a < N; a++) {
+        var s = pre + starts[a];
+        lanes.push({ segs: [{ k: 'refresh', from: 0, to: pre, label: a === 0 ? 'refresh on foreground' : '' }, { k: 'ok', from: s, to: s + RTT }], end: s + RTT, ok: true });
+        calls++;
+      }
+      // only lane 0 shows the refresh bar; others show waiting for app start
+      lanes.forEach(function (l, k) { if (k > 0) l.segs[0] = { k: 'wait', from: 0, to: pre }; });
+    } else if (mode === 'single') {
+      var first401 = starts[0] + RTT, refreshDone = first401 + RTT + SERVER;
+      refreshCalls = 1;
+      for (var b = 0; b < N; b++) {
+        var s401 = starts[b] + RTT; n401++; calls += 2;
+        var segs = [{ k: 'req', from: starts[b], to: s401 }];
+        var retryAt = Math.max(s401, refreshDone);
+        if (b === 0) segs.push({ k: 'refresh', from: s401, to: refreshDone, label: 'refresh' });
+        else if (s401 < refreshDone) segs.push({ k: 'wait', from: s401, to: refreshDone });
+        segs.push({ k: 'ok', from: retryAt, to: retryAt + RTT });
+        lanes.push({ segs: segs, end: retryAt + RTT, ok: true, mark401: s401 });
+      }
+      calls += 1;
+    } else { // naive
+      var arrivals = [];
+      for (var c = 0; c < N; c++) {
+        var t401 = starts[c] + RTT;
+        n401++; refreshCalls++; calls += 2;
+        arrivals.push({ idx: c, atServer: t401 + RTT / 2, done: t401 + RTT + SERVER });
+      }
+      var winner = arrivals.slice().sort(function (x, y) { return x.atServer - y.atServer; })[0].idx;
+      var revokeAt = Infinity;
+      if (rotation && N > 1) revokeAt = arrivals.filter(function (x) { return x.idx !== winner; }).reduce(function (m, x) { return Math.min(m, x.atServer); }, Infinity);
+      for (var d = 0; d < N; d++) {
+        var ar = arrivals[d], segs2 = [{ k: 'req', from: starts[d], to: starts[d] + RTT }];
+        var failed = rotation && N > 1 && (d !== winner || ar.done + RTT / 2 > revokeAt);
+        segs2.push({ k: failed && d !== winner ? 'fail' : 'refresh', from: starts[d] + RTT, to: ar.done, label: d === winner ? 'refresh ✓' : failed ? 'reuse!' : 'refresh' });
+        if (failed) {
+          lanes.push({ segs: segs2, end: ar.done, ok: false, mark401: starts[d] + RTT });
+          if (d === winner) segs2.push({ k: 'fail', from: ar.done, to: ar.done + RTT, label: 'revoked' }), calls++, n401++;
+        } else {
+          segs2.push({ k: 'ok', from: ar.done, to: ar.done + RTT });
+          lanes.push({ segs: segs2, end: ar.done + RTT, ok: true, mark401: starts[d] + RTT });
+          calls++;
+        }
+      }
+      loggedOut = rotation && N > 1;
+    }
+    var end = lanes.reduce(function (m, l) { return Math.max(m, l.end); }, 0);
+    return { lanes: lanes, refreshCalls: refreshCalls, n401: n401, calls: calls, end: end, loggedOut: loggedOut };
+  }
+
+  function render() {
+    var mode = $('auth-mode').value, N = +$('auth-n').value, RTT = +$('auth-rtt').value, rotation = $('auth-rot').checked;
+    $('auth-rtt-out').textContent = RTT + ' ms';
+    var r = simulate(mode, N, RTT, rotation);
+    var W = 720, L = 70, R = 12, rowH = Math.min(22, 250 / N), top = 14;
+    var maxT = Math.max(r.end, 400) * 1.05, x = function (t) { return L + (W - L - R) * t / maxT; };
+    var fill = { req: 'var(--c-repo)', wait: 'var(--surface-3)', refresh: 'var(--c-state)', ok: 'var(--ok)', fail: 'var(--bad)' };
+    var s = '';
+    var step = maxT > 1500 ? 500 : maxT > 600 ? 200 : 100;
+    for (var t = 0; t <= maxT; t += step) s += '<line x1="' + x(t) + '" x2="' + x(t) + '" y1="' + top + '" y2="' + (top + rowH * N) + '" stroke="var(--border)"/><text x="' + x(t) + '" y="' + (top + rowH * N + 14) + '" text-anchor="middle" font-size="10" fill="var(--text-3)">' + t + ' ms</text>';
+    r.lanes.forEach(function (l, i) {
+      var y = top + i * rowH, h = Math.max(6, rowH - 6);
+      s += '<text x="8" y="' + (y + h / 2 + 4) + '" font-size="11" fill="var(--text-2)">GET #' + (i + 1) + '</text>';
+      l.segs.forEach(function (g) {
+        s += '<rect x="' + x(g.from) + '" y="' + y + '" width="' + Math.max(1.5, x(g.to) - x(g.from)) + '" height="' + h + '" rx="3" fill="' + fill[g.k] + '"' + (g.k === 'wait' ? ' stroke="var(--border-strong)" stroke-dasharray="3 2"' : '') + '><title>' + g.k + ' ' + Math.round(g.from) + '–' + Math.round(g.to) + ' ms</title></rect>';
+        if (g.label && rowH >= 14 && x(g.to) - x(g.from) > 40) s += '<text x="' + ((x(g.from) + x(g.to)) / 2) + '" y="' + (y + h / 2 + 4) + '" text-anchor="middle" font-size="10" fill="#fff">' + g.label + '</text>';
+      });
+      if (l.mark401 !== undefined) s += '<text x="' + x(l.mark401) + '" y="' + (y + h / 2 + 4) + '" text-anchor="middle" font-size="9" font-weight="700" fill="var(--bad)">401</text>';
+    });
+    var ly = top + rowH * N + 30;
+    [['req', 'request'], ['refresh', 'refresh call'], ['wait', 'waiting'], ['ok', 'success (200)'], ['fail', 'rejected']].forEach(function (k, i) {
+      s += '<rect x="' + (L + i * 120) + '" y="' + (ly - 9) + '" width="12" height="12" rx="3" fill="' + fill[k[0]] + '"/><text x="' + (L + i * 120 + 18) + '" y="' + ly + '" font-size="11" fill="var(--text-2)">' + k[1] + '</text>';
+    });
+    var svg = $('auth-svg');
+    svg.setAttribute('viewBox', '0 0 720 ' + (ly + 12));
+    svg.innerHTML = s;
+
+    var v = $('auth-verdict');
+    v.className = 'verdict ' + (r.loggedOut ? 'bad' : 'ok');
+    v.textContent = r.loggedOut
+      ? '✗ The user is logged out. The second refresh presented an already-rotated refresh token; the server treated it as theft and revoked the session.'
+      : '✓ Every request succeeded and the session stays valid.';
+    SD.setStat('auth-refresh', String(r.refreshCalls), r.refreshCalls > 1 ? 'bad' : 'ok');
+    SD.setStat('auth-401', String(r.n401), r.n401 === 0 ? 'ok' : null);
+    SD.setStat('auth-time', r.loggedOut ? 'sign-in screen' : SD.fmt.ms(r.end), r.loggedOut ? 'bad' : null);
+    SD.setStat('auth-calls', String(r.calls));
+    var notes = {
+      naive: rotation ? 'Each 401 handler read the same refresh token and raced to use it. This is the classic "random logout" bug.' : 'Without rotation nothing breaks visibly, but the server handled ' + N + ' refreshes for one user. Multiply by every user opening the app at 13:00. And without rotation a stolen refresh token stays usable.',
+      single: 'One refresh; the other ' + (N - 1) + ' requests wait for it and then retry. Each request still paid a wasted round trip for its 401.',
+      proactive: 'The app noticed on foreground that the token expires soon and refreshed first, so the screen loads with no 401s at all. Keep single-flight as the fallback: device clocks can be wrong, and tokens can be revoked server-side.'
+    };
+    $('auth-note').textContent = notes[mode];
+  }
+
+  ['auth-mode', 'auth-n', 'auth-rtt', 'auth-rot'].forEach(function (id) { $(id).addEventListener('input', render); });
+  render();
+
+  SD.quiz('#quiz-11', {
+    questions: [
+      {
+        q: 'What does PKCE protect against?',
+        options: ['Weak passwords', 'A malicious app intercepting the authorization code from the redirect', 'Expired access tokens', 'SQL injection'],
+        answer: 1,
+        explain: 'Without the original code_verifier, an intercepted code can\'t be exchanged for tokens.'
+      },
+      {
+        q: 'Ten requests get 401 at once and the server rotates refresh tokens with reuse detection. Naive refresh logic leads to…',
+        options: ['Ten successful refreshes', 'The session being revoked, so the user is logged out', 'Faster loading', 'Nothing special'],
+        answer: 1,
+        explain: 'The second refresh presents an old refresh token, which looks like theft.'
+      },
+      {
+        q: 'Where should the refresh token be stored?',
+        options: ['UserDefaults / SharedPreferences', 'Keychain / Keystore-backed encrypted storage', 'In the app bundle', 'In a cookie in a WebView'],
+        answer: 1,
+        explain: 'Hardware-backed secure storage, excluded from backups.'
+      },
+      {
+        q: 'Biggest operational risk of certificate pinning?',
+        options: ['Slower TLS', 'A key change without a matching pin breaks every installed app version', 'It disables HTTP/2', 'It leaks tokens'],
+        answer: 1,
+        explain: 'Use SPKI pins, backup pins and a kill switch, or skip pinning.'
+      },
+      {
+        q: 'In the single-flight refresher, why check whether the token changed since the request was sent?',
+        options: ['To log it', 'A concurrent request may already have refreshed it, so just retry instead of refreshing again', 'To detect clock skew', 'Because OkHttp requires it'],
+        answer: 1,
+        explain: 'It prevents a second refresh with an already-rotated token.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>12 · API Design for Mobile — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .vb-svg { display: block; width: 100%; height: auto; margin-top: var(--s-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+    .diffbox { font-family: var(--font-mono); font-size: 12px; margin-top: var(--s-3); padding: var(--s-2) var(--s-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--code-bg); white-space: pre; overflow-x: auto; line-height: 1.55; }
+    .diffbox .add { color: var(--ok); }
+    .diffbox .del { color: var(--bad); }
+  </style>
+</head>
+<body data-root="../" data-lesson="12">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>A web frontend is redeployed with the backend: everyone gets the new version on refresh. A mobile app is <strong>installed</strong>. Users update when they feel like it, store review takes time, and some devices can't run your newest version at all. At any moment your API serves <strong>a dozen app versions at once, some of them years old</strong>, and you cannot change their code. Every API change has to be safe for all of them.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🔌</span>
+      <div><span class="title">Analogy: wall sockets</span>
+        <p>Electricity companies can upgrade power plants whenever they like, but they can't change the plug shape: millions of appliances already in homes expect it. New appliances can use new features (USB-C ports in the socket), as long as the old plug still works. Your API is the socket; installed apps are the appliances.</p>
+      </div>
+    </div>
+
+    <h3>Compatibility rules</h3>
+    <ul>
+      <li><strong>Safe (additive)</strong>: new endpoints, new <em>optional</em> response fields, new optional request parameters with server defaults.</li>
+      <li><strong>Breaking</strong>: removing or renaming fields, changing a type (number → object), making a request field required, changing meaning (cents → euros), and, surprisingly often, <strong>adding an enum value</strong> that old clients can't parse.</li>
+      <li><strong>Tolerant readers</strong>: clients should ignore unknown fields (<code>ignoreUnknownKeys = true</code> in kotlinx.serialization, which is <em>false</em> by default) and map unknown enum values to an <code>unknown</code> case. Bake this into version 1.0, because you can't add it later to versions already installed.</li>
+    </ul>
+
+    <h3>Tools for evolving an API</h3>
+    <ul>
+      <li><strong>Expand → migrate → contract</strong>: add the new field next to the old one, ship clients that use it, wait until old versions fade (watch analytics), then remove the old field.</li>
+      <li><strong>Versioning</strong>: <code>/v2/orders</code> or a header. Clean for big redesigns, but every version is code you maintain and test.</li>
+      <li><strong>Backend for Frontend (BFF)</strong>: a thin API layer per client type (iOS/Android/web) that aggregates microservices into screen-shaped responses and adapts by <code>App-Version</code> header. Fewer round trips on slow networks, smaller payloads, and one place to keep old versions working.</li>
+      <li><strong>Minimum supported version</strong>: a remote-config value or <code>426 Upgrade Required</code> response that shows a "please update" screen. Your last resort; use soft prompts first.</li>
+      <li><strong>Server-driven UI</strong>: the server sends screen layouts as data, so you can change them without an app release. Powerful for home feeds and promos, heavy for everything else.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Design payloads for the screen and the network</span>
+        <p>Mobile networks punish round trips, so one request per screen is better than five (BFF or GraphQL). Paginate with cursors, compress (gzip/brotli), send only fields the screen uses, include ETags for caching (lesson 06), and accept an <code>Idempotency-Key</code> header on writes so retries over flaky networks don't double-charge (lesson 21).</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 260" role="img" aria-label="App versions 3.0 through 3.9 call a mobile BFF, sending an App-Version header. The BFF calls the orders, users and catalog services, aggregates them into one screen-shaped response, and adapts the shape for older versions. Versions below the minimum get 426 Upgrade Required.">
+        <g class="node ui" transform="translate(20,30)"><rect width="130" height="34" rx="8"/><text x="65" y="17">App v3.9 (new)</text></g>
+        <g class="node ui" transform="translate(20,80)"><rect width="130" height="34" rx="8"/><text x="65" y="17">App v3.4</text></g>
+        <g class="node ui" transform="translate(20,130)"><rect width="130" height="34" rx="8"/><text x="65" y="17">App v3.1 (old)</text></g>
+        <g class="node ui ghost" transform="translate(20,190)"><rect width="130" height="34" rx="8"/><text x="65" y="17">App v2.x</text></g>
+
+        <g class="node api" transform="translate(250,70)"><rect width="170" height="70" rx="10"/><text x="85" y="20">Mobile BFF</text><text class="sub" x="85" y="38">aggregate · shape</text><text class="sub" x="85" y="54">adapt by App-Version</text></g>
+        <path class="edge" d="M150 47 L248 88" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M150 97 L248 105" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M150 147 L248 122" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="200" y="66">App-Version: 3.9.0</text>
+        <path class="edge bad dashed" d="M248 136 L152 200" marker-end="url(#sd-arrow-bad)"/>
+        <text class="edge-label" x="232" y="188">426 Upgrade Required</text>
+
+        <g class="node external" transform="translate(520,20)"><rect width="170" height="34" rx="8"/><text x="85" y="17">orders service</text></g>
+        <g class="node external" transform="translate(520,88)"><rect width="170" height="34" rx="8"/><text x="85" y="17">users service</text></g>
+        <g class="node external" transform="translate(520,156)"><rect width="170" height="34" rx="8"/><text x="85" y="17">catalog service</text></g>
+        <path class="edge" d="M420 92 L518 40" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M420 105 H518" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M420 118 L518 170" marker-end="url(#sd-arrow)"/>
+        <text class="label muted" x="250" y="168">1 request per screen instead of 3</text>
+        <text class="label muted" x="250" y="236">old versions keep the response shape they understand</text>
+      </svg>
+      <div class="legend" data-items="ui api external"></div>
+      <figcaption>Figure 1 — A BFF gives each screen one round trip and is the single place where old app versions are kept working.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Your app has 5 million daily users spread over versions 3.0 to 3.9. Version 3.9 (released last week) already understands the new API. Pick a backend change and a rollout strategy, and see who breaks.</p>
+
+    <div class="sim" id="api-sim">
+      <div class="sim-head"><h3>Ship an API change</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">API change</span>
+            <select id="api-change">
+              <option value="add-field">Add optional response field "badge"</option>
+              <option value="add-enum" selected>Add enum value OrderStatus.RETURNED</option>
+              <option value="rename">Rename "price" → "amount"</option>
+              <option value="type">Change "price": 1299 → { amount, currency }</option>
+              <option value="remove">Remove deprecated "legacy_banner"</option>
+              <option value="required">Require new request field "device_id"</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">Rollout strategy</span>
+            <select id="api-strategy">
+              <option value="none" selected>Just deploy it</option>
+              <option value="expand">Expand / contract (keep old field, add new)</option>
+              <option value="version">New endpoint version (/v2)</option>
+              <option value="bff">BFF adapts response by App-Version</option>
+              <option value="force">Force update below minimum version</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">Minimum supported version (for force update) <output id="api-min-out"></output></span><input type="range" id="api-min" min="0" max="9" value="6"></label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="api-strict"> Versions before 3.5 used strict JSON decoding (fail on unknown keys)</label>
+          </div>
+        </div>
+        <div class="diffbox" id="api-diff"></div>
+        <svg class="vb-svg" id="api-svg" viewBox="0 0 720 230" role="img" aria-label="Bar chart of daily users per app version, coloured by whether that version keeps working"></svg>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Users broken</span><span class="stat-value" id="api-broken">—</span></div>
+          <div class="stat"><span class="stat-label">Forced to update</span><span class="stat-value" id="api-forced">—</span></div>
+          <div class="stat"><span class="stat-label">Unaffected</span><span class="stat-value" id="api-fine">—</span></div>
+          <div class="stat"><span class="stat-label">Ongoing cost</span><span class="stat-value" id="api-cost" style="font-size: var(--fs-base)">—</span></div>
+        </div>
+        <p class="muted" id="api-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Tolerant readers on every platform: ignore unknown fields, treat missing optional fields as defaults, and decode unknown enum values to <code>unknown</code> instead of crashing. Ship this in your very first version. The last tab is a tiny BFF that shapes the response by app version.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="OrderDto.kt" data-note="kotlinx.serialization. The defaults are strict: ignoreUnknownKeys is false and unknown enum values throw.">
+        val ApiJson = Json {
+            ignoreUnknownKeys = true      // new server fields don't crash old apps
+            coerceInputValues = true      // null / unknown enum for a non-null field → use the default value
+            explicitNulls = false
+        }
+
+        @Serializable
+        enum class OrderStatus {
+            @SerialName("pending") PENDING,
+            @SerialName("shipped") SHIPPED,
+            @SerialName("delivered") DELIVERED,
+            UNKNOWN,                       // fallback; the UI shows a generic state
+        }
+
+        @Serializable
+        data class OrderDto(
+            val id: String,
+            val status: OrderStatus = OrderStatus.UNKNOWN,  // with coerceInputValues: unknown value → UNKNOWN
+            val price: Long? = null,                        // old field, kept during expand/contract
+            val amount: MoneyDto? = null,                   // new field
+            val badge: String? = null,                      // optional additions always get defaults
+        ) {
+            fun displayPrice(): Money = amount?.toMoney() ?: Money(price ?: 0, "EUR")
+        }
+
+        // Send the version on every request so the BFF can adapt:
+        class VersionHeaderInterceptor : Interceptor {
+            override fun intercept(chain: Interceptor.Chain): Response = chain.proceed(
+                chain.request().newBuilder()
+                    .header("App-Version", BuildConfig.VERSION_NAME)
+                    .header("App-Platform", "android")
+                    .build()
+            )
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="Order.swift" data-note="Codable ignores unknown keys by default, but a plain enum throws on unknown raw values: add the fallback by hand.">
+        enum OrderStatus: String, Codable {
+            case pending, shipped, delivered
+            case unknown
+
+            init(from decoder: Decoder) throws {
+                let raw = try decoder.singleValueContainer().decode(String.self)
+                self = OrderStatus(rawValue: raw) ?? .unknown   // RETURNED from a newer server → .unknown
+            }
+        }
+
+        struct Order: Decodable {
+            let id: String
+            let status: OrderStatus
+            let price: Int?          // old
+            let amount: Money?       // new
+            let badge: String?
+
+            enum CodingKeys: String, CodingKey { case id, status, price, amount, badge }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                id = try c.decode(String.self, forKey: .id)
+                status = (try? c.decode(OrderStatus.self, forKey: .status)) ?? .unknown
+                price = try c.decodeIfPresent(Int.self, forKey: .price)
+                amount = try? c.decodeIfPresent(Money.self, forKey: .amount)   // a bad shape doesn't kill the whole list
+                badge = try c.decodeIfPresent(String.self, forKey: .badge)
+            }
+
+            var displayPrice: Money { amount ?? Money(cents: price ?? 0, currency: "EUR") }
+        }
+
+        // Every request: request.setValue(Bundle.main.appVersion, forHTTPHeaderField: "App-Version")
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="order.dart" data-note="json_serializable: unknownEnumValue gives the fallback. Unknown keys are ignored unless you set disallowUnrecognizedKeys.">
+        import 'package:json_annotation/json_annotation.dart';
+        part 'order.g.dart';
+
+        enum OrderStatus {
+          @JsonValue('pending') pending,
+          @JsonValue('shipped') shipped,
+          @JsonValue('delivered') delivered,
+          unknown,
+        }
+
+        @JsonSerializable()
+        class Order {
+          Order({required this.id, this.status = OrderStatus.unknown, this.price, this.amount, this.badge});
+
+          final String id;
+          @JsonKey(unknownEnumValue: OrderStatus.unknown)
+          final OrderStatus status;
+          final int? price;      // old
+          final Money? amount;   // new
+          final String? badge;
+
+          Money get displayPrice => amount ?? Money(cents: price ?? 0, currency: 'EUR');
+
+          factory Order.fromJson(Map<String, dynamic> json) => _$OrderFromJson(json);
+        }
+
+        // Dio: dio.options.headers['App-Version'] = packageInfo.version;
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="order.ts" data-note="React Native with zod: .catch() supplies fallbacks so one unexpected value doesn't fail the whole response.">
+        import { z } from 'zod';
+
+        const OrderStatus = z.enum(['pending', 'shipped', 'delivered', 'unknown']).catch('unknown');
+
+        const Money = z.object({ amount: z.number(), currency: z.string() });
+
+        export const Order = z.object({
+          id: z.string(),
+          status: OrderStatus,
+          price: z.number().optional(),            // old
+          amount: Money.optional().catch(undefined), // new
+          badge: z.string().optional(),
+        }); // z.object() strips unknown keys instead of failing
+
+        export type Order = z.infer<typeof Order>;
+        export const displayPrice = (o: Order) => o.amount ?? { amount: (o.price ?? 0) / 100, currency: 'EUR' };
+
+        // Parse lists item by item so one bad order doesn't blank the screen:
+        export const parseOrders = (raw: unknown[]) =>
+          raw.flatMap((r) => { const p = Order.safeParse(r); return p.success ? [p.data] : []; });
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="bff.js" data-run>
+        // A tiny BFF: one internal model, shaped for each app version.
+        const order = { id: 'o1', status: 'returned', amount: { amount: 12.99, currency: 'EUR' } };
+
+        const lt = (v, target) => v.split('.').map(Number).reduce((acc, n, i) => acc ?? (n === target[i] ? null : n < target[i]), null) ?? false;
+
+        function shapeOrder(o, appVersion) {
+          const out = { id: o.id, status: o.status, amount: o.amount };
+          if (lt(appVersion, [3, 9])) out.price = Math.round(o.amount.amount * 100);     // old clients read cents in "price"
+          if (lt(appVersion, [3, 4]) && !['pending', 'shipped', 'delivered'].includes(o.status)) out.status = 'delivered'; // closest known value
+          return out;
+        }
+
+        for (const v of ['3.9.0', '3.5.2', '3.1.0']) console.log(v, JSON.stringify(shapeOrder(order, v)));
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Strategy</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Additive changes only</td><td>Default for every change</td><td>Fundamental redesigns</td><td>Zero coordination, nothing breaks</td><td>Payloads accumulate legacy fields</td></tr>
+          <tr><td>Expand / contract</td><td>Renames, type changes, removals</td><td>You can't measure version adoption</td><td>Safe, gradual</td><td>Takes months; needs analytics to know when to contract</td></tr>
+          <tr><td>Versioned endpoints</td><td>Big redesigns of a resource</td><td>Small tweaks (version explosion)</td><td>Clear contracts, old clients untouched</td><td>Every version maintained, tested and secured</td></tr>
+          <tr><td>BFF per client</td><td>Several microservices, chatty screens, many app versions</td><td>One small monolith API</td><td>One round trip per screen, version adapters in one place</td><td>Another service to own; logic can leak into it</td></tr>
+          <tr><td>Forced update</td><td>Security fixes, unavoidable breaks, very old versions</td><td>Routine changes</td><td>Lets you drop old code paths</td><td>Annoys users, some can't update (old OS), churn</td></tr>
+          <tr><td>GraphQL</td><td>Many screens with different data needs</td><td>Simple CRUD, strict caching needs</td><td>Clients ask for exactly the fields they use; additive by nature</td><td>Server complexity, query cost control, HTTP caching harder</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why is API backward compatibility harder for mobile than for web?</summary>
+      <div class="answer"><p>Web clients reload the latest code; mobile apps stay installed at whatever version the user has, sometimes for years, and you can't patch them. So the API must keep serving every version still in use, and changes must be additive or rolled out with expand/contract, versioning or a BFF.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Is adding a value to an enum a breaking change?</summary>
+      <div class="answer"><p>For mobile clients, often yes: Swift enums, kotlinx.serialization and many JSON libraries throw on unknown values, crashing the screen or the app. Clients should map unknown values to an "unknown" case from version one; the server can also send new values only to versions that declare support (via App-Version).</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What is a BFF and when would you introduce one?</summary>
+      <div class="answer"><p>A Backend for Frontend is an API layer owned by (or close to) the client team that aggregates internal services into screen-shaped responses. Introduce it when screens need several calls (slow on mobile networks), payloads carry lots of unused data, or many app versions need adapting. Keep business logic in the domain services; the BFF only composes and shapes.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you decide when to drop support for an old app version?</summary>
+      <div class="answer"><p>Use analytics on active users per version (and per OS version, since some devices can't update). Set a policy, e.g. support versions released in the last 12–18 months or above 1% of DAU. First show soft update prompts, then a hard minimum via remote config or 426 responses, with a store link. Security issues justify forcing sooner.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Design how the app learns it must update, without shipping a new version for that.</summary>
+      <div class="answer"><p>At startup and periodically, the app fetches a small config (remote config or a /config endpoint, cached with a TTL) with min_supported_version, recommended_version and messages per platform. Below min: blocking screen with a store link (and an in-app update flow on Android via Play Core). Below recommended: dismissible prompt. As a safety net, the API returns 426 with the same info if an unsupported version calls it, and the app's HTTP layer handles 426 globally. Make sure the config call itself never depends on APIs you might change.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-12"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Your API always serves many installed app versions you can't change.</li>
+      <li>Additive changes are safe; renames, type changes, removals and new required fields are breaking, and so are new enum values for intolerant clients.</li>
+      <li>Ship tolerant readers from v1: ignore unknown keys, unknown enum → unknown, optional fields with defaults.</li>
+      <li>Evolve with expand/contract, versioned endpoints or a BFF that adapts by App-Version.</li>
+      <li>Keep a remote minimum-version switch as the last resort, and decide using per-version analytics.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Install base vs API change
+     ------------------------------------------------------------------------
+     Versions 3.0–3.9 with a typical long-tail share of daily users.
+     Client capabilities per version:
+       strict JSON decoding (optional) : < 3.5
+       unknown-enum fallback           : ≥ 3.4
+       reads new field / sends device_id / no longer needs legacy_banner:
+         rename/type: only 3.9 understands the new shape
+         required:    ≥ 3.6 sends device_id
+         remove:      < 3.2 require legacy_banner
+     Strategy then decides who actually breaks:
+       expand  → old field kept / server default (enum + strict-add still break)
+       version → old clients stay on v1: nobody breaks, 2 versions to maintain
+       bff     → shaped per version: nobody breaks, adapter code to maintain
+       force   → versions below the minimum are blocked (forced to update)
+     ======================================================================== */
+  var SHARES = [2, 3, 4, 5, 6, 8, 10, 15, 25, 22]; // % of DAU for 3.0 … 3.9
+  var DAU = 5000000;
+  function $(id) { return document.getElementById(id); }
+
+  var DIFFS = {
+    'add-field': '  {\n    "id": "o1",\n    "status": "shipped",\n    "price": 1299,\n<span class="add">+   "badge": "Bestseller"</span>\n  }',
+    'add-enum': '  {\n    "id": "o1",\n<span class="del">-   "status": "delivered"</span>\n<span class="add">+   "status": "returned"      // new value</span>\n  }',
+    'rename': '  {\n    "id": "o1",\n<span class="del">-   "price": 1299</span>\n<span class="add">+   "amount": 1299</span>\n  }',
+    'type': '  {\n    "id": "o1",\n<span class="del">-   "price": 1299</span>\n<span class="add">+   "price": { "amount": 12.99, "currency": "EUR" }</span>\n  }',
+    'remove': '  {\n    "id": "o1",\n    "price": 1299,\n<span class="del">-   "legacy_banner": { … }     // old versions treat it as required</span>\n  }',
+    'required': '  POST /orders\n  {\n    "items": [ … ],\n<span class="add">+   "device_id": "…"           // server now rejects requests without it</span>\n  }'
+  };
+
+  // Does version index v (0 → 3.0) break under change c with no mitigation?
+  function breaks(c, v, strict) {
+    switch (c) {
+      case 'add-field': return strict && v < 5;
+      case 'add-enum': return v < 4;
+      case 'rename': case 'type': return v < 9;
+      case 'remove': return v < 2;
+      case 'required': return v < 6;
+    }
+    return false;
+  }
+
+  function render() {
+    var c = $('api-change').value, st = $('api-strategy').value, strict = $('api-strict').checked, minV = +$('api-min').value;
+    $('api-min-out').textContent = '3.' + minV;
+    $('api-min').disabled = st !== 'force';
+    $('api-diff').innerHTML = DIFFS[c];
+
+    var status = SHARES.map(function (_, v) {
+      if (st === 'force' && v < minV) return 'forced';
+      var b = breaks(c, v, strict);
+      if (!b) return 'ok';
+      if (st === 'version' || st === 'bff') return 'ok';
+      if (st === 'expand' && (c === 'rename' || c === 'type' || c === 'remove' || c === 'required')) return 'ok';
+      return 'broken';
+    });
+    var sum = function (k) { return SHARES.reduce(function (a, s, i) { return a + (status[i] === k ? s : 0); }, 0); };
+    var broken = sum('broken'), forced = sum('forced'), fine = sum('ok');
+
+    // chart
+    var W = 720, H = 230, L = 50, B = 36, T = 18, bw = (W - L - 20) / SHARES.length, maxS = 30, s = '';
+    [0, 10, 20, 30].forEach(function (g) {
+      var y = T + (H - T - B) * (1 - g / maxS);
+      s += '<line x1="' + L + '" x2="' + (W - 10) + '" y1="' + y + '" y2="' + y + '" stroke="var(--border)"/><text x="' + (L - 6) + '" y="' + (y + 4) + '" text-anchor="end" font-size="11" fill="var(--text-3)">' + g + '%</text>';
+    });
+    var col = { ok: 'var(--ok)', broken: 'var(--bad)', forced: 'var(--warn)' };
+    SHARES.forEach(function (sh, v) {
+      var h = (H - T - B) * sh / maxS, x = L + v * bw + 6, y = T + (H - T - B) - h;
+      s += '<rect x="' + x + '" y="' + y + '" width="' + (bw - 12) + '" height="' + h + '" rx="4" fill="color-mix(in srgb, ' + col[status[v]] + ' 70%, var(--surface))"><title>v3.' + v + ': ' + sh + '% · ' + status[v] + '</title></rect>';
+      s += '<text x="' + (x + (bw - 12) / 2) + '" y="' + (y - 5) + '" text-anchor="middle" font-size="10" fill="var(--text-2)">' + SD.fmt.num(DAU * sh / 100) + '</text>';
+      s += '<text x="' + (x + (bw - 12) / 2) + '" y="' + (H - B + 16) + '" text-anchor="middle" font-size="11" fill="var(--text-2)">3.' + v + '</text>';
+    });
+    s += '<text x="' + (L + 4) + '" y="' + (H - 6) + '" font-size="10" fill="var(--text-3)">■ keeps working  ■ breaks  ■ blocked by force update     (labels: daily users)</text>';
+    $('api-svg').innerHTML = s;
+
+    SD.setStat('api-broken', broken + '% · ' + SD.fmt.num(DAU * broken / 100), broken ? 'bad' : 'ok');
+    SD.setStat('api-forced', forced + '% · ' + SD.fmt.num(DAU * forced / 100), forced ? 'warn' : 'ok');
+    SD.setStat('api-fine', fine + '%', fine === 100 ? 'ok' : null);
+    var cost = { none: 'none', expand: 'old field until versions fade', version: '2 endpoint versions', bff: 'version adapters in the BFF', force: 'update friction, churn' }[st];
+    SD.setStat('api-cost', cost);
+
+    var notes = [];
+    if (st === 'none' && broken === 0) notes.push('Additive and safe: tolerant clients ignore fields they don\'t know.');
+    if (c === 'add-field' && strict && broken) notes.push('Even an "additive" change breaks clients that decode strictly. kotlinx.serialization defaults to ignoreUnknownKeys = false, so this happens in real apps.');
+    if (c === 'add-enum' && broken) notes.push('Versions before 3.4 have no fallback for unknown enum values. Expand/contract can\'t help (there\'s no "old field" to keep); a BFF or versioned endpoint can send those versions a value they know.');
+    if ((c === 'rename' || c === 'type') && st === 'none') notes.push('Only 3.9 understands the new shape: three quarters of your users see broken screens tomorrow morning.');
+    if (st === 'expand' && broken === 0) notes.push('Send both fields; remove the old one only when analytics show the old versions are gone. That can take a year.');
+    if (st === 'force') notes.push('Force-updating everyone below 3.' + minV + ' blocks ' + SD.fmt.num(DAU * forced / 100) + ' people at app launch, and some can\'t update because their OS is too old. Use it for security fixes, not convenience.');
+    if (st === 'bff' || st === 'version') notes.push('Nobody breaks, at the price of code that keeps old shapes alive. Delete the adapters when the versions disappear.');
+    $('api-note').textContent = notes.join(' ');
+  }
+
+  ['api-change', 'api-strategy', 'api-strict', 'api-min'].forEach(function (id) { $(id).addEventListener('input', render); });
+  render();
+
+  SD.quiz('#quiz-12', {
+    questions: [
+      {
+        q: 'Which change is safe for all installed app versions (assuming tolerant JSON parsing)?',
+        options: ['Renaming a field', 'Adding an optional response field', 'Making a request field required', 'Changing a number to an object'],
+        answer: 1,
+        explain: 'Additive optional fields are ignored by clients that don\'t know them.'
+      },
+      {
+        q: 'Old iOS versions crash when the server sends <code>status: "returned"</code>. Why?',
+        options: ['The payload is too large', 'Their enum decoding has no fallback for unknown values', 'APNs blocked it', 'The JSON is invalid'],
+        answer: 1,
+        explain: 'A plain Codable enum throws on unknown raw values. Add an unknown case from v1.'
+      },
+      {
+        q: 'What is the "expand / contract" pattern?',
+        options: ['Scaling servers up and down', 'Add the new field next to the old, migrate clients, remove the old one later', 'Compress then decompress payloads', 'Version every endpoint'],
+        answer: 1,
+        explain: 'It changes the contract without breaking anyone, at the cost of time.'
+      },
+      {
+        q: 'A key benefit of a BFF for mobile?',
+        options: ['It replaces the database', 'One screen-shaped request instead of many, and one place to adapt for app versions', 'It removes the need for auth', 'It makes the app smaller'],
+        answer: 1,
+        explain: 'Fewer round trips on slow networks, and version adapters in one place.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

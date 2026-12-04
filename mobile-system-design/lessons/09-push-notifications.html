@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>09 · Push Notifications — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .funnel { display: grid; gap: 6px; margin-top: var(--s-4); }
+    .funnel-row { display: grid; grid-template-columns: 190px 1fr 110px; gap: var(--s-2); align-items: center; font-size: var(--fs-sm); }
+    .funnel-bar { height: 18px; border-radius: 5px; background: var(--surface-3); overflow: hidden; }
+    .funnel-bar > span { display: block; height: 100%; background: var(--c-push); transition: width 300ms ease; }
+    .funnel-row.loss .funnel-bar > span { background: var(--bad); opacity: 0.75; }
+    .funnel-row .n { font-family: var(--font-mono); text-align: right; }
+    .curve { display: block; width: 100%; height: auto; margin-top: var(--s-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+    @media (max-width: 560px) { .funnel-row { grid-template-columns: 120px 1fr 80px; } }
+  </style>
+</head>
+<body data-root="../" data-lesson="09">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Your backend can't open a connection to a phone: phones sit behind carrier NAT, change networks constantly and sleep most of the day. Instead, the OS keeps <strong>one shared, battery-optimised connection</strong> to the platform push service: <strong>FCM</strong> (Firebase Cloud Messaging) on Android, <strong>APNs</strong> (Apple Push Notification service) on iOS. Your server sends a message to that service, addressed by a <strong>device token</strong>, and the service delivers it when it can.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">📮</span>
+      <div><span class="title">Analogy: the post office and a PO box</span>
+        <p>You don't drive to every customer's house; you hand letters to the post office with a PO box number (the token). The post office delivers when the person is home. If they moved and never told you (uninstalled), the post office returns the letter "no such box", and you should stop writing to that address. And you can't make the post office deliver faster than it wants to.</p>
+      </div>
+    </div>
+
+    <h3>The token lifecycle</h3>
+    <ul>
+      <li>On launch the app asks the OS for a token (<code>FirebaseMessaging.getToken()</code> / <code>registerForRemoteNotifications</code>) and sends it to <em>your</em> backend with the user id, platform, app version and locale.</li>
+      <li>Tokens <strong>change</strong>: reinstall, restore to a new phone, app data cleared, or periodic refresh. Handle <code>onNewToken</code> / <code>didRegisterForRemoteNotificationsWithDeviceToken</code> every launch and upsert.</li>
+      <li>Tokens <strong>die</strong>: uninstall or long inactivity. FCM returns <code>UNREGISTERED</code> (404), APNs returns <code>410 Unregistered</code>. Delete those tokens, or your sends get slower, costlier and your delivery stats lie.</li>
+      <li>One user has many devices; one device can be signed out. Store tokens per <em>installation</em>, and unlink on sign-out so the next user of a shared phone doesn't get your messages.</li>
+    </ul>
+
+    <h3>Kinds of push</h3>
+    <ul>
+      <li><strong>Visible (alert) notification</strong>: the OS shows it even if your app isn't running. Needs the user's permission: always on iOS, and on Android 13+ (<code>POST_NOTIFICATIONS</code>).</li>
+      <li><strong>Data / silent push</strong> (<code>content-available: 1</code> on iOS): wakes the app briefly to sync. iOS throttles these heavily (a few per hour) and drops them if the user force-quit the app. Never rely on silent push for delivery.</li>
+      <li><strong>Priority</strong>: high priority wakes a dozing Android phone immediately; normal waits for a maintenance window (lesson 08). Abuse high priority and FCM deprioritises your app.</li>
+      <li><strong>Collapse key</strong> (<code>collapse_key</code> / <code>apns-collapse-id</code>): newer messages replace older ones with the same key, so a phone offline during 5 score updates gets only the latest.</li>
+      <li><strong>TTL</strong> (<code>ttl</code> / <code>apns-expiration</code>): how long the service keeps trying. "Your ride is here" is useless after 5 minutes.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Push is a doorbell, not a delivery truck</span>
+        <p>Put a small payload in the push (title, body, ids) and fetch the real data from your API when the app opens or the notification is tapped. The local DB and sync (lesson 07) remain the source of truth; push only says "something changed". Payload limit is 4 KB on both platforms.</p>
+      </div>
+    </div>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">Delivery is best-effort</span>
+        <p>Neither FCM nor APNs guarantees delivery or order, and APNs stores only the <em>last</em> notification per device while it's offline. Chat apps send the push <em>and</em> sync on open; anything important must also be visible in-app.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 270" role="img" aria-label="The app registers with the OS and gets a device token, which it sends to the backend token store. To notify, the backend's push worker reads tokens from a queue and sends them to FCM or APNs, which deliver over the OS's persistent connection. Invalid-token responses flow back so the backend deletes dead tokens.">
+        <rect class="device" x="8" y="20" width="200" height="230"/>
+        <text class="device-label" x="24" y="42">Phone</text>
+        <g class="node ui" transform="translate(30,60)"><rect width="156" height="38" rx="8"/><text x="78" y="13">Your app</text><text class="sub" x="78" y="28">gets token · shows notif.</text></g>
+        <g class="node external" transform="translate(30,170)"><rect width="156" height="40" rx="8"/><text x="78" y="14">OS push daemon</text><text class="sub" x="78" y="29">one shared connection</text></g>
+        <path class="edge" d="M108 98 V168" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="114" y="138" text-anchor="start">① token</text>
+
+        <g class="node api" transform="translate(270,40)"><rect width="150" height="40" rx="8"/><text x="75" y="14">Backend API</text><text class="sub" x="75" y="29">POST /devices</text></g>
+        <g class="node localdb" transform="translate(470,40)"><rect width="140" height="40" rx="8"/><text x="75" y="14">Token store</text><text class="sub" x="70" y="29">user · token · platform</text></g>
+        <path class="edge" d="M186 72 L268 60" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="226" y="56">② register</text>
+        <path class="edge" d="M420 60 H468" marker-end="url(#sd-arrow)"/>
+
+        <g class="node queue" transform="translate(470,120)"><rect width="140" height="40" rx="8"/><text x="70" y="14">Push worker</text><text class="sub" x="70" y="29">fan-out · rate limit</text></g>
+        <path class="edge" d="M540 80 V118" marker-end="url(#sd-arrow)"/>
+        <g class="node push" transform="translate(270,190)"><rect width="150" height="44" rx="8"/><text x="75" y="16">FCM / APNs</text><text class="sub" x="75" y="32">stores until TTL</text></g>
+        <path class="edge" d="M470 150 L420 200" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="470" y="186">③ send(token, msg)</text>
+        <path class="edge accent" d="M270 212 L188 194" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="230" y="236">④ deliver</text>
+        <path class="edge bad dashed" d="M420 222 C 560 240, 640 200, 610 82" marker-end="url(#sd-arrow-bad)"/>
+        <text class="edge-label" x="640" y="200">410 / UNREGISTERED → delete</text>
+      </svg>
+      <div class="legend" data-items="ui api localdb queue push external"></div>
+      <figcaption>Figure 1 — Tokens flow up to your backend; messages flow out through FCM/APNs; dead-token errors flow back for cleanup.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Marketing wants to send a notification to everyone. Follow the message through the funnel: stale tokens, permissions, devices that are offline, and the spike your own backend gets when people tap it.</p>
+
+    <div class="sim" id="push-sim">
+      <div class="sim-head"><h3>Campaign to a large audience</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Audience (registered installs) <output id="push-n-out"></output></span><input type="range" id="push-n" min="0" max="4" step="1" value="2"></label>
+          <label class="ctl"><span class="ctl-label">iOS share <output for="push-ios"></output></span><input type="range" id="push-ios" min="0" max="100" step="5" value="45"></label>
+          <label class="ctl"><span class="ctl-label">Push worker send rate</span>
+            <select id="push-rate">
+              <option value="1000">1,000 / s (one worker)</option>
+              <option value="10000" selected>10,000 / s</option>
+              <option value="100000">100,000 / s (everyone at once)</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">TTL (time to live)</span>
+            <select id="push-ttl">
+              <option value="1">1 hour (time-sensitive)</option>
+              <option value="24" selected>1 day</option>
+              <option value="672">4 weeks (FCM max)</option>
+            </select></label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="push-hyg" checked> Token hygiene (delete on 410/UNREGISTERED, upsert on refresh, drop inactive &gt; 270 days)</label>
+            <label class="check"><input type="checkbox" id="push-hi"> High priority (wakes dozing Android phones)</label>
+          </div>
+        </div>
+
+        <div class="funnel" id="push-funnel"></div>
+        <svg class="curve" id="push-curve" viewBox="0 0 720 200" role="img" aria-label="Cumulative share of valid devices that received the message over the first 24 hours"></svg>
+
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Wasted sends (dead tokens)</span><span class="stat-value" id="push-waste">—</span></div>
+          <div class="stat"><span class="stat-label">Time to hand all to FCM/APNs</span><span class="stat-value" id="push-dur">—</span></div>
+          <div class="stat"><span class="stat-label">Delivered in 5 min</span><span class="stat-value" id="push-5m">—</span></div>
+          <div class="stat"><span class="stat-label">Peak load on your API from taps</span><span class="stat-value" id="push-peak">—</span></div>
+        </div>
+        <p class="muted" id="push-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+        <p class="muted" style="font-size: var(--fs-sm); margin: 0">Illustrative model: typical published ranges for opt-in (iOS ≈ 50–60%, Android ≈ 80%+), stale-token share and tap-through rates. Your app's numbers will differ; measure them.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The client side on every platform: ask permission at a sensible moment, get the token, upsert it on every launch and refresh, and handle taps by deep-linking and fetching fresh data. The last tab is the server-side fan-out with token cleanup.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="PushService.kt" data-note="firebase-messaging-ktx. Declare the service in AndroidManifest.xml with the com.google.firebase.MESSAGING_EVENT intent filter. Android 13+: request POST_NOTIFICATIONS at runtime.">
+        class PushService : FirebaseMessagingService() {
+
+            // Called on first install, reinstall, restore, and whenever FCM rotates the token.
+            override fun onNewToken(token: String) {
+                DeviceRegistry.enqueueUpsert(applicationContext, token) // WorkManager job: retries offline
+            }
+
+            // App in foreground: always called. Background: called for data-only messages;
+            // "notification" messages are shown by the system tray instead.
+            override fun onMessageReceived(message: RemoteMessage) {
+                val data = message.data
+                when (data["type"]) {
+                    "chat" -> SyncWorker.enqueueNow(applicationContext, conversationId = data["cid"]) // doorbell → sync
+                    else -> Notifications.show(applicationContext, message.notification?.title, message.notification?.body, data)
+                }
+            }
+        }
+
+        object DeviceRegistry {
+            fun enqueueUpsert(context: Context, token: String) {
+                val req = OneTimeWorkRequestBuilder<UpsertTokenWorker>()
+                    .setInputData(workDataOf("token" to token))
+                    .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
+                    .build()
+                WorkManager.getInstance(context).enqueueUniqueWork("push-token", ExistingWorkPolicy.REPLACE, req)
+            }
+        }
+
+        class UpsertTokenWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+            override suspend fun doWork(): Result = try {
+                api.upsertDevice(DeviceDto(
+                    installationId = Installation.id(applicationContext), // stable per install, not per user
+                    token = inputData.getString("token")!!,
+                    platform = "android",
+                    appVersion = BuildConfig.VERSION_NAME,
+                    locale = Locale.getDefault().toLanguageTag(),
+                ))
+                Result.success()
+            } catch (e: IOException) { Result.retry() }
+        }
+
+        // In the Activity, after the user does something that makes notifications obviously useful:
+        val askPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            analytics.log("push_permission", granted)
+        }
+        fun maybeAskForPush() {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                askPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="Push.swift" data-note="Enable the Push Notifications capability. APNs tokens are raw bytes: send them hex-encoded. With Firebase on iOS, set Messaging.messaging().apnsToken and use the FCM token instead.">
+        import UIKit
+        import UserNotifications
+
+        final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+
+            func application(_ app: UIApplication,
+                             didFinishLaunchingWithOptions opts: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+                UNUserNotificationCenter.current().delegate = self
+                app.registerForRemoteNotifications()           // safe every launch; token may have changed
+                return true
+            }
+
+            /// Ask at a meaningful moment ("Notify me when my order ships"), not on first launch.
+            func requestPushPermission() async -> Bool {
+                let granted = (try? await UNUserNotificationCenter.current()
+                    .requestAuthorization(options: [.alert, .badge, .sound])) ?? false
+                return granted
+            }
+
+            func application(_ app: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+                let hex = token.map { String(format: "%02x", $0) }.joined()
+                Task { try? await API.shared.upsertDevice(token: hex, platform: "ios",
+                                                         appVersion: Bundle.main.appVersion) }
+            }
+
+            func application(_ app: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+                Log.error("APNs registration failed: \(error)")  // e.g. simulator without push support
+            }
+
+            // Show banners even while the app is in the foreground.
+            func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification) async
+                -> UNNotificationPresentationOptions { [.banner, .sound] }
+
+            // User tapped the notification: deep-link and fetch fresh data.
+            func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse) async {
+                if let cid = r.notification.request.content.userInfo["cid"] as? String {
+                    await Router.shared.open(.conversation(id: cid))
+                }
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="push.dart" data-note="firebase_messaging (+ flutter_local_notifications to show banners in the foreground). The background handler must be a top-level function.">
+        import 'package:firebase_messaging/firebase_messaging.dart';
+
+        @pragma('vm:entry-point')
+        Future<void> onBackgroundMessage(RemoteMessage message) async {
+          // Runs in a separate isolate: keep it short, e.g. write to the local DB.
+          if (message.data['type'] == 'chat') await SyncService.syncConversation(message.data['cid']);
+        }
+
+        class PushSetup {
+          final _fm = FirebaseMessaging.instance;
+
+          Future<void> init(Api api) async {
+            FirebaseMessaging.onBackgroundMessage(onBackgroundMessage);
+
+            final token = await _fm.getToken();
+            if (token != null) await api.upsertDevice(token: token, platform: defaultTargetPlatform.name);
+            _fm.onTokenRefresh.listen((t) => api.upsertDevice(token: t, platform: defaultTargetPlatform.name));
+
+            FirebaseMessaging.onMessage.listen((m) => LocalNotifications.show(m)); // foreground
+            FirebaseMessaging.onMessageOpenedApp.listen(_openFromPush);           // tapped from background
+            final initial = await _fm.getInitialMessage();                        // tapped while terminated
+            if (initial != null) _openFromPush(initial);
+          }
+
+          Future<bool> askPermission() async {
+            final s = await _fm.requestPermission(alert: true, badge: true, sound: true);
+            return s.authorizationStatus == AuthorizationStatus.authorized;
+          }
+
+          void _openFromPush(RemoteMessage m) {
+            final cid = m.data['cid'];
+            if (cid != null) router.push('/chat/$cid');
+          }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="push.ts" data-note="React Native with @react-native-firebase/messaging (Notifee for foreground banners and channels). Expo apps can use expo-notifications with Expo's push service.">
+        import messaging, { FirebaseMessagingTypes } from '@react-native-firebase/messaging';
+        import { api } from './api';
+        import { navigate } from './navigation';
+
+        // Must be registered outside any component (index.js)
+        messaging().setBackgroundMessageHandler(async (msg) => {
+          if (msg.data?.type === 'chat') await syncConversation(String(msg.data.cid));
+        });
+
+        export async function initPush(): Promise<() => void> {
+          const token = await messaging().getToken();
+          await api.upsertDevice({ token, platform: Platform.OS });
+          const unsubRefresh = messaging().onTokenRefresh((t) => api.upsertDevice({ token: t, platform: Platform.OS }));
+
+          const open = (m: FirebaseMessagingTypes.RemoteMessage | null) => {
+            if (m?.data?.cid) navigate('Chat', { id: String(m.data.cid) });
+          };
+          const unsubOpen = messaging().onNotificationOpenedApp(open);
+          open(await messaging().getInitialNotification());
+          const unsubFg = messaging().onMessage(async (m) => showInAppBanner(m));
+
+          return () => { unsubRefresh(); unsubOpen(); unsubFg(); };
+        }
+
+        export async function askPushPermission(): Promise<boolean> {
+          const status = await messaging().requestPermission();
+          return status === messaging.AuthorizationStatus.AUTHORIZED || status === messaging.AuthorizationStatus.PROVISIONAL;
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="fanout.js" data-run data-note="Server-side fan-out with a rate limit and token cleanup, simulated. Real code calls the FCM HTTP v1 API and APNs over HTTP/2.">
+        // Fake push service: ~10% of tokens are dead (uninstalled apps).
+        const fakeSend = async (token) => (token.endsWith('7') ? { status: 404, error: 'UNREGISTERED' } : { status: 200 });
+
+        const tokens = Array.from({ length: 50 }, (_, i) => `tok_${1000 + i}`);
+        const RATE = 20;                       // messages per "second" (one batch per tick)
+        const dead = [];
+        let ok = 0;
+
+        for (let i = 0; i < tokens.length; i += RATE) {
+          const batch = tokens.slice(i, i + RATE);
+          const results = await Promise.all(batch.map(fakeSend));
+          results.forEach((r, k) => {
+            if (r.status === 200) ok++;
+            else if (r.error === 'UNREGISTERED') dead.push(batch[k]);     // → DELETE FROM devices WHERE token = ?
+          });
+          console.log(`batch ${i / RATE + 1}: sent ${batch.length}`);
+          await new Promise((r) => setTimeout(r, 100));                 // respect the rate limit
+        }
+        console.log(`accepted ${ok}, removing ${dead.length} dead tokens:`, dead.join(', '));
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Visible notification</td><td>The user should see it even if the app is closed</td><td>Pure data refresh</td><td>Shown by the OS, works when the app is killed</td><td>Needs permission; users disable noisy apps</td></tr>
+          <tr><td>Silent / data push</td><td>Prefetch so the app opens with fresh data</td><td>Anything that must arrive</td><td>Invisible, updates local DB</td><td>Throttled on iOS, dropped after force-quit, not guaranteed</td></tr>
+          <tr><td>High priority</td><td>Messages, calls, ride arrivals: user-visible and urgent</td><td>Marketing, background sync</td><td>Wakes devices in Doze immediately</td><td>Quota; FCM downgrades apps that misuse it</td></tr>
+          <tr><td>Direct FCM/APNs</td><td>You want control and low cost</td><td>Small team, many channels (email, SMS, in-app)</td><td>Free, no vendor lock-in</td><td>You build fan-out, cleanup, scheduling, analytics</td></tr>
+          <tr><td>Push vendor (OneSignal, Braze, Airship)</td><td>Marketing campaigns, segmentation, A/B tests</td><td>Strict data residency or cost limits</td><td>Dashboards, scheduling, multi-channel</td><td>Cost per user, another SDK, data shared with a vendor</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How do push notifications reach a phone?</summary>
+      <div class="answer"><p>The app gets a device token from the OS and registers it with your backend. To notify, the backend sends the message plus token to FCM (Android) or APNs (iOS). The OS keeps one persistent, battery-optimised connection to that service, which delivers the message, storing it until the TTL if the device is offline.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What should go in a push payload?</summary>
+      <div class="answer"><p>As little as possible: a title and body for display, ids for deep-linking (conversation id, order id), and a type. Not the full data, and nothing sensitive (it passes through Google/Apple and appears on lock screens). The app fetches real data from the API on open. Max payload is about 4 KB.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you design a backend to send a notification to 50 million users?</summary>
+      <div class="answer"><p>Don't loop in the request handler. Write a campaign record, then a job splits the audience into token batches on a queue (e.g. 500 per FCM batch / per HTTP/2 stream for APNs). Workers send with rate limits and retries with backoff on 429/5xx, delete tokens on UNREGISTERED/410, and record results. Spread the send over minutes (or by time zone) so taps don't flood your API, and make sends idempotent per (campaign, device) so retries don't double-notify.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> A chat app must notify within seconds when the app is closed, with no duplicates. How?</summary>
+      <div class="answer"><p>High-priority visible push with the message preview and a collapse id per conversation (or Notification Service Extension on iOS to decrypt/enrich). On tap or open, the app syncs from the server using the last-seen sequence number, so missed pushes don't matter. Dedupe in-app by message id. Use the message id as apns-collapse-id / tag to avoid duplicate banners when the same message is pushed twice.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Delivery rate dropped from 90% to 60% after a release. How do you investigate?</summary>
+      <div class="answer"><p>Segment by platform and app version. Check that the new version still calls token registration on launch and on refresh (a common regression), that it sends the token for the right environment (APNs sandbox vs production), and that sign-out isn't deleting tokens. Look at the ratio of UNREGISTERED responses, permission opt-in rate in analytics, and whether notification channels changed on Android. Compare "accepted by FCM/APNs" with "received" events logged by the app to see where the funnel breaks.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-09"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Phones receive push only through FCM/APNs, addressed by device tokens that change and die.</li>
+      <li>Upsert tokens on every launch and refresh; delete them on UNREGISTERED/410.</li>
+      <li>Push is a doorbell: small payload, then sync from the API. Delivery is best-effort.</li>
+      <li>Use TTL, collapse keys and priority deliberately; silent push is throttled.</li>
+      <li>Fan out through a queue with rate limits, and spread big campaigns so taps don't flood your backend.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Campaign funnel
+     ------------------------------------------------------------------------
+     targeted → valid tokens → permission granted → delivered within TTL
+     → displayed → tapped. Then two operational numbers:
+       send duration = valid tokens ÷ send rate
+       peak API load = taps arriving over the send window (they follow the
+                        send) — faster sends make a sharper spike.
+     Delivery over time: share of devices "reachable" by hour t:
+       online now (≈55%) + the rest coming online with τ ≈ 3 h.
+       Normal priority on Android: dozing devices wait for maintenance
+       windows (shifts the curve right). Messages expire at TTL.
+     All rates are illustrative assumptions, documented in the UI.
+     ======================================================================== */
+  var SIZES = [10000, 100000, 1000000, 10000000, 50000000];
+  function $(id) { return document.getElementById(id); }
+  function chk(id) { return $(id).checked; }
+
+  // Fraction of valid devices that have received the message by hour t.
+  function reached(t, ios, hi) {
+    var onlineNow = 0.55;
+    var tau = 3; // hours for the rest to come online
+    var base = onlineNow + (1 - onlineNow) * (1 - Math.exp(-t / tau));
+    // Android normal priority: ~35% of Android devices are dozing; they get it at the next window (avg ~1 h)
+    var dozing = (1 - ios) * 0.35 * (hi ? 0 : 1);
+    var dozeDelay = 1 - Math.exp(-t / 1); // maintenance windows
+    return Math.max(0, base - dozing * (1 - dozeDelay) * onlineNow) * 0.97; // ~3% never come back in time
+  }
+
+  function draw() {
+    var N = SIZES[+$('push-n').value];
+    $('push-n-out').textContent = SD.fmt.int(N);
+    var ios = +$('push-ios').value / 100, rate = +$('push-rate').value, ttl = +$('push-ttl').value;
+    var hyg = chk('push-hyg'), hi = chk('push-hi');
+
+    var staleShare = hyg ? 0.03 : 0.25;
+    var valid = N * (1 - staleShare);
+    var optIn = ios * 0.55 + (1 - ios) * 0.82;
+    var permitted = valid * optIn;               // FCM/APNs accept sends to opted-out devices too, but nothing shows
+    var delivered = permitted * reached(ttl, ios, hi);
+    var displayed = delivered * 0.98;            // a few disabled the channel / Focus modes
+    var tapped = displayed * 0.04;               // ~4% tap-through for a broadcast
+
+    var rows = [
+      ['Targeted installs', N, false],
+      ['Dead tokens (uninstalled)', N * staleShare, true],
+      ['Valid tokens', valid, false],
+      ['Notifications not allowed', valid - permitted, true],
+      ['Delivered within TTL', delivered, false],
+      ['Displayed', displayed, false],
+      ['Tapped (≈4%)', tapped, false]
+    ];
+    var f = $('push-funnel'); f.innerHTML = '';
+    rows.forEach(function (r) {
+      f.appendChild(SD.h('div', { class: 'funnel-row' + (r[2] ? ' loss' : '') }, [
+        SD.h('span', { text: r[0] }),
+        SD.h('div', { class: 'funnel-bar' }, [SD.h('span', { style: { width: (r[1] / N * 100).toFixed(1) + '%' } })]),
+        SD.h('span', { class: 'n', text: SD.fmt.num(r[1]) })
+      ]));
+    });
+
+    // Delivery curve over 24 h (or TTL if shorter): x = hours, y = % of permitted devices
+    var svg = $('push-curve'), W = 720, H = 200, L = 46, R = 14, T = 14, B = 30;
+    var hours = 24, pts = [];
+    for (var i = 0; i <= 96; i++) {
+      var t = hours * i / 96, y = t <= ttl ? reached(t, ios, hi) : reached(ttl, ios, hi);
+      pts.push((L + (W - L - R) * t / hours).toFixed(1) + ',' + (T + (H - T - B) * (1 - y)).toFixed(1));
+    }
+    var grid = '';
+    [0, 0.25, 0.5, 0.75, 1].forEach(function (g) {
+      var y = T + (H - T - B) * (1 - g);
+      grid += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y + '" y2="' + y + '" stroke="var(--border)"/><text x="' + (L - 6) + '" y="' + (y + 4) + '" text-anchor="end" font-size="11" fill="var(--text-3)">' + (g * 100) + '%</text>';
+    });
+    [0, 6, 12, 18, 24].forEach(function (h) {
+      var x = L + (W - L - R) * h / hours;
+      grid += '<text x="' + x + '" y="' + (H - 10) + '" text-anchor="middle" font-size="11" fill="var(--text-3)">' + h + ' h</text>';
+    });
+    var ttlMark = ttl < hours ? '<line x1="' + (L + (W - L - R) * ttl / hours) + '" x2="' + (L + (W - L - R) * ttl / hours) + '" y1="' + T + '" y2="' + (H - B) + '" stroke="var(--bad)" stroke-dasharray="4 3"/><text x="' + (L + (W - L - R) * ttl / hours + 6) + '" y="' + (T + 12) + '" font-size="11" fill="var(--bad)">TTL expires: offline devices never get it</text>' : '';
+    svg.innerHTML = grid + ttlMark + '<polyline fill="none" stroke="var(--c-push)" stroke-width="2.5" points="' + pts.join(' ') + '"/>' +
+      '<text x="' + (L + 8) + '" y="' + (T + 12) + '" font-size="12" fill="var(--text-2)">Delivered (% of opted-in valid devices)</text>';
+
+    var dur = valid / rate; // seconds
+    var tapWindow = Math.max(dur, 120);          // taps follow the send; people react within ~2 min
+    var peak = tapped * 0.6 / tapWindow * 3;     // 60% of taps in the first window, ×3 for API calls per open
+    SD.setStat('push-waste', SD.fmt.num(N * staleShare), hyg ? 'ok' : 'bad');
+    SD.setStat('push-dur', SD.fmt.duration(dur), dur > 3600 ? 'warn' : null);
+    SD.setStat('push-5m', SD.fmt.pct(reached(Math.min(5 / 60, ttl), ios, hi), 0), hi ? 'ok' : null);
+    SD.setStat('push-peak', SD.fmt.num(peak) + ' req/s', peak > 2000 ? 'bad' : peak > 500 ? 'warn' : 'ok');
+
+    var notes = [];
+    if (!hyg) notes.push('Without token cleanup, a quarter of your sends go to phones that uninstalled the app: slower campaigns, inflated "sent" numbers, and FCM/APNs may throttle you.');
+    if (rate >= 100000 && N >= 1000000) notes.push('Sending to everyone in seconds means everyone taps at the same time: your API gets a self-inflicted traffic spike. Spread big sends over 10–30 minutes or by time zone.');
+    if (ttl === 1) notes.push('A 1-hour TTL drops the message for phones offline longer than that, which is right for time-sensitive alerts and wrong for "your weekly summary".');
+    if (!hi && ios < 1) notes.push('Normal priority lets dozing Android phones wait for a maintenance window. That is fine for marketing; use high priority only for urgent, user-visible messages.');
+    $('push-note').textContent = notes.join(' ') || 'Healthy setup: clean tokens, a sensible TTL and a send rate that your backend can absorb.';
+  }
+
+  ['push-n', 'push-ios', 'push-rate', 'push-ttl', 'push-hyg', 'push-hi'].forEach(function (id) { $(id).addEventListener('input', draw); });
+  draw();
+
+  SD.quiz('#quiz-09', {
+    questions: [
+      {
+        q: 'FCM responds <code>UNREGISTERED</code> for a token. What should your backend do?',
+        options: ['Retry with backoff', 'Delete the token', 'Switch to high priority', 'Send it via APNs instead'],
+        answer: 1,
+        explain: 'The app was uninstalled or the token rotated. Keep sending and you waste capacity and skew metrics.'
+      },
+      {
+        q: 'Why shouldn\'t you rely on silent (data) push to sync important data on iOS?',
+        options: ['It costs money', 'iOS throttles it and doesn\'t deliver it after the user force-quits the app', 'It needs a visible banner', 'It only works on Wi-Fi'],
+        answer: 1,
+        explain: 'Silent push is best-effort and rate-limited. Sync on app open as well.'
+      },
+      {
+        q: 'A sports app sends 5 score updates while a phone is offline. What makes it show only the latest?',
+        options: ['TTL', 'High priority', 'A collapse key / apns-collapse-id', 'A larger payload'],
+        answer: 2,
+        explain: 'Messages with the same collapse key replace each other while undelivered.'
+      },
+      {
+        q: 'Where should the full chat message text live?',
+        options: ['Only in the push payload', 'In the server/local DB; push carries ids and a preview', 'In the device token', 'In a silent push only'],
+        answer: 1,
+        explain: 'Push is a doorbell; the app syncs real data. Pushes can be lost or dropped.'
+      },
+      {
+        q: 'Your 10M-user campaign takes down the API right after sending. The most direct fix?',
+        options: ['Remove the deep link', 'Spread the send over time (rate limit / by time zone)', 'Use silent push', 'Increase the TTL'],
+        answer: 1,
+        explain: 'Taps follow the send. A slower fan-out flattens the spike.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>

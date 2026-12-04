@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>10 · Real-Time on Mobile — Mobile System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .rt-svg { display: block; width: 100%; height: auto; margin-top: var(--s-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+  </style>
+</head>
+<body data-root="../" data-lesson="10">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Chat, live scores, ride tracking and collaborative editing need updates within a second or two. On the web you'd open a WebSocket and forget about it. On a phone the connection <strong>will</strong> break: tunnels, elevators, switching from Wi-Fi to cellular (new IP address), the app going to the background. Real-time on mobile is mostly about <em>what happens when the connection drops</em>, and doing it without draining the battery.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">📞</span>
+      <div><span class="title">Analogy: a phone call on a train</span>
+        <p>The call drops in a tunnel. Redialling every second while there's no signal just drains your battery. Waiting a little longer each time is calmer; best is noticing "I have signal again" and calling back then, and starting with "where were we?" so you don't miss what was said (resuming from the last message). And if a thousand passengers all redial the second the train leaves the tunnel, the network chokes.</p>
+      </div>
+    </div>
+
+    <h3>The options</h3>
+    <ul>
+      <li><strong>Short polling</strong>: <code>GET /updates?since=…</code> every N seconds. Simple, works everywhere, never loses data, but latency is up to N seconds and every request wakes the cellular radio.</li>
+      <li><strong>Long polling</strong>: the server holds the request until there's news (or 30 s pass). Lower latency, still HTTP-friendly.</li>
+      <li><strong>Server-Sent Events (SSE)</strong>: a one-way stream over HTTP with built-in <code>Last-Event-ID</code> resume. Great for feeds and notifications.</li>
+      <li><strong>WebSocket</strong>: full duplex, low overhead per message. The default for chat, multiplayer and collaboration. Needs heartbeats, reconnect logic and resume yourself. (gRPC streaming and MQTT are alternatives with similar trade-offs.)</li>
+      <li><strong>Push</strong> (lesson 09): when the app is in the background or killed. The OS won't keep your socket alive there anyway.</li>
+    </ul>
+
+    <h3>Making a connection survive a phone</h3>
+    <ul>
+      <li><strong>Heartbeats</strong> (ping every 20–30 s): detect dead connections and keep carrier NAT mappings alive. Each ping wakes the radio, so don't go below what you need.</li>
+      <li><strong>Exponential backoff with jitter</strong>: wait 1, 2, 4, 8… s (capped at ~30–60 s), each a random value in that window. Without jitter, every client reconnects in the same second after an outage or deploy: a <em>thundering herd</em>.</li>
+      <li><strong>Listen to connectivity</strong> (<code>ConnectivityManager.NetworkCallback</code>, <code>NWPathMonitor</code>): reconnect as soon as the network returns, instead of waiting out a long backoff, and stop retrying while there's no network.</li>
+      <li><strong>Resume from a cursor</strong>: every message has a sequence number; on reconnect send "last seen = 1041" and the server replays the gap. Without this, anything sent while you were away is gone.</li>
+      <li><strong>Lifecycle</strong>: close the socket a few seconds after going to the background; rely on push; reconnect and resume on foreground.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">The socket is an optimisation, not the source of truth</span>
+        <p>Messages land in the local DB (lesson 07), and the UI observes the DB. The socket, polling, push and the sync-on-open all write to the same place, deduplicated by message id. Then a dropped connection only adds latency, never loses data.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 260" role="img" aria-label="Connection state machine: Connected goes to Disconnected on a missed heartbeat or network loss. Disconnected waits a backoff with jitter, or reconnects immediately when the OS reports the network is back. Connecting sends resume(last_seq) and the server replays missed messages. Going to the background closes the socket and relies on push.">
+        <g class="node state" transform="translate(30,100)"><rect width="140" height="50" rx="25"/><text x="70" y="18">Connected</text><text class="sub" x="70" y="35">ping every 25 s</text></g>
+        <g class="node queue" transform="translate(290,30)"><rect width="150" height="50" rx="25"/><text x="75" y="18">Disconnected</text><text class="sub" x="75" y="35">backoff 1→2→4…30 s ± jitter</text></g>
+        <g class="node repo" transform="translate(290,170)"><rect width="150" height="50" rx="25"/><text x="75" y="18">Connecting</text><text class="sub" x="75" y="35">resume(last_seq = 1041)</text></g>
+        <g class="node api" transform="translate(560,170)"><rect width="140" height="50" rx="8"/><text x="70" y="18">Server</text><text class="sub" x="70" y="35">replays 1042…1050</text></g>
+        <g class="node push" transform="translate(560,30)"><rect width="140" height="50" rx="8"/><text x="70" y="18">Background</text><text class="sub" x="70" y="35">socket closed → push</text></g>
+
+        <path class="edge bad" d="M150 100 C 200 50, 240 50, 288 55" marker-end="url(#sd-arrow-bad)"/>
+        <text class="edge-label" x="190" y="46">missed ping / network lost</text>
+        <path class="edge" d="M365 80 V168" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="372" y="118" text-anchor="start">timer fires</text>
+        <path class="edge accent dashed" d="M440 60 C 520 80, 480 160, 442 180" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="500" y="122">OS: network is back → now</text>
+        <path class="edge" d="M440 195 H558" marker-end="url(#sd-arrow)"/>
+        <path class="edge accent" d="M290 205 C 220 220, 150 200, 110 152" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="190" y="232">replayed · deduped by id</text>
+        <path class="edge dashed" d="M170 118 C 330 110, 480 90, 558 62" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="470" y="104">app backgrounded</text>
+      </svg>
+      <div class="legend" data-items="state queue repo api push"></div>
+      <figcaption>Figure 1 — A mobile real-time client is a state machine: detect drops, back off with jitter, reconnect on network change, and resume from a cursor.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Five minutes of a chat screen on a train. At 1:00 the train enters a tunnel. Compare strategies on missed messages, latency, battery (how long the cellular radio stays awake) and what your server sees when 100,000 users leave the tunnel at once.</p>
+
+    <div class="sim" id="rt-sim">
+      <div class="sim-head"><h3>Into the tunnel</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Strategy</span>
+            <select id="rt-mode">
+              <option value="poll10">Short polling every 10 s</option>
+              <option value="poll60">Short polling every 60 s</option>
+              <option value="fixed">WebSocket · retry every 1 s · no resume</option>
+              <option value="backoff">WebSocket · backoff + jitter · resume from seq</option>
+              <option value="smart" selected>WebSocket · backoff + jitter + network callback · resume</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">Tunnel length <output id="rt-d-out"></output></span><input type="range" id="rt-d" min="5" max="150" step="5" value="45"></label>
+          <label class="ctl"><span class="ctl-label">Incoming messages / min <output for="rt-rate"></output></span><input type="range" id="rt-rate" min="1" max="30" value="4"></label>
+        </div>
+        <svg class="rt-svg" id="rt-svg" viewBox="0 0 720 230" role="img" aria-label="Timeline of network state, connection state, connection attempts and messages"></svg>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">On time (&lt; 2 s)</span><span class="stat-value" id="rt-ok">—</span></div>
+          <div class="stat"><span class="stat-label">Late</span><span class="stat-value" id="rt-late">—</span></div>
+          <div class="stat"><span class="stat-label">Lost</span><span class="stat-value" id="rt-lost">—</span></div>
+          <div class="stat"><span class="stat-label">Median latency</span><span class="stat-value" id="rt-p50">—</span></div>
+          <div class="stat"><span class="stat-label">Connection attempts</span><span class="stat-value" id="rt-att">—</span></div>
+          <div class="stat"><span class="stat-label">Radio awake</span><span class="stat-value" id="rt-radio">—</span></div>
+          <div class="stat"><span class="stat-label">Server peak (100K users)</span><span class="stat-value" id="rt-herd">—</span></div>
+        </div>
+        <p class="muted" id="rt-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+        <p class="muted" style="font-size: var(--fs-sm); margin: 0">Model: each network action keeps a 4G radio in its high-power state for ~10 s (the "tail"); heartbeats every 25 s with a 5 s timeout; the connection dies when the tunnel starts. Messages use a fixed random seed so strategies are compared on the same traffic.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>A reconnecting WebSocket client on each platform: heartbeat, full-jitter backoff, reconnect on network change, resume from the last sequence number, and close in the background. Messages go into the local store, which the UI observes.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="kotlin" data-title="RealtimeClient.kt" data-note="OkHttp WebSocket + ConnectivityManager. Call start() from a lifecycle observer on ON_START and stop() on ON_STOP (ProcessLifecycleOwner).">
+        class RealtimeClient(
+            private val http: OkHttpClient,           // .pingInterval(25, TimeUnit.SECONDS) detects dead sockets
+            private val connectivity: ConnectivityManager,
+            private val store: MessageStore,          // Room: insert-or-ignore by message id
+            private val scope: CoroutineScope,
+        ) {
+            private var socket: WebSocket? = null
+            private var attempt = 0
+            private var retryJob: Job? = null
+            @Volatile private var running = false
+
+            private val netCallback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) { if (running && socket == null) reconnectSoon(jitterMs = (0..3000).random().toLong()) }
+            }
+
+            fun start() {
+                running = true
+                connectivity.registerDefaultNetworkCallback(netCallback)
+                connect()
+            }
+
+            fun stop() {                              // app went to background: rely on push
+                running = false
+                retryJob?.cancel()
+                connectivity.unregisterNetworkCallback(netCallback)
+                socket?.close(1000, "background"); socket = null
+            }
+
+            private fun connect() {
+                scope.launch {
+                    val lastSeq = store.lastSeq()        // resume cursor
+                    val req = Request.Builder().url("wss://api.example.com/rt?since=$lastSeq").build()
+                    socket = http.newWebSocket(req, listener)
+                }
+            }
+
+            private val listener = object : WebSocketListener() {
+                override fun onOpen(ws: WebSocket, response: Response) { attempt = 0 }
+                override fun onMessage(ws: WebSocket, text: String) {
+                    scope.launch { store.insertIgnoringDuplicates(Message.parse(text)) }
+                }
+                override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) { socket = null; scheduleRetry() }
+                override fun onClosed(ws: WebSocket, code: Int, reason: String) { socket = null; if (running) scheduleRetry() }
+            }
+
+            private fun scheduleRetry() {
+                if (!running) return
+                val cap = 30_000L
+                val window = min(cap, 1_000L shl min(attempt, 10))
+                attempt++
+                reconnectSoon(jitterMs = Random.nextLong(0, window + 1))   // full jitter
+            }
+
+            private fun reconnectSoon(jitterMs: Long) {
+                retryJob?.cancel()
+                retryJob = scope.launch {
+                    delay(jitterMs)
+                    if (running && connectivity.activeNetwork != null) connect() // don't retry with no network
+                }
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="swift" data-title="RealtimeClient.swift" data-note="URLSessionWebSocketTask + NWPathMonitor. Start on .active scenePhase, stop on .background.">
+        import Foundation
+        import Network
+
+        actor RealtimeClient {
+            private let session = URLSession(configuration: .default)
+            private let store: MessageStore
+            private var task: URLSessionWebSocketTask?
+            private var attempt = 0
+            private var running = false
+            private let monitor = NWPathMonitor()
+
+            init(store: MessageStore) { self.store = store }
+
+            func start() {
+                running = true
+                monitor.pathUpdateHandler = { [weak self] path in
+                    guard path.status == .satisfied else { return }
+                    Task { await self?.networkCameBack() }
+                }
+                monitor.start(queue: .global(qos: .utility))
+                connect()
+            }
+
+            func stop() {
+                running = false
+                monitor.cancel()
+                task?.cancel(with: .goingAway, reason: nil); task = nil
+            }
+
+            private func networkCameBack() async {
+                guard running, task == nil else { return }
+                try? await Task.sleep(for: .milliseconds(Int.random(in: 0...3000)))  // spread the herd
+                connect()
+            }
+
+            private func connect() {
+                Task {
+                    let since = await store.lastSeq()
+                    let t = session.webSocketTask(with: URL(string: "wss://api.example.com/rt?since=\(since)")!)
+                    task = t
+                    t.resume()
+                    attempt = 0
+                    await receiveLoop(t)
+                }
+            }
+
+            private func receiveLoop(_ t: URLSessionWebSocketTask) async {
+                do {
+                    while true {
+                        if case .string(let text) = try await t.receive() {
+                            try await store.insertIgnoringDuplicates(Message(json: text))
+                        }
+                    }
+                } catch {
+                    task = nil
+                    await scheduleRetry()
+                }
+            }
+
+            private func scheduleRetry() async {
+                guard running else { return }
+                let window = min(30.0, pow(2.0, Double(attempt)))
+                attempt += 1
+                try? await Task.sleep(for: .seconds(Double.random(in: 0...window)))
+                if running && task == nil && monitor.currentPath.status == .satisfied { connect() }
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="dart" data-title="realtime_client.dart" data-note="web_socket_channel + connectivity_plus. Drive start/stop from AppLifecycleListener.">
+        import 'dart:async';
+        import 'dart:math';
+        import 'package:connectivity_plus/connectivity_plus.dart';
+        import 'package:web_socket_channel/web_socket_channel.dart';
+
+        class RealtimeClient {
+          RealtimeClient(this.store);
+          final MessageStore store;
+          final _rand = Random();
+          WebSocketChannel? _ch;
+          StreamSubscription? _netSub;
+          Timer? _retry, _ping;
+          int _attempt = 0;
+          bool _running = false;
+
+          void start() {
+            _running = true;
+            _netSub = Connectivity().onConnectivityChanged.listen((r) {
+              if (!r.contains(ConnectivityResult.none) && _ch == null) {
+                _schedule(Duration(milliseconds: _rand.nextInt(3000))); // network back: reconnect soon
+              }
+            });
+            _connect();
+          }
+
+          void stop() {
+            _running = false;
+            _netSub?.cancel(); _retry?.cancel(); _ping?.cancel();
+            _ch?.sink.close(); _ch = null;
+          }
+
+          Future<void> _connect() async {
+            final since = await store.lastSeq();
+            final ch = WebSocketChannel.connect(Uri.parse('wss://api.example.com/rt?since=$since'));
+            _ch = ch;
+            try {
+              await ch.ready;
+              _attempt = 0;
+              _ping = Timer.periodic(const Duration(seconds: 25), (_) => ch.sink.add('{"type":"ping"}'));
+              await for (final raw in ch.stream) {
+                await store.insertIgnoringDuplicates(Message.fromJson(raw as String));
+              }
+            } catch (_) {/* fall through to retry */}
+            _ping?.cancel();
+            _ch = null;
+            if (_running) {
+              final window = min(30000, 1000 << min(_attempt, 10));
+              _attempt++;
+              _schedule(Duration(milliseconds: _rand.nextInt(window + 1)));  // full jitter
+            }
+          }
+
+          void _schedule(Duration d) {
+            _retry?.cancel();
+            _retry = Timer(d, () { if (_running && _ch == null) _connect(); });
+          }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="ts" data-title="realtimeClient.ts" data-note="React Native: built-in WebSocket + @react-native-community/netinfo + AppState.">
+        import NetInfo from '@react-native-community/netinfo';
+        import { AppState } from 'react-native';
+        import { store } from './messageStore';
+
+        export class RealtimeClient {
+          private ws: WebSocket | null = null;
+          private attempt = 0;
+          private timer: ReturnType<typeof setTimeout> | null = null;
+          private ping: ReturnType<typeof setInterval> | null = null;
+          private running = false;
+          private unsubs: Array<() => void> = [];
+
+          start() {
+            this.running = true;
+            this.unsubs.push(NetInfo.addEventListener((s) => {
+              if (s.isConnected && !this.ws) this.schedule(Math.random() * 3000);
+            }));
+            const sub = AppState.addEventListener('change', (st) => (st === 'active' ? this.resume() : this.pause()));
+            this.unsubs.push(() => sub.remove());
+            this.connect();
+          }
+
+          private pause() { this.running = false; this.clear(); this.ws?.close(1000, 'background'); this.ws = null; }
+          private resume() { if (!this.running) { this.running = true; this.connect(); } }
+
+          private async connect() {
+            const since = await store.lastSeq();
+            const ws = new WebSocket(`wss://api.example.com/rt?since=${since}`);
+            this.ws = ws;
+            ws.onopen = () => {
+              this.attempt = 0;
+              this.ping = setInterval(() => ws.send('{"type":"ping"}'), 25_000);
+            };
+            ws.onmessage = (e) => store.insertIgnoringDuplicates(JSON.parse(e.data));
+            ws.onclose = () => {
+              this.clear(); this.ws = null;
+              if (!this.running) return;
+              const windowMs = Math.min(30_000, 1000 * 2 ** this.attempt++);
+              this.schedule(Math.random() * windowMs);           // full jitter
+            };
+          }
+
+          private schedule(ms: number) {
+            if (this.timer) clearTimeout(this.timer);
+            this.timer = setTimeout(() => { if (this.running && !this.ws) this.connect(); }, ms);
+          }
+
+          private clear() { if (this.ping) clearInterval(this.ping); if (this.timer) clearTimeout(this.timer); }
+          stop() { this.pause(); this.unsubs.forEach((u) => u()); this.unsubs = []; }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="thundering-herd.js" data-run>
+        // 10,000 clients lose the connection at t=0 (e.g. a server deploy). When do they reconnect?
+        const N = 10_000;
+        function histogram(delaysSec, label) {
+          const buckets = new Array(10).fill(0);
+          for (const d of delaysSec) buckets[Math.min(9, Math.floor(d))]++;
+          console.log(label);
+          buckets.forEach((n, s) => console.log(`  ${s}s ${'#'.repeat(Math.round(n / 200))} ${n}`));
+        }
+        histogram(Array.from({ length: N }, () => 1),                  'Fixed 1 s retry (no jitter): everyone hits the server in the same second');
+        histogram(Array.from({ length: N }, () => Math.random() * 8),  'Full jitter, window 8 s: load spread evenly');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Approach</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Short polling</td><td>Updates every minute are fine; simple backends</td><td>Chat, live tracking</td><td>Trivial, cache-friendly, never loses data</td><td>Latency = interval; frequent polls keep the radio awake; constant server load</td></tr>
+          <tr><td>Long polling</td><td>Near real-time without WebSocket infrastructure</td><td>High message rates</td><td>Works through any proxy</td><td>Request overhead per message, held connections on the server</td></tr>
+          <tr><td>SSE</td><td>One-way feeds, notifications, live scores</td><td>Client must send often</td><td>Built-in resume (Last-Event-ID), plain HTTP</td><td>One direction only; fewer native client libraries</td></tr>
+          <tr><td>WebSocket</td><td>Chat, collaboration, games, tracking</td><td>Updates are rare (push/poll is cheaper)</td><td>Low latency both ways, tiny frames</td><td>You build heartbeats, reconnect, resume; stateful servers to scale</td></tr>
+          <tr><td>Push only</td><td>App in background, rare events</td><td>Live in-app experience</td><td>No connection to maintain, best battery</td><td>Best-effort, seconds of delay, throttled</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> WebSocket, SSE or polling for a live sports score screen?</summary>
+      <div class="answer"><p>Updates flow one way and every few seconds at most, so SSE (or a WebSocket if the stack already has one) while the screen is visible, with resume by event id. Polling every 15–30 s is acceptable as a fallback. In the background: no connection, push for big events (goals) only.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why add jitter to reconnect backoff?</summary>
+      <div class="answer"><p>When many clients lose the connection at the same moment (server deploy, network blip), identical retry schedules make them all reconnect in the same instants, overloading the server and causing another failure. Random delays spread reconnects evenly over the backoff window.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you make sure a chat client doesn't miss messages during a disconnect?</summary>
+      <div class="answer"><p>Give every message a per-conversation (or per-user) monotonic sequence number. The client stores the highest sequence it has persisted and sends it on reconnect; the server replays everything after it (or the client fetches the gap over REST). Insert by message id so duplicates from replay, push and the socket collapse into one row.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Should the socket stay open in the background?</summary>
+      <div class="answer"><p>Generally no. iOS suspends the app within seconds and Android restricts background network and kills idle processes. Keeping it alive needs a foreground service (visible notification) and costs battery. Close it shortly after backgrounding, use push for important events, and resume from the cursor on foreground. Exceptions: active calls (CallKit/ConnectionService), navigation, or live activities.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> How do you scale WebSocket servers to millions of mobile connections?</summary>
+      <div class="answer"><p>Stateless gateway nodes that only hold connections, with routing via a pub/sub layer (Redis, NATS, Kafka) keyed by user or room, so any node can deliver to any user. A presence/connection registry with TTLs; load balancers with long idle timeouts and connection draining on deploys (and jittered client reconnects). Cap per-node connections by memory, measure heartbeat cost, and make reconnect cheap: resume from a cursor instead of re-sending full state.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-10"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>On mobile, connections drop all the time; design the reconnect path first.</li>
+      <li>Exponential backoff with full jitter, capped; reconnect on network-change callbacks; don't retry without a network.</li>
+      <li>Resume from a sequence number and dedupe by id, so drops add latency but never lose data.</li>
+      <li>Every network action keeps the radio awake; frequent polling and heartbeats cost battery.</li>
+      <li>Foreground: socket. Background: close it and use push. The local DB stays the source of truth.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Into the tunnel (0–300 s; tunnel from 60 s for D seconds)
+     ------------------------------------------------------------------------
+     Messages: Poisson arrivals at the server (fixed seed).
+     Polling:   request every P s; succeeds if the network is up; returns
+                everything since the last successful poll (no loss).
+     WebSocket: connected at t=0; heartbeat every 25 s. The socket dies at
+                tunnel start. Detection: next heartbeat + 5 s timeout, or
+                immediately via the OS callback ("smart"). Then reconnect
+                attempts: fixed 1 s, or full-jitter backoff (1,2,4…≤30 s).
+                "smart" also tries at tunnel end + 0–3 s jitter.
+                Messages sent while dead: lost (no resume) or replayed on
+                reconnect (resume).
+     Radio:     each network action keeps the radio awake for a 10 s tail;
+                radio-awake = union of those intervals.
+     Herd:      if 100K clients leave the tunnel together, connections per second
+                at the server = 100K ÷ how widely their reconnects are spread.
+     ======================================================================== */
+  var END = 300, T0 = 60, HB = 25, HB_TIMEOUT = 5, TAIL = 10, CAP = 30;
+  function $(id) { return document.getElementById(id); }
+
+  function simulate(mode, D, ratePerMin) {
+    var T1 = T0 + D;
+    function up(t) { return !(t >= T0 && t < T1); }
+    var rng = SD.rng(7), msgs = [];
+    for (var t = rng.exp(ratePerMin / 60); t < END - 2; t += rng.exp(ratePerMin / 60)) msgs.push({ t: t, at: null });
+    var acts = [], attempts = [], conn = []; // conn: {from, to, state}
+    var jr = SD.rng(99);
+
+    if (mode === 'poll10' || mode === 'poll60') {
+      var P = mode === 'poll10' ? 10 : 60, lastOk = 0;
+      for (var p = P; p <= END; p += P) {
+        acts.push(p); attempts.push({ t: p, ok: up(p) });
+        if (up(p)) {
+          msgs.forEach(function (m) { if (m.at === null && m.t > lastOk && m.t <= p) m.at = p + 0.3; });
+          lastOk = p;
+        }
+      }
+      conn.push({ from: 0, to: END, state: 'poll' });
+    } else {
+      // connected from 0 until T0
+      for (var h = HB; h < T0; h += HB) acts.push(h);
+      var detect;
+      if (mode === 'smart') detect = T0 + 0.5;
+      else { var hb = Math.ceil(T0 / HB) * HB; if (hb === T0) hb += HB; detect = hb + HB_TIMEOUT; acts.push(hb); }
+      conn.push({ from: 0, to: T0, state: 'up' }, { from: T0, to: detect, state: 'dead' });
+      var tt = detect, k = 0, connectedAt = null, guard = 0;
+      while (connectedAt === null && guard++ < 1000) {
+        attempts.push({ t: tt, ok: up(tt) }); acts.push(tt);
+        if (up(tt)) { connectedAt = tt + 0.5; break; }
+        var delay = mode === 'fixed' ? 1 : jr.range(0, Math.min(CAP, Math.pow(2, k)));
+        k++;
+        var nextT = tt + Math.max(0.2, delay);
+        if (mode === 'smart' && tt < T1 && nextT > T1) nextT = T1 + jr.range(0, 3); // network callback
+        if (mode === 'smart' && !up(nextT) && nextT < T1) { nextT = T1 + jr.range(0, 3); } // no retries without network
+        tt = nextT;
+      }
+      conn.push({ from: detect, to: connectedAt, state: 'retry' }, { from: connectedAt, to: END, state: 'up' });
+      for (var h2 = connectedAt + HB; h2 < END; h2 += HB) acts.push(h2);
+      var resume = mode !== 'fixed';
+      msgs.forEach(function (m) {
+        if (m.t < T0) m.at = m.t + 0.1;
+        else if (m.t >= connectedAt) m.at = m.t + 0.1;
+        else if (resume) m.at = connectedAt + 0.2;
+      });
+      msgs.forEach(function (m) { if (m.at !== null && m.at - m.t < 1) acts.push(m.at); });
+      // Spread of reconnects across 100K identical clients when the network returns:
+      //  no failed attempts yet → they detect the drop at different heartbeat phases (spread ≈ HB)
+      //  fixed retry → all within the same 1 s; backoff → uniform over the current window
+      //  smart → the network callback fires for everyone at once, spread only by its 0–3 s jitter
+      var herdWindow = mode === 'smart' ? 3 : k === 0 ? HB : mode === 'fixed' ? 1 : Math.max(1, Math.min(CAP, Math.pow(2, k - 1)));
+    }
+    msgs.forEach(function (m) { if (m.at !== null && m.at - m.t >= 1) acts.push(m.at); });
+
+    // radio-awake time = union of [a, a+TAIL]
+    acts.sort(function (a, b) { return a - b; });
+    var awake = 0, curS = -1, curE = -1;
+    acts.forEach(function (a) {
+      if (a > curE) { if (curE > curS) awake += curE - curS; curS = a; curE = a + TAIL; }
+      else curE = Math.max(curE, a + TAIL);
+    });
+    if (curE > curS) awake += Math.min(curE, END) - curS;
+
+    var lat = msgs.filter(function (m) { return m.at !== null; }).map(function (m) { return m.at - m.t; }).sort(function (a, b) { return a - b; });
+    var herd = mode === 'poll10' ? 100000 / 10 : mode === 'poll60' ? 100000 / 60 : 100000 / herdWindow;
+    return {
+      T1: T1, msgs: msgs, attempts: attempts, conn: conn,
+      ok: msgs.filter(function (m) { return m.at !== null && m.at - m.t < 2; }).length,
+      late: msgs.filter(function (m) { return m.at !== null && m.at - m.t >= 2; }).length,
+      lost: msgs.filter(function (m) { return m.at === null; }).length,
+      p50: lat.length ? lat[Math.floor(lat.length / 2)] : 0,
+      radio: Math.min(1, awake / END), herd: herd, steadyPoll: mode.indexOf('poll') === 0
+    };
+  }
+
+  function render() {
+    var mode = $('rt-mode').value, D = +$('rt-d').value, rate = +$('rt-rate').value;
+    $('rt-d-out').textContent = D + ' s';
+    var r = simulate(mode, D, rate);
+    var W = 720, L = 96, R = 12, x = function (t) { return (L + (W - L - R) * t / END).toFixed(1); };
+    var s = '';
+    // axis
+    for (var m = 0; m <= 5; m++) s += '<text x="' + x(m * 60) + '" y="222" text-anchor="middle" font-size="11" fill="var(--text-3)">' + m + ':00</text><line x1="' + x(m * 60) + '" x2="' + x(m * 60) + '" y1="16" y2="206" stroke="var(--border)"/>';
+    var rowY = { net: 26, conn: 70, att: 114, msg: 166 };
+    s += '<text x="8" y="' + (rowY.net + 4) + '" font-size="12" fill="var(--text-2)">Network</text>';
+    s += '<text x="8" y="' + (rowY.conn + 4) + '" font-size="12" fill="var(--text-2)">' + (r.steadyPoll ? 'Mode' : 'Socket') + '</text>';
+    s += '<text x="8" y="' + (rowY.att + 4) + '" font-size="12" fill="var(--text-2)">' + (r.steadyPoll ? 'Requests' : 'Attempts') + '</text>';
+    s += '<text x="8" y="' + (rowY.msg + 4) + '" font-size="12" fill="var(--text-2)">Messages</text>';
+    // network band
+    s += '<rect x="' + x(0) + '" y="' + (rowY.net - 8) + '" width="' + (x(END) - x(0)) + '" height="16" rx="4" fill="color-mix(in srgb, var(--ok) 30%, var(--surface))"/>';
+    s += '<rect x="' + x(T0) + '" y="' + (rowY.net - 8) + '" width="' + (x(Math.min(r.T1, END)) - x(T0)) + '" height="16" fill="color-mix(in srgb, var(--bad) 45%, var(--surface))"/>';
+    s += '<text x="' + ((+x(T0) + +x(Math.min(r.T1, END))) / 2) + '" y="' + (rowY.net + 4) + '" text-anchor="middle" font-size="11" fill="var(--text)">tunnel</text>';
+    // connection band
+    var colors = { up: 'var(--ok)', dead: 'var(--warn)', retry: 'var(--text-3)', poll: 'var(--c-repo)' };
+    r.conn.forEach(function (c) {
+      if (c.to <= c.from) return;
+      s += '<rect x="' + x(c.from) + '" y="' + (rowY.conn - 8) + '" width="' + Math.max(1, x(Math.min(c.to, END)) - x(c.from)) + '" height="16" fill="color-mix(in srgb, ' + colors[c.state] + ' 55%, var(--surface))"><title>' + c.state + '</title></rect>';
+    });
+    if (!r.steadyPoll) {
+      var dead = r.conn[1];
+      if (dead.to - dead.from > 3) s += '<text x="' + ((+x(dead.from) + +x(dead.to)) / 2) + '" y="' + (rowY.conn + 4) + '" text-anchor="middle" font-size="10" fill="var(--text)">dead, undetected</text>';
+    }
+    // attempts
+    r.attempts.forEach(function (a) {
+      s += '<line x1="' + x(a.t) + '" x2="' + x(a.t) + '" y1="' + (rowY.att - 9) + '" y2="' + (rowY.att + 9) + '" stroke="' + (a.ok ? 'var(--ok)' : 'var(--bad)') + '" stroke-width="2"/>';
+    });
+    // messages: dot at send time; line to delivery
+    r.msgs.forEach(function (msg) {
+      var cls = msg.at === null ? 'var(--bad)' : (msg.at - msg.t < 2 ? 'var(--ok)' : 'var(--warn)');
+      if (msg.at !== null && msg.at - msg.t >= 2) s += '<line x1="' + x(msg.t) + '" x2="' + x(Math.min(msg.at, END)) + '" y1="' + rowY.msg + '" y2="' + (rowY.msg + 22) + '" stroke="var(--warn)" stroke-opacity="0.5"/>';
+      s += msg.at === null
+        ? '<text x="' + x(msg.t) + '" y="' + (rowY.msg + 4) + '" text-anchor="middle" font-size="12" fill="var(--bad)">×</text>'
+        : '<circle cx="' + x(msg.t) + '" cy="' + rowY.msg + '" r="3.5" fill="' + cls + '"/>';
+    });
+    s += '<text x="' + x(2) + '" y="' + (rowY.msg + 34) + '" font-size="10" fill="var(--text-3)">● on time  ● late (line → delivery)  × lost</text>';
+    $('rt-svg').innerHTML = s;
+
+    var total = r.msgs.length;
+    SD.setStat('rt-ok', r.ok + ' / ' + total, r.ok === total ? 'ok' : null);
+    SD.setStat('rt-late', String(r.late), r.late ? 'warn' : 'ok');
+    SD.setStat('rt-lost', String(r.lost), r.lost ? 'bad' : 'ok');
+    SD.setStat('rt-p50', SD.fmt.duration(r.p50), r.p50 > 2 ? 'warn' : 'ok');
+    SD.setStat('rt-att', String(r.attempts.length), r.attempts.length > 40 ? 'bad' : null);
+    SD.setStat('rt-radio', SD.fmt.pct(r.radio, 0), r.radio > 0.8 ? 'bad' : r.radio > 0.5 ? 'warn' : 'ok');
+    SD.setStat('rt-herd', SD.fmt.num(r.herd) + (r.steadyPoll ? ' req/s, always' : ' conn/s'), r.herd >= 30000 ? 'bad' : r.herd >= 10000 ? 'warn' : 'ok');
+
+    var notes = {
+      poll10: 'Polling never loses messages, but latency is up to 10 s and the radio almost never sleeps: every request restarts the ~10 s tail. 100K users polling means 10K requests per second even when nothing happens.',
+      poll60: 'Battery-friendly and cheap for the server, but messages wait up to a minute. Fine for an inbox badge, not for chat.',
+      fixed: 'The phone hammers the server every second inside the tunnel (red ticks) for nothing, and without a resume cursor every message sent while it was away is gone. Leaving the tunnel, all 100K clients reconnect in the same second.',
+      backoff: 'Backoff keeps attempts low and resume replays the gap, so nothing is lost. But the socket stays "dead, undetected" until the next heartbeat fails, and after a long tunnel the next attempt can come up to 30 s after the signal returns.',
+      smart: 'The OS callback notices the drop immediately and reconnects (with 0–3 s jitter) as soon as the network returns; no attempts are wasted in the tunnel, and resume replays the gap. One catch: the callback fires for a whole trainload of users at once, so 0–3 s of jitter still means a sharp spike. Servers also need admission control, and a wider jitter trades a little latency for a calmer server.'
+    };
+    $('rt-note').textContent = notes[mode];
+  }
+
+  ['rt-mode', 'rt-d', 'rt-rate'].forEach(function (id) { $(id).addEventListener('input', render); });
+  render();
+
+  SD.quiz('#quiz-10', {
+    questions: [
+      {
+        q: 'After a server deploy drops 1M sockets, every client reconnects exactly 1 s later. What is this, and the fix?',
+        options: ['Head-of-line blocking; use HTTP/2', 'A thundering herd; exponential backoff with random jitter', 'A memory leak; restart the server', 'Packet loss; use UDP'],
+        answer: 1,
+        explain: 'Synchronised retries overload the server. Jitter spreads them over a window.'
+      },
+      {
+        q: 'How does a client avoid losing messages sent while it was disconnected?',
+        options: ['Larger heartbeat interval', 'Resume from the last sequence number it persisted', 'Keep the socket open in the background', 'Use polling every second'],
+        answer: 1,
+        explain: 'The server (or a REST call) replays everything after the cursor; dedupe by message id.'
+      },
+      {
+        q: 'Why is polling every 5 s bad for battery on cellular?',
+        options: ['JSON parsing is slow', 'Each request keeps the radio in its high-power state for several seconds, so it never sleeps', 'HTTP is encrypted', 'It uses GPS'],
+        answer: 1,
+        explain: 'The radio tail (~5–10 s on 4G) means frequent small requests are as costly as constant transfer.'
+      },
+      {
+        q: 'Your chat app goes to the background. What should happen to the WebSocket?',
+        options: ['Keep it open forever', 'Close it soon and rely on push; resume on foreground', 'Reconnect every second', 'Switch to polling every second'],
+        answer: 1,
+        explain: 'The OS will suspend or kill it anyway; push covers the background.'
+      }
+    ]
+  });
+});
+</script>
+</body>
+</html>
