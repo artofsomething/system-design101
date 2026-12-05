@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>28 · Case Study: Ride-Hailing / Food Delivery — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .geo-svg { display: block; width: 100%; height: auto; margin-top: var(--s-3); border: 1px solid var(--border); border-radius: var(--radius); background: color-mix(in srgb, var(--surface-2) 60%, var(--surface)); cursor: crosshair; }
+  </style>
+</head>
+<body data-root="../" data-lesson="28">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Uber, Grab, DoorDash and Deliveroo all answer one question millions of times per minute: <strong>"which available drivers are near this point?"</strong> while those drivers move and report their location every few seconds. A normal database index on latitude and longitude can't do that well. The core of the design is a <strong>geospatial index</strong> that turns 2-D proximity into simple key lookups. (The mobile side, location updates and smooth maps, is in the Mobile course's ride-hailing case study.)</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🗺️</span>
+      <div><span class="title">Analogy: postcodes</span>
+        <p>To find taxis near you, you don't measure the distance to every taxi in the country; you look in your postcode and the neighbouring ones. Geohash is a postcode system for the whole planet where adding a character zooms in: <code>u17</code> is a region, <code>u173z</code> a neighbourhood, <code>u173zq9</code> a street block. Nearby places usually share a prefix.</p>
+      </div>
+    </div>
+
+    <h3>Requirements and estimates</h3>
+    <ul>
+      <li>Riders see nearby cars and an ETA, request a ride, get matched within seconds; drivers stream location; trips are tracked and billed.</li>
+      <li>5M active drivers sending a location every 4 s: <strong>1.25M location writes/s</strong>. Riders' "nearby" queries: ~100K/s. Data per driver is tiny, but it changes constantly, so it lives in memory.</li>
+    </ul>
+
+    <h3>Geospatial indexing options</h3>
+    <ul>
+      <li><strong>Geohash</strong>: interleave the bits of longitude and latitude and encode in base32. A prefix = a rectangular cell; length 5 ≈ 4.9 × 4.9 km, 6 ≈ 1.2 × 0.6 km, 7 ≈ 153 × 153 m at the equator (cells get narrower towards the poles, as the simulation shows). Query the point's cell plus its 8 neighbours (points near a cell edge have different prefixes). Redis GEO uses geohash internally.</li>
+      <li><strong>Quadtree</strong>: recursively split a square into four until each cell holds at most N points; adapts to density (small cells downtown, large ones in the countryside). Usually in memory per server.</li>
+      <li><strong>H3</strong> (Uber): hexagonal cells at 16 resolutions; every neighbour is the same distance away, which makes rings, surge pricing areas and aggregation clean.</li>
+      <li><strong>S2</strong> (Google): cells on a sphere along a space-filling curve; used by Google Maps, MongoDB, CockroachDB.</li>
+    </ul>
+
+    <h3>High-level design</h3>
+    <ul>
+      <li><strong>Location service</strong>: ingests driver pings (often via a stream), updates the in-memory index (cell → set of available drivers), partitioned by city or cell.</li>
+      <li><strong>Matching / dispatch</strong>: queries nearby cells, ranks candidates by road ETA (not straight-line distance), offers the trip to one or a few drivers, handles accept/timeout atomically (lesson 18, Mobile 19).</li>
+      <li><strong>Trip service</strong>: the trip state machine and event log; pricing and surge computed per cell from supply and demand.</li>
+      <li>Location history goes to cheap storage for analytics, fraud and ETA model training; the live index only keeps the latest point.</li>
+    </ul>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 240" role="img" aria-label="Drivers send location pings to an ingest gateway and a stream. Location workers update an in-memory geo index partitioned by city. When a rider requests a trip, the matching service queries the index for nearby cells, asks the ETA service for road travel times, and offers the trip to the best driver through the trip service.">
+        <g class="node client" transform="translate(16,30)"><rect width="110" height="40" rx="8"/><text x="55" y="15">Drivers</text><text class="sub" x="55" y="30">ping every 4 s</text></g>
+        <g class="node lb" transform="translate(160,30)"><rect width="110" height="40" rx="8"/><text x="55" y="15">Ingest</text><text class="sub" x="55" y="30">1.25M/s</text></g>
+        <g class="node queue" transform="translate(304,30)"><rect width="110" height="40" rx="8"/><text x="55" y="15">Stream</text><text class="sub" x="55" y="30">by city</text></g>
+        <g class="node cache" transform="translate(450,20)"><rect width="250" height="60" rx="9"/><text x="125" y="20">Geo index (in memory)</text><text class="sub" x="125" y="37">cell u173zq → {driver 17, driver 42}</text><text class="sub" x="125" y="51">sharded by city / cell</text></g>
+        <path class="edge" d="M126 50 H158" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M270 50 H302" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M414 50 H448" marker-end="url(#sd-arrow)"/>
+        <g class="node client" transform="translate(16,160)"><rect width="110" height="40" rx="8"/><text x="55" y="15">Rider</text><text class="sub" x="55" y="30">request trip</text></g>
+        <g class="node server" transform="translate(190,150)"><rect width="150" height="60" rx="9"/><text x="75" y="20">Matching</text><text class="sub" x="75" y="37">cell + 8 neighbours</text><text class="sub" x="75" y="51">rank by ETA</text></g>
+        <g class="node external" transform="translate(400,170)"><rect width="110" height="40" rx="8"/><text x="55" y="15">ETA service</text><text class="sub" x="55" y="30">road graph</text></g>
+        <g class="node server" transform="translate(570,160)"><rect width="130" height="50" rx="9"/><text x="65" y="20">Trip service</text><text class="sub" x="65" y="37">offer · state machine</text></g>
+        <path class="edge" d="M126 180 H188" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M300 150 C 360 110, 440 100, 500 82" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="390" y="112">nearby drivers</text>
+        <path class="edge" d="M340 186 H398" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M510 190 H568" marker-end="url(#sd-arrow)"/>
+      </svg>
+      <div class="legend" data-items="client lb queue cache server external"></div>
+      <figcaption>Figure 1 — A firehose of location writes into an in-memory geo index; matching reads a handful of cells per request.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>250 drivers moving around a 20 × 13 km city. <strong>Click the map</strong> to place a rider. The matcher searches the rider's geohash cell and its 8 neighbours; compare the driver it picks with the true nearest one as you change the precision.</p>
+
+    <div class="sim" id="geo-sim">
+      <div class="sim-head"><h3>Geohash grid and nearest-driver matching</h3><span class="spacer"></span>
+        <button type="button" class="btn btn-sm btn-primary" id="geo-play">⏸ Pause drivers</button></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Geohash precision <output id="geo-p-out"></output></span><input type="range" id="geo-p" min="4" max="7" value="5"></label>
+          <label class="ctl"><span class="ctl-label">Available drivers <output for="geo-n"></output></span><input type="range" id="geo-n" min="20" max="600" step="10" value="250"></label>
+        </div>
+        <svg class="geo-svg" id="geo-svg" viewBox="0 0 720 470" role="img" aria-label="City map with geohash cells, drivers and the rider"></svg>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Rider's cell</span><span class="stat-value" id="geo-cell">—</span></div>
+          <div class="stat"><span class="stat-label">Cell size</span><span class="stat-value" id="geo-size">—</span></div>
+          <div class="stat"><span class="stat-label">Drivers scanned</span><span class="stat-value" id="geo-scan">—</span></div>
+          <div class="stat"><span class="stat-label">Picked driver</span><span class="stat-value" id="geo-pick">—</span></div>
+          <div class="stat"><span class="stat-label">True nearest</span><span class="stat-value" id="geo-true">—</span></div>
+        </div>
+        <p class="muted" id="geo-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>In practice you rarely hand-roll the index: Redis GEO stores members by geohash and answers radius queries; H3 gives you cells and rings. The runnable tab shows how geohash encoding works.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="drivers.go" data-note="go-redis v9. One GEO key per city (or per region shard); remove drivers when they go offline or take a trip.">
+        package dispatch
+
+        import (
+            "context"
+
+            "github.com/redis/go-redis/v9"
+        )
+
+        type Index struct{ rdb *redis.Client }
+
+        // UpdateLocation runs for every driver ping (≈ every 4 s per driver).
+        func (ix *Index) UpdateLocation(ctx context.Context, city, driverID string, lat, lng float64) error {
+            return ix.rdb.GeoAdd(ctx, "drivers:available:"+city, &redis.GeoLocation{
+                Name: driverID, Latitude: lat, Longitude: lng,
+            }).Err()
+        }
+
+        func (ix *Index) MarkBusy(ctx context.Context, city, driverID string) error {
+            return ix.rdb.ZRem(ctx, "drivers:available:"+city, driverID).Err() // GEO sets are sorted sets
+        }
+
+        // Nearby returns up to n available drivers within radiusKm, closest first (straight-line).
+        func (ix *Index) Nearby(ctx context.Context, city string, lat, lng, radiusKm float64, n int) ([]redis.GeoLocation, error) {
+            return ix.rdb.GeoSearchLocation(ctx, "drivers:available:"+city, &redis.GeoSearchLocationQuery{
+                GeoSearchQuery: redis.GeoSearchQuery{
+                    Longitude: lng, Latitude: lat,
+                    Radius: radiusKm, RadiusUnit: "km",
+                    Sort: "ASC", Count: n,
+                },
+                WithDist: true,
+            }).Result()
+            // Next: ask the ETA service for road times of these candidates and rank by ETA.
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="H3Matching.java" data-note="Uber's H3 (com.uber:h3 v4). Drivers are bucketed by cell; a query expands rings until enough candidates are found.">
+        import com.uber.h3core.H3Core;
+        import java.io.IOException;
+        import java.util.*;
+
+        public class H3Matching {
+            private static final int RES = 8;                      // ~0.7 km² hexagons
+            private final H3Core h3;
+            private final Map<Long, Set<String>> driversByCell = new HashMap<>();
+            private final Map<String, Long> cellOfDriver = new HashMap<>();
+
+            public H3Matching() throws IOException { this.h3 = H3Core.newInstance(); }
+
+            public synchronized void update(String driverId, double lat, double lng) {
+                long cell = h3.latLngToCell(lat, lng, RES);
+                Long old = cellOfDriver.put(driverId, cell);
+                if (old != null && old != cell) driversByCell.get(old).remove(driverId); // moved to another cell
+                driversByCell.computeIfAbsent(cell, c -> new HashSet<>()).add(driverId);
+            }
+
+            /** Expand hexagonal rings around the rider until we have enough candidates. */
+            public synchronized List<String> candidates(double lat, double lng, int wanted) {
+                long origin = h3.latLngToCell(lat, lng, RES);
+                List<String> found = new ArrayList<>();
+                for (int k = 0; k <= 5 && found.size() < wanted; k++) {
+                    found.clear();
+                    for (long cell : h3.gridDisk(origin, k)) found.addAll(driversByCell.getOrDefault(cell, Set.of()));
+                }
+                return found;                                       // → rank by road ETA
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="geohash.js" data-run>
+        // Geohash: alternate longitude and latitude bits, halving the range each time; 5 bits → 1 base32 char.
+        const BASE32 = '0123456789bcdefghjkmnpqrstuvwxyz';
+        function geohash(lat, lng, precision) {
+          let latR = [-90, 90], lngR = [-180, 180], bits = 0, bit = 0, even = true, out = '';
+          while (out.length < precision) {
+            const r = even ? lngR : latR, v = even ? lng : lat, mid = (r[0] + r[1]) / 2;
+            if (v >= mid) { bits = (bits << 1) | 1; r[0] = mid; } else { bits <<= 1; r[1] = mid; }
+            even = !even;
+            if (++bit === 5) { out += BASE32[bits]; bits = 0; bit = 0; }
+          }
+          return out;
+        }
+        const placeA = [52.3731, 4.8922], placeB = [52.3740, 4.8935], placeC = [52.3600, 4.8800];
+        for (const p of [5, 6, 7]) console.log(`precision ${p}: A ${geohash(...placeA, p)}  B ${geohash(...placeB, p)}  C ${geohash(...placeC, p)}`);
+        console.log('A and B (150 m apart) share a long prefix; C (1.6 km away) diverges earlier.');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Index</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Geohash (e.g. Redis GEO)</td><td>Most "nearby" features; simple ops</td><td>Highly uneven density with tiny cells needed downtown</td><td>Plain string prefixes, works in any KV store</td><td>Edge effects (check neighbours), rectangular cells of varying shape</td></tr>
+          <tr><td>Quadtree</td><td>Very uneven density, in-memory service</td><td>Distributed storage across many machines</td><td>Adapts cell size to density</td><td>Rebalancing as points move, harder to shard</td></tr>
+          <tr><td>H3 hexagons</td><td>Ride-hailing, surge pricing, aggregation</td><td>Exact containment hierarchies needed</td><td>Uniform neighbour distances, clean rings</td><td>Library dependency; hexagons don't nest perfectly</td></tr>
+          <tr><td>DB spatial index (PostGIS)</td><td>Moderate write rates, rich queries, history</td><td>Millions of writes per second</td><td>Powerful queries, durable</td><td>Write throughput for constantly moving points</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How does geohash help find nearby points?</summary>
+      <div class="answer"><p>It maps a 2-D location to a string where a shared prefix means the same cell. A proximity query becomes "look up these few cells" (the point's cell and its 8 neighbours), which works with simple key or prefix lookups instead of scanning every point.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why also search neighbouring cells?</summary>
+      <div class="answer"><p>A rider near a cell edge can be 10 metres from a driver whose geohash has a completely different prefix. Searching only the rider's own cell misses close drivers across the boundary, so you search the 3×3 block (or expand rings).</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you pick the geohash precision?</summary>
+      <div class="answer"><p>Match the cell size to the search radius and density: cells roughly the size of the typical search radius so 9 cells cover it with a manageable number of candidates. Too coarse scans many drivers; too fine finds empty cells and needs ring expansion. Many systems keep several precisions or expand adaptively.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you handle 1M+ location updates per second?</summary>
+      <div class="answer"><p>Keep only the latest location in memory, partitioned by city/region so each shard handles its area; ingest via a stream so spikes buffer; update the index only when a driver changes cell (most pings stay in the same cell) while still storing the latest coordinate; write history asynchronously to cheap storage; and throttle updates from idle drivers.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Is the nearest driver the best match?</summary>
+      <div class="answer"><p>No. Straight-line distance ignores rivers, one-way streets and traffic; rank candidates by road ETA from a routing service. Global optimisation also matters: batching requests over a few seconds and solving an assignment problem across many riders and drivers reduces total wait time, and factors like driver heading, acceptance probability and trip chaining (food delivery) change the best choice.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-28"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Geospatial indexes turn "nearby" into a few cell lookups.</li>
+      <li>Search the point's cell and its neighbours; choose cell size by radius and density.</li>
+      <li>Keep live locations in memory, sharded by city; store history asynchronously.</li>
+      <li>Quadtrees adapt to density; H3 hexagons make rings and aggregation clean.</li>
+      <li>Rank candidates by road ETA, not straight-line distance.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Geohash grid and nearest-driver matching
+     ------------------------------------------------------------------------
+     City box lat 52.30–52.42, lng 4.75–5.05 (≈ 20 × 13 km).
+     geohash(lat, lng, p): standard encoding (lng bit first).
+     Cell size at precision p: lng bits = ceil(5p/2), lat bits = floor(5p/2);
+     cell = 360/2^lngBits × 180/2^latBits degrees.
+     Search: the rider's cell + 8 neighbours (centre ± one cell). If that
+     block is empty, expand to the 5×5 block, then 7×7. Candidates are
+     compared by straight-line distance; the true nearest is brute force.
+     Drivers random-walk while the loop runs.
+     ======================================================================== */
+  var BOX = { latMin: 52.30, latMax: 52.42, lngMin: 4.75, lngMax: 5.05 };
+  var W = 720, H = 470;
+  var B32 = '0123456789bcdefghjkmnpqrstuvwxyz';
+  function $(id) { return document.getElementById(id); }
+  function X(lng) { return (lng - BOX.lngMin) / (BOX.lngMax - BOX.lngMin) * W; }
+  function Y(lat) { return (BOX.latMax - lat) / (BOX.latMax - BOX.latMin) * H; }
+  function geohash(lat, lng, p) {
+    var latR = [-90, 90], lngR = [-180, 180], bits = 0, bit = 0, even = true, out = '';
+    while (out.length < p) {
+      var r = even ? lngR : latR, v = even ? lng : lat, mid = (r[0] + r[1]) / 2;
+      if (v >= mid) { bits = (bits << 1) | 1; r[0] = mid; } else { bits <<= 1; r[1] = mid; }
+      even = !even;
+      if (++bit === 5) { out += B32[bits]; bits = 0; bit = 0; }
+    }
+    return out;
+  }
+  function cellSize(p) { var lngBits = Math.ceil(5 * p / 2), latBits = Math.floor(5 * p / 2); return { dLng: 360 / Math.pow(2, lngBits), dLat: 180 / Math.pow(2, latBits) }; }
+  function km(a, b) { var r = Math.PI / 180, dLat = (b[0] - a[0]) * r, dLng = (b[1] - a[1]) * r, h = Math.pow(Math.sin(dLat / 2), 2) + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.pow(Math.sin(dLng / 2), 2); return 2 * 6371 * Math.asin(Math.sqrt(h)); }
+
+  var rng = SD.rng(28), drivers = [], rider = [52.365, 4.905];
+  function makeDrivers(n) {
+    while (drivers.length < n) {
+      // denser in the centre: mix of uniform and clustered
+      var c = rng.chance(0.6), lat, lng;
+      if (c) { lat = 52.37 + rng.normal(0, 0.015); lng = 4.90 + rng.normal(0, 0.03); }
+      else { lat = rng.range(BOX.latMin, BOX.latMax); lng = rng.range(BOX.lngMin, BOX.lngMax); }
+      drivers.push({ id: drivers.length + 1, lat: Math.min(BOX.latMax, Math.max(BOX.latMin, lat)), lng: Math.min(BOX.lngMax, Math.max(BOX.lngMin, lng)), h: rng.range(0, Math.PI * 2) });
+    }
+    drivers.length = n;
+  }
+
+  function search(p) {
+    var cs = cellSize(p), base = geohash(rider[0], rider[1], p);
+    // centre of the rider's cell
+    var cLng = Math.floor((rider[1] + 180) / cs.dLng) * cs.dLng - 180 + cs.dLng / 2;
+    var cLat = Math.floor((rider[0] + 90) / cs.dLat) * cs.dLat - 90 + cs.dLat / 2;
+    var ring = 1, cells, cand;
+    do {
+      cells = {};
+      for (var i = -ring; i <= ring; i++) for (var j = -ring; j <= ring; j++) cells[geohash(cLat + j * cs.dLat, cLng + i * cs.dLng, p)] = true;
+      cand = drivers.filter(function (d) { return cells[geohash(d.lat, d.lng, p)]; });
+      if (cand.length || ring === 3) break;
+      ring++;
+    } while (true);
+    var best = null; cand.forEach(function (d) { var dist = km(rider, [d.lat, d.lng]); if (!best || dist < best.dist) best = { d: d, dist: dist }; });
+    var truth = null; drivers.forEach(function (d) { var dist = km(rider, [d.lat, d.lng]); if (!truth || dist < truth.dist) truth = { d: d, dist: dist }; });
+    return { base: base, cells: cells, cand: cand, best: best, truth: truth, ring: ring, cs: cs, cLat: cLat, cLng: cLng };
+  }
+
+  function render() {
+    var p = +$('geo-p').value, r = search(p), cs = r.cs, s = '';
+    $('geo-p-out').textContent = p + ' chars';
+    // grid lines
+    var startLng = Math.floor((BOX.lngMin + 180) / cs.dLng) * cs.dLng - 180, startLat = Math.floor((BOX.latMin + 90) / cs.dLat) * cs.dLat - 90;
+    var lines = 0;
+    for (var lng = startLng; lng <= BOX.lngMax && lines < 400; lng += cs.dLng, lines++) s += '<line x1="' + X(lng).toFixed(1) + '" x2="' + X(lng).toFixed(1) + '" y1="0" y2="' + H + '" stroke="var(--border-strong)" stroke-width="0.5" opacity="0.6"/>';
+    for (var lat = startLat; lat <= BOX.latMax && lines < 800; lat += cs.dLat, lines++) s += '<line x1="0" x2="' + W + '" y1="' + Y(lat).toFixed(1) + '" y2="' + Y(lat).toFixed(1) + '" stroke="var(--border-strong)" stroke-width="0.5" opacity="0.6"/>';
+    // searched cells
+    for (var i = -r.ring; i <= r.ring; i++) for (var j = -r.ring; j <= r.ring; j++) {
+      var cLng = r.cLng + i * cs.dLng, cLat = r.cLat + j * cs.dLat;
+      var x0 = X(cLng - cs.dLng / 2), x1 = X(cLng + cs.dLng / 2), y0 = Y(cLat + cs.dLat / 2), y1 = Y(cLat - cs.dLat / 2);
+      s += '<rect x="' + x0.toFixed(1) + '" y="' + y0.toFixed(1) + '" width="' + (x1 - x0).toFixed(1) + '" height="' + (y1 - y0).toFixed(1) + '" fill="' + (i === 0 && j === 0 ? 'var(--accent)' : 'var(--c-cache)') + '" opacity="' + (i === 0 && j === 0 ? 0.18 : 0.1) + '" stroke="var(--c-cache)" stroke-width="1"/>';
+      if (x1 - x0 > 50 && y1 - y0 > 20) s += '<text x="' + ((x0 + x1) / 2) + '" y="' + (y0 + 12) + '" text-anchor="middle" font-size="9" fill="var(--text-3)">' + geohash(cLat, cLng, p) + '</text>';
+    }
+    var candSet = {}; r.cand.forEach(function (d) { candSet[d.id] = 1; });
+    drivers.forEach(function (d) {
+      var inC = candSet[d.id];
+      s += '<circle cx="' + X(d.lng).toFixed(1) + '" cy="' + Y(d.lat).toFixed(1) + '" r="' + (inC ? 3.6 : 2.6) + '" fill="' + (inC ? 'var(--c-server)' : 'var(--text-3)') + '" opacity="' + (inC ? 1 : 0.55) + '"/>';
+    });
+    if (r.truth && (!r.best || r.truth.d.id !== r.best.d.id)) s += '<line x1="' + X(rider[1]) + '" y1="' + Y(rider[0]) + '" x2="' + X(r.truth.d.lng) + '" y2="' + Y(r.truth.d.lat) + '" stroke="var(--bad)" stroke-width="2" stroke-dasharray="4 3"/><circle cx="' + X(r.truth.d.lng) + '" cy="' + Y(r.truth.d.lat) + '" r="6" fill="none" stroke="var(--bad)" stroke-width="2"/>';
+    if (r.best) s += '<line x1="' + X(rider[1]) + '" y1="' + Y(rider[0]) + '" x2="' + X(r.best.d.lng) + '" y2="' + Y(r.best.d.lat) + '" stroke="var(--ok)" stroke-width="2.5"/><circle cx="' + X(r.best.d.lng) + '" cy="' + Y(r.best.d.lat) + '" r="6" fill="none" stroke="var(--ok)" stroke-width="2.5"/>';
+    s += '<g transform="translate(' + X(rider[1]) + ',' + Y(rider[0]) + ')"><circle r="8" fill="var(--c-client)" stroke="var(--surface)" stroke-width="2"/><text y="4" text-anchor="middle" font-size="9" fill="#fff" font-weight="700">R</text></g>';
+    s += '<g font-size="11"><rect x="8" y="' + (H - 46) + '" width="330" height="38" rx="6" fill="var(--surface)" opacity="0.85"/><text x="16" y="' + (H - 30) + '" fill="var(--text-2)"><tspan fill="var(--c-server)">●</tspan> scanned  <tspan fill="var(--ok)">━</tspan> picked  <tspan fill="var(--bad)">┅</tspan> true nearest (if different)</text><text x="16" y="' + (H - 15) + '" fill="var(--text-3)">click anywhere to move the rider</text></g>';
+    $('geo-svg').innerHTML = s;
+
+    var wKm = cs.dLng * 111.32 * Math.cos(rider[0] * Math.PI / 180), hKm = cs.dLat * 110.57;
+    SD.setStat('geo-cell', r.base);
+    SD.setStat('geo-size', (wKm < 1 ? Math.round(wKm * 1000) + ' m' : wKm.toFixed(1) + ' km') + ' × ' + (hKm < 1 ? Math.round(hKm * 1000) + ' m' : hKm.toFixed(1) + ' km'));
+    SD.setStat('geo-scan', r.cand.length + ' of ' + drivers.length + (r.ring > 1 ? ' (ring ' + r.ring + ')' : ''), r.cand.length > drivers.length * 0.5 ? 'warn' : 'ok');
+    SD.setStat('geo-pick', r.best ? '#' + r.best.d.id + ' · ' + (r.best.dist * 1000).toFixed(0) + ' m' : 'none found', r.best && r.truth && r.best.d.id === r.truth.d.id ? 'ok' : 'bad');
+    SD.setStat('geo-true', r.truth ? '#' + r.truth.d.id + ' · ' + (r.truth.dist * 1000).toFixed(0) + ' m' : '—');
+    var notes = [];
+    if (r.cand.length > drivers.length * 0.5) notes.push('Cells this large cover most of the city: the "index" barely narrows the search.');
+    if (r.ring > 1) notes.push('The 3×3 block around the rider was empty, so the search expanded to a ' + (2 * r.ring + 1) + '×' + (2 * r.ring + 1) + ' block: more lookups.');
+    if (!r.best) notes.push('No drivers found even after expanding: cells are far too small for this density.');
+    if (r.best && r.truth && r.best.d.id !== r.truth.d.id) notes.push('The true nearest driver sits outside the searched block (a diagonal case); production systems search a radius that guarantees coverage or expand one more ring.');
+    if (!notes.length) notes.push('A good fit: a handful of cells, a few dozen candidates, and the nearest driver is among them. Real systems would now rank these by road ETA.');
+    $('geo-note').textContent = notes.join(' ');
+  }
+
+  $('geo-svg').addEventListener('click', function (e) {
+    var rect = this.getBoundingClientRect();
+    var x = (e.clientX - rect.left) / rect.width * W, y = (e.clientY - rect.top) / rect.height * H;
+    rider = [BOX.latMax - y / H * (BOX.latMax - BOX.latMin), BOX.lngMin + x / W * (BOX.lngMax - BOX.lngMin)];
+    render();
+  });
+  $('geo-p').addEventListener('input', render);
+  $('geo-n').addEventListener('input', function () { makeDrivers(+this.value); render(); });
+
+  var acc = 0;
+  var loop = new SD.Loop(function (dt) {
+    drivers.forEach(function (d) {
+      d.h += rng.range(-0.4, 0.4) * dt;
+      var speed = 0.0008 * dt;            // degrees per second, roughly 40-60 km/h at this scale
+      d.lat += Math.sin(d.h) * speed * 0.6; d.lng += Math.cos(d.h) * speed;
+      if (d.lat < BOX.latMin || d.lat > BOX.latMax) { d.h = -d.h; d.lat = Math.min(BOX.latMax, Math.max(BOX.latMin, d.lat)); }
+      if (d.lng < BOX.lngMin || d.lng > BOX.lngMax) { d.h = Math.PI - d.h; d.lng = Math.min(BOX.lngMax, Math.max(BOX.lngMin, d.lng)); }
+    });
+    acc += dt; if (acc > 0.1) { acc = 0; render(); }
+  }, { el: $('geo-sim'), onState: function (on) { $('geo-play').textContent = on ? '⏸ Pause drivers' : '▶ Move drivers'; } });
+  $('geo-play').addEventListener('click', function () { loop.toggle(); });
+
+  makeDrivers(250);
+  render();
+  if (!SD.reducedMotion()) loop.start();
+
+  SD.quiz('#quiz-28', {
+    questions: [
+      { q: 'Two places share the geohash prefix "u173z". What does that tell you?', options: ['They are in the same country only', 'They are in the same ~4.9 km cell', 'They are exactly 5 km apart', 'Nothing'], answer: 1, explain: 'A shared prefix means the same cell at that precision.' },
+      { q: 'Why search the 8 neighbouring cells too?', options: ['To be thorough', 'A nearby driver can be just across a cell boundary with a different prefix', 'Redis requires it', 'For load balancing'], answer: 1, explain: 'Edge effects: proximity doesn\'t guarantee a shared prefix.' },
+      { q: 'Precision is set so high that cells are 150 m wide. What happens in a quiet area?', options: ['Faster, always correct', 'The 3×3 block is often empty, so the search must expand rings', 'More drivers appear', 'Nothing changes'], answer: 1, explain: 'Match cell size to density and search radius.' },
+      { q: 'How should the final driver be chosen?', options: ['Smallest straight-line distance', 'Best road ETA (and other factors) among nearby candidates', 'Random', 'Oldest driver'], answer: 1, explain: 'Roads, rivers and traffic matter.' }
+    ]
+  });
+});
+</script>
+</body>
+</html>

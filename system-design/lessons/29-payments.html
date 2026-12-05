@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>29 · Case Study: Payment System — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .pay-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-3); }
+    .ledger td, .ledger th { font-size: var(--fs-sm); }
+    .ledger td.num { font-family: var(--font-mono); text-align: right; }
+    .ledger tr.dup td { background: var(--bad-soft); }
+    .ledger-wrap { max-height: 260px; overflow-y: auto; margin-top: var(--s-3); border: 1px solid var(--border); border-radius: var(--radius); }
+    .balances { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--s-2); margin-top: var(--s-3); }
+    .bal { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--s-2) var(--s-3); background: var(--surface); }
+    .bal .n { font-size: var(--fs-xs); color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; }
+    .bal .v { font-family: var(--font-mono); font-size: 16px; font-weight: 650; }
+    .pay-log { font-family: var(--font-mono); font-size: 12px; max-height: 150px; overflow-y: auto; margin-top: var(--s-3); padding: var(--s-2) var(--s-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--code-bg); line-height: 1.6; }
+    .pay-log .ok { color: var(--ok); } .pay-log .bad { color: var(--bad); } .pay-log .warn { color: var(--warn); }
+  </style>
+</head>
+<body data-root="../" data-lesson="29">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>A payment system for a marketplace (Uber Eats, Airbnb, Shopify) has one job where "mostly correct" is not acceptable: move money exactly once, record every cent, and be able to prove it. Networks drop responses, payment providers send webhooks twice, users double-click, servers crash between steps. The design rests on three ideas: <strong>idempotency</strong> (every operation safe to repeat), a <strong>double-entry ledger</strong> (every movement recorded as balanced debits and credits, never edited), and <strong>reconciliation</strong> (regularly comparing your records with the bank's and the provider's).</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">📒</span>
+      <div><span class="title">Analogy: an old-fashioned accounting book</span>
+        <p>Accountants never erase: a mistake is fixed with a new, opposite entry. Every entry has two sides that must add up (money left one account and arrived in another), so the book always balances. At month end they compare the book with the bank statement line by line; any difference is investigated. Your payment system is that book, written by machines.</p>
+      </div>
+    </div>
+
+    <h3>Requirements and estimates</h3>
+    <ul>
+      <li>Pay-ins (charge customers through a payment service provider, PSP, like Stripe or Adyen), pay-outs to sellers/drivers, refunds, fees, balances, statements.</li>
+      <li>Never double-charge, never lose a payment, full audit trail, PCI scope minimised (cards tokenised by the PSP), regulatory reporting.</li>
+      <li>Volume is modest by system-design standards (10M payments/day ≈ 115/s) but every one must be right. Correctness and auditability beat raw throughput; strongly consistent storage (SQL) is the norm.</li>
+    </ul>
+
+    <h3>Design</h3>
+    <ul>
+      <li><strong>Payment service</strong>: <code>POST /payments</code> with an <code>Idempotency-Key</code> from the client (Mobile course lesson 21). It stores the key with the request and result; repeats return the stored result. It passes an idempotency key to the PSP too.</li>
+      <li><strong>State machine</strong>: <code>created → authorized → captured → settled</code> (or <code>failed</code>, <code>refunded</code>). Transitions are recorded, never overwritten.</li>
+      <li><strong>Webhooks</strong> from the PSP are the source of truth for outcomes. They arrive late, out of order and more than once: verify signatures, <strong>dedupe by event id</strong>, and apply only valid state transitions.</li>
+      <li><strong>Ledger</strong>: append-only journal of entries, each a set of postings whose debits equal credits. Balances are sums of postings (cached, but derivable). Corrections are new reversing entries.</li>
+      <li><strong>Reconciliation</strong>: daily jobs match ledger entries against PSP settlement reports and bank statements; mismatches go to a queue for humans. Even perfect code needs this (fees, chargebacks, provider bugs).</li>
+      <li><strong>Outbox</strong> (lesson 15) to publish "payment succeeded" events to fulfilment, emails and analytics reliably.</li>
+    </ul>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">Double-entry doesn't catch duplicates</span>
+        <p>If you record the same payment twice, both entries balance: the book still says debits = credits. Only idempotency (prevent) and reconciliation against an external source (detect) catch it. The simulation shows exactly this.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 250" role="img" aria-label="The client sends a payment request with an idempotency key to the payment service, which records it and calls the PSP with its own idempotency key. The PSP charges the card and sends a webhook, which is deduplicated by event id and then posted to the double-entry ledger. A reconciliation job compares the ledger with the PSP's settlement report and the bank statement.">
+        <g class="node client" transform="translate(16,40)"><rect width="110" height="44" rx="8"/><text x="55" y="17">Checkout</text><text class="sub" x="55" y="33">Idempotency-Key</text></g>
+        <g class="node server" transform="translate(170,30)"><rect width="140" height="64" rx="9"/><text x="70" y="20">Payment service</text><text class="sub" x="70" y="37">keys · state machine</text><text class="sub" x="70" y="51">outbox</text></g>
+        <g class="node external" transform="translate(370,40)"><rect width="120" height="44" rx="8"/><text x="60" y="17">PSP</text><text class="sub" x="60" y="33">charges the card</text></g>
+        <g class="node queue" transform="translate(540,40)"><rect width="160" height="44" rx="8"/><text x="80" y="17">Webhook handler</text><text class="sub" x="80" y="33">verify · dedupe event id</text></g>
+        <path class="edge" d="M126 62 H168" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M310 62 H368" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M490 62 H538" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="514" y="54">events</text>
+        <g class="node db" transform="translate(370,150)"><rect width="200" height="60" rx="9"/><text x="100" y="20">Double-entry ledger</text><text class="sub" x="100" y="37">append-only journal</text><text class="sub" x="100" y="51">Σ debits = Σ credits</text></g>
+        <path class="edge" d="M620 84 C 620 140, 600 170, 572 176" marker-end="url(#sd-arrow)"/>
+        <g class="node external" transform="translate(110,150)"><rect width="190" height="60" rx="9"/><text x="95" y="20">Reconciliation</text><text class="sub" x="95" y="37">ledger vs PSP report</text><text class="sub" x="95" y="51">vs bank statement</text></g>
+        <path class="edge dashed" d="M300 180 H368" />
+        <path class="edge dashed" d="M300 166 C 340 120, 380 100, 410 86" />
+        <text class="edge-label" x="335" y="200">compare daily</text>
+      </svg>
+      <div class="legend" data-items="client server external queue db"></div>
+      <figcaption>Figure 1 — Idempotent requests, deduplicated webhooks, an append-only ledger, and reconciliation against outside records.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>A €50 food order: the restaurant gets €45, the platform keeps a €5 fee. Make payments, cause the classic failures, and run reconciliation. Turn the safeguards off to see what each one prevents.</p>
+
+    <div class="sim" id="pay-sim">
+      <div class="sim-head"><h3>Retries, duplicate webhooks and the ledger</h3><span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="pay-reset">Reset</button></div>
+      <div class="sim-body">
+        <div class="controls" style="gap: var(--s-4); flex-wrap: wrap">
+          <label class="check"><input type="checkbox" id="pay-idem" checked> Idempotency keys (client → service → PSP)</label>
+          <label class="check"><input type="checkbox" id="pay-dedupe" checked> Deduplicate webhooks by event id</label>
+        </div>
+        <div class="pay-actions">
+          <button type="button" class="btn btn-sm btn-primary" id="pay-new">Customer pays €50</button>
+          <button type="button" class="btn btn-sm" id="pay-retry">Response lost → app retries</button>
+          <button type="button" class="btn btn-sm" id="pay-hook">PSP sends the webhook again</button>
+          <button type="button" class="btn btn-sm" id="pay-refund">Refund the last order</button>
+          <button type="button" class="btn btn-sm" id="pay-recon">Run reconciliation</button>
+        </div>
+        <div class="balances" id="pay-bal"></div>
+        <div class="ledger-wrap">
+          <table class="ledger">
+            <thead><tr><th>#</th><th>Entry</th><th>Account</th><th>Debit</th><th>Credit</th></tr></thead>
+            <tbody id="pay-rows"></tbody>
+          </table>
+        </div>
+        <div class="pay-log" id="pay-log" aria-live="polite"></div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Orders placed</span><span class="stat-value" id="pay-orders">0</span></div>
+          <div class="stat"><span class="stat-label">Customer actually charged</span><span class="stat-value" id="pay-charged">€0</span></div>
+          <div class="stat"><span class="stat-label">Σ debits = Σ credits</span><span class="stat-value" id="pay-balanced">✓</span></div>
+          <div class="stat"><span class="stat-label">Reconciliation</span><span class="stat-value" id="pay-reconv">not run</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The two pieces that make money movements safe to repeat: an idempotent payment endpoint, and a webhook handler that dedupes events and posts balanced ledger entries in one transaction.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="payments.go" data-note="PostgreSQL. The UNIQUE constraint on the key is what makes it idempotent under concurrency; checking first and inserting later would race.">
+        package payments
+
+        import (
+            "context"
+            "database/sql"
+            "errors"
+        )
+
+        type Posting struct {
+            Account string
+            Debit   int64 // cents
+            Credit  int64
+        }
+
+        // CreatePayment: same Idempotency-Key → same result, one PSP charge.
+        func (s *Service) CreatePayment(ctx context.Context, key, orderID string, amount int64) (*Payment, error) {
+            var p Payment
+            err := s.db.QueryRowContext(ctx, `
+                INSERT INTO payments (idempotency_key, order_id, amount, status)
+                VALUES ($1, $2, $3, 'created')
+                ON CONFLICT (idempotency_key) DO NOTHING
+                RETURNING id, status`, key, orderID, amount).Scan(&p.ID, &p.Status)
+            if errors.Is(err, sql.ErrNoRows) { // key seen before: return the original payment
+                return s.byKey(ctx, key)
+            }
+            if err != nil {
+                return nil, err
+            }
+            // Pass a key to the PSP as well, so our own retries can't double-charge there either.
+            charge, err := s.psp.Charge(ctx, amount, orderID, "pay_"+p.ID)
+            if err != nil {
+                return &p, err // status stays 'created'; the webhook or a sweeper resolves it
+            }
+            p.PSPRef = charge.ID
+            _, err = s.db.ExecContext(ctx, `UPDATE payments SET psp_ref = $1, status = 'pending' WHERE id = $2`, charge.ID, p.ID)
+            return &p, err
+        }
+
+        // PostEntry appends a balanced journal entry; it refuses unbalanced ones.
+        func PostEntry(ctx context.Context, tx *sql.Tx, ref string, postings []Posting) error {
+            var debit, credit int64
+            for _, p := range postings {
+                debit += p.Debit
+                credit += p.Credit
+            }
+            if debit != credit {
+                return errors.New("unbalanced entry")
+            }
+            var entryID int64
+            if err := tx.QueryRowContext(ctx, `INSERT INTO journal_entries (ref) VALUES ($1) RETURNING id`, ref).Scan(&entryID); err != nil {
+                return err
+            }
+            for _, p := range postings {
+                if _, err := tx.ExecContext(ctx, `INSERT INTO postings (entry_id, account, debit, credit) VALUES ($1,$2,$3,$4)`,
+                    entryID, p.Account, p.Debit, p.Credit); err != nil {
+                    return err
+                }
+            }
+            return nil
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="WebhookHandler.java" data-note="Spring + JDBC. The processed_events insert and the ledger posting commit together, so a duplicate webhook can't post twice even if two arrive at the same moment.">
+        import org.springframework.dao.DuplicateKeyException;
+        import org.springframework.jdbc.core.JdbcTemplate;
+        import org.springframework.transaction.annotation.Transactional;
+        import java.util.List;
+
+        public class WebhookHandler {
+            private final JdbcTemplate jdbc;
+            private final Ledger ledger;
+
+            public WebhookHandler(JdbcTemplate jdbc, Ledger ledger) { this.jdbc = jdbc; this.ledger = ledger; }
+
+            @Transactional
+            public void onEvent(PspEvent event) {                       // signature already verified
+                try {
+                    jdbc.update("INSERT INTO processed_events (event_id) VALUES (?)", event.id());
+                } catch (DuplicateKeyException seenBefore) {
+                    return;                                             // duplicate delivery: already applied
+                }
+                if (!"payment.succeeded".equals(event.type())) return;
+
+                Payment p = jdbc.queryForObject("SELECT * FROM payments WHERE psp_ref = ? FOR UPDATE", Payment.MAPPER, event.pspRef());
+                if (!p.canTransitionTo("captured")) return;             // out-of-order or late event
+
+                long amount = p.amount(), fee = amount / 10;
+                ledger.post("payment " + p.id(), List.of(
+                    Posting.debit("psp_clearing", amount),              // the PSP owes us the money
+                    Posting.credit("merchant_payable", amount - fee),   // we owe the restaurant
+                    Posting.credit("platform_revenue", fee)));          // our fee
+                jdbc.update("UPDATE payments SET status = 'captured' WHERE id = ?", p.id());
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="ledger.js" data-run>
+        // Double-entry ledger: every entry balances, so the whole book balances. Even when an entry is a duplicate.
+        const journal = [];
+        function post(ref, postings) {
+          const d = postings.reduce((a, p) => a + (p.debit ?? 0), 0), c = postings.reduce((a, p) => a + (p.credit ?? 0), 0);
+          if (d !== c) throw new Error('unbalanced entry ' + ref);
+          journal.push({ ref, postings });
+        }
+        const payment = (ref) => post(ref, [{ acct: 'psp_clearing', debit: 5000 }, { acct: 'merchant_payable', credit: 4500 }, { acct: 'revenue', credit: 500 }]);
+
+        payment('order-1');
+        payment('order-1');                                 // duplicate webhook processed twice
+        const balance = (acct) => journal.flatMap((e) => e.postings).filter((p) => p.acct === acct).reduce((a, p) => a + (p.debit ?? 0) - (p.credit ?? 0), 0);
+        const all = journal.flatMap((e) => e.postings);
+        console.log('book balances:', all.reduce((a, p) => a + (p.debit ?? 0), 0) === all.reduce((a, p) => a + (p.credit ?? 0), 0));
+        console.log('psp_clearing in our ledger: €' + balance('psp_clearing') / 100, '| PSP statement says: €50');
+        console.log('→ only reconciliation against the PSP report reveals the duplicate.');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Decision</th><th>Option A</th><th>Option B</th><th>Guidance</th></tr></thead>
+        <tbody>
+          <tr><td>Storage</td><td>Relational DB with transactions</td><td>Eventually consistent NoSQL</td><td>Money needs atomic multi-row writes and constraints: SQL (or a ledger database).</td></tr>
+          <tr><td>Balances</td><td>Mutable balance column</td><td>Sum of immutable postings (+ cached snapshot)</td><td>Postings are the truth; caches can be rebuilt and audited.</td></tr>
+          <tr><td>Outcome source</td><td>Synchronous PSP response</td><td>Verified webhooks (+ polling fallback)</td><td>Responses get lost; webhooks are authoritative but must be deduped.</td></tr>
+          <tr><td>Corrections</td><td>Update/delete rows</td><td>Reversing entries</td><td>Never edit history; append corrections for a full audit trail.</td></tr>
+          <tr><td>Amounts</td><td>Floating point</td><td>Integer minor units (cents) + currency</td><td>Always integers; floats round incorrectly.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How do you prevent double charges?</summary>
+      <div class="answer"><p>Idempotency keys end to end: the client generates one per checkout and sends it on every retry; the payment service stores it with a unique constraint and returns the stored result on repeats; it passes its own idempotency key to the PSP. Plus UI guards (disable the button), and a state machine that refuses invalid transitions.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What is double-entry bookkeeping and why use it?</summary>
+      <div class="answer"><p>Every transaction is recorded as at least two postings, debits equal to credits, across accounts (e.g. PSP clearing +€50, merchant payable −€45, revenue −€5). The books always balance, money can't appear or vanish without a trace, balances are derivable from history, and auditors understand it.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> The PSP sends the same webhook three times. What happens?</summary>
+      <div class="answer"><p>The handler verifies the signature, then inserts the event id into a processed-events table in the same transaction as the ledger posting. The first succeeds; later attempts hit the unique constraint and are acknowledged without effect. State transitions also guard against applying an older event after a newer one.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Why is reconciliation needed if the code is correct?</summary>
+      <div class="answer"><p>Because the outside world isn't under your control: provider bugs, missing or delayed webhooks, chargebacks, fees and FX differences, manual adjustments, bank errors. Reconciliation compares your ledger with PSP settlement files and bank statements and raises mismatches for investigation. It's also how you detect your own bugs (like duplicate postings) after the fact.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Design payouts to 1M drivers every week.</summary>
+      <div class="answer"><p>Compute each driver's payable balance from the ledger at a cutoff; create payout records idempotently keyed by (driver, period); move the amount from merchant_payable to payout_in_transit in the ledger; send batches to the bank/PSP payouts API with idempotency keys and rate limits; on confirmation post the final entry (in_transit → bank), on failure reverse it. Reconcile against bank reports, handle returned payments, and make the whole run resumable after crashes.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-29"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Idempotency keys at every hop make retries safe; a unique constraint enforces it.</li>
+      <li>Webhooks are the source of truth; dedupe them by event id in the same transaction.</li>
+      <li>A double-entry, append-only ledger keeps every cent traceable; correct with reversals.</li>
+      <li>Double-entry doesn't catch duplicates; reconciliation against outside records does.</li>
+      <li>Integer minor units, strong consistency and state machines for every payment.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Payments, webhooks and a double-entry ledger
+     ------------------------------------------------------------------------
+     PSP side: list of charges (what the card was actually charged) and
+     refunds; each successful charge emits a webhook event (with an id).
+     Our side: payments by idempotency key; webhook events processed into
+     ledger entries:
+       payment: Dr PSP clearing 50 / Cr Merchant payable 45 / Cr Platform revenue 5
+       refund:  Dr Merchant payable 45 / Dr Platform revenue 5 / Cr PSP clearing 50
+     Retry without keys → a new payment and a second PSP charge.
+     Duplicate webhook without dedupe → the entry is posted again.
+     Reconciliation: our PSP-clearing balance vs the PSP statement (charges −
+     refunds), plus per-order comparison.
+     ======================================================================== */
+  var st;
+  var ACCTS = [['psp', 'PSP clearing (asset)'], ['merchant', 'Merchant payable'], ['revenue', 'Platform revenue']];
+  function $(id) { return document.getElementById(id); }
+  function reset() {
+    st = { orders: 0, payments: {}, keys: {}, pspCharges: [], pspRefunds: [], events: [], processed: {}, entries: [], log: [], last: null, entryNo: 0, recon: null };
+    L('', 'Ready. Each order is €50: restaurant €45, platform fee €5.');
+    render();
+  }
+  function L(cls, t) { st.log.push('<div class="' + cls + '">' + t + '</div>'); }
+  function post(kind, order, dup) {
+    var no = ++st.entryNo, rows = kind === 'payment'
+      ? [['psp', 5000, 0], ['merchant', 0, 4500], ['revenue', 0, 500]]
+      : [['merchant', 4500, 0], ['revenue', 500, 0], ['psp', 0, 5000]];
+    st.entries.push({ no: no, kind: kind, order: order, rows: rows, dup: dup });
+  }
+  function webhook(ev) {
+    if ($('pay-dedupe').checked && st.processed[ev.id]) { L('ok', 'Webhook ' + ev.id + ' already processed → ignored (dedupe by event id)'); return; }
+    var dup = !!st.processed[ev.id];
+    st.processed[ev.id] = true;
+    post(ev.type, ev.order, dup || ev.dupCharge);
+    L(dup ? 'bad' : (ev.dupCharge ? 'warn' : 'ok'), 'Webhook ' + ev.id + ' (' + ev.type + ' order #' + ev.order + ') → ledger entry posted' + (dup ? ': DUPLICATE posting of the same event' : ''));
+  }
+  function charge(order, key, isRetry) {
+    var idem = $('pay-idem').checked;
+    if (idem && st.keys[key]) { L('ok', 'Retry with key ' + key + ' → payment service returns the stored result. No new charge.'); return; }
+    st.keys[key] = true;
+    var chargeId = 'ch_' + (st.pspCharges.length + 1);
+    st.pspCharges.push({ id: chargeId, order: order, amount: 5000 });
+    L(isRetry ? 'bad' : '', (isRetry ? 'Retry without an idempotency key → NEW payment, PSP charges the card again (' : 'PSP charges the card €50 (') + chargeId + ')');
+    var ev = { id: 'evt_' + (st.events.length + 1), type: 'payment', order: order, dupCharge: isRetry };
+    st.events.push(ev);
+    webhook(ev);
+    st.last = { order: order, key: key, ev: ev };
+  }
+  function render() {
+    var bal = { psp: 0, merchant: 0, revenue: 0 }, deb = 0, cred = 0;
+    st.entries.forEach(function (e) { e.rows.forEach(function (r) { bal[r[0]] += r[1] - r[2]; deb += r[1]; cred += r[2]; }); });
+    $('pay-bal').innerHTML = ACCTS.map(function (a) { var v = bal[a[0]] * (a[0] === 'psp' ? 1 : -1); return '<div class="bal"><div class="n">' + a[1] + '</div><div class="v">€' + (v / 100).toFixed(2) + '</div></div>'; }).join('') +
+      '<div class="bal"><div class="n">PSP statement says</div><div class="v">€' + ((st.pspCharges.length - st.pspRefunds.length) * 50).toFixed(2) + '</div></div>';
+    var rows = [];
+    st.entries.forEach(function (e) {
+      e.rows.forEach(function (r, i) {
+        var name = ACCTS.filter(function (a) { return a[0] === r[0]; })[0][1];
+        rows.push('<tr class="' + (e.dup ? 'dup' : '') + '"><td>' + (i === 0 ? e.no : '') + '</td><td>' + (i === 0 ? e.kind + ' #' + e.order + (e.dup ? ' ⚠' : '') : '') + '</td><td>' + name + '</td><td class="num">' + (r[1] ? '€' + (r[1] / 100).toFixed(2) : '') + '</td><td class="num">' + (r[2] ? '€' + (r[2] / 100).toFixed(2) : '') + '</td></tr>');
+      });
+    });
+    $('pay-rows').innerHTML = rows.join('') || '<tr><td colspan="5" class="muted">No entries yet</td></tr>';
+    $('pay-log').innerHTML = st.log.join(''); $('pay-log').scrollTop = 1e6;
+    SD.setStat('pay-orders', String(st.orders));
+    var charged = (st.pspCharges.length - st.pspRefunds.length) * 50, expected = st.orders * 50 - st.pspRefunds.length * 50;
+    SD.setStat('pay-charged', '€' + charged + (charged > expected ? ' (expected €' + expected + ')' : ''), charged > expected ? 'bad' : 'ok');
+    SD.setStat('pay-balanced', deb === cred ? '✓ always' : '✗', deb === cred ? 'ok' : 'bad');
+    if (st.recon) SD.setStat('pay-reconv', st.recon.text, st.recon.ok ? 'ok' : 'bad');
+    else SD.setStat('pay-reconv', 'not run');
+  }
+
+  $('pay-new').addEventListener('click', function () {
+    var order = ++st.orders, key = 'idem_' + order;
+    L('', 'Order #' + order + ': app sends POST /payments (key ' + ($('pay-idem').checked ? key : 'none') + ')');
+    charge(order, key, false); st.recon = null; render();
+  });
+  $('pay-retry').addEventListener('click', function () {
+    if (!st.last) { L('warn', 'Make a payment first.'); return render(); }
+    L('warn', 'The response for order #' + st.last.order + ' was lost; the app retries' + ($('pay-idem').checked ? ' with the same key' : ''));
+    charge(st.last.order, st.last.key, true); st.recon = null; render();
+  });
+  $('pay-hook').addEventListener('click', function () {
+    if (!st.last) { L('warn', 'Make a payment first.'); return render(); }
+    L('warn', 'PSP re-delivers webhook ' + st.last.ev.id + ' (it didn\'t get our 200 in time)');
+    webhook(st.last.ev); st.recon = null; render();
+  });
+  $('pay-refund').addEventListener('click', function () {
+    if (!st.last) { L('warn', 'Nothing to refund.'); return render(); }
+    st.pspRefunds.push({ order: st.last.order });
+    var ev = { id: 'evt_' + (st.events.length + 1), type: 'refund', order: st.last.order };
+    st.events.push(ev);
+    L('', 'Refund order #' + st.last.order + ': PSP returns €50 to the card');
+    webhook(ev); st.recon = null; render();
+  });
+  $('pay-recon').addEventListener('click', function () {
+    var ours = 0; st.entries.forEach(function (e) { e.rows.forEach(function (r) { if (r[0] === 'psp') ours += r[1] - r[2]; }); });
+    var theirs = (st.pspCharges.length - st.pspRefunds.length) * 5000;
+    var perOrder = {}; st.pspCharges.forEach(function (c) { perOrder[c.order] = (perOrder[c.order] || 0) + 1; });
+    var doubleCharged = Object.keys(perOrder).filter(function (o) { return perOrder[o] > 1; });
+    var issues = [];
+    if (ours !== theirs) issues.push('ledger says the PSP owes us €' + (ours / 100) + ', the PSP statement says €' + (theirs / 100) + ' (duplicate postings?)');
+    if (doubleCharged.length) issues.push('order(s) #' + doubleCharged.join(', #') + ' were charged more than once at the PSP: refund the customer');
+    st.recon = issues.length ? { ok: false, text: issues.length + ' issue(s)' } : { ok: true, text: 'all matched ✓' };
+    if (issues.length) issues.forEach(function (i) { L('bad', 'Reconciliation: ' + i); });
+    else L('ok', 'Reconciliation: ledger matches the PSP statement and every order was charged once.');
+    render();
+  });
+  $('pay-reset').addEventListener('click', reset);
+  reset();
+
+  SD.quiz('#quiz-29', {
+    questions: [
+      { q: 'The same payment is posted twice in a double-entry ledger. Does the book still balance?', options: ['No, debits ≠ credits', 'Yes: each entry balances, so the duplicate goes unnoticed internally', 'The database rejects it', 'Only if amounts differ'], answer: 1, explain: 'That\'s why you need idempotency and reconciliation.' },
+      { q: 'What makes an idempotency key effective under concurrent retries?', options: ['Checking for the key, then inserting', 'A unique constraint on the key, inserting atomically', 'A longer key', 'Storing it in a cookie'], answer: 1, explain: 'Check-then-insert races; the constraint doesn\'t.' },
+      { q: 'How should a wrongly posted ledger entry be corrected?', options: ['Delete it', 'Edit the amount', 'Post a reversing entry', 'Ignore it'], answer: 2, explain: 'Append-only history keeps the audit trail intact.' },
+      { q: 'Why store money as integer cents?', options: ['Smaller storage', 'Floating point can\'t represent many decimal amounts exactly, causing rounding errors', 'Databases require it', 'Faster math'], answer: 1, explain: '0.1 + 0.2 ≠ 0.3 in floating point.' }
+    ]
+  });
+});
+</script>
+</body>
+</html>

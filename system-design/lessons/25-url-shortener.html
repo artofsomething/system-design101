@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>25 · Case Study: URL Shortener — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .arch-svg { display: block; width: 100%; height: auto; margin-top: var(--s-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+    .arch-svg .node { transition: opacity 300ms ease; }
+    .b62 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-4); margin-top: var(--s-3); }
+    @media (max-width: 640px) { .b62 { grid-template-columns: 1fr; } }
+    .b62 input[type=text], .b62 input[type=number] { width: 100%; font-family: var(--font-mono); font-size: 14px; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); color: var(--text); box-sizing: border-box; }
+    .b62 .steps { font-family: var(--font-mono); font-size: 12px; margin-top: var(--s-2); color: var(--text-2); line-height: 1.6; white-space: pre-wrap; }
+  </style>
+</head>
+<body data-root="../" data-lesson="25">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>A URL shortener (bit.ly, tinyurl) turns <code>https://shop.example.com/products/2024/summer?ref=newsletter</code> into <code>sho.rt/aZ3kQ9x</code> and redirects anyone who opens it. It's the classic warm-up design question because it's small but touches the fundamentals: estimation, ID generation, a read-heavy cache, and analytics on a firehose of events.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🧥</span>
+      <div><span class="title">Analogy: a cloakroom ticket</span>
+        <p>You hand over a bulky coat (the long URL) and get a small numbered ticket (the short code). Anyone with the ticket gets the coat back instantly. The cloakroom must never give two people the same number, should find coats fast for the many people collecting them, and might count how often each ticket is used.</p>
+      </div>
+    </div>
+
+    <h3>1. Requirements</h3>
+    <ul>
+      <li><strong>Functional</strong>: create a short link (optionally a custom alias and expiry); redirect; basic click analytics.</li>
+      <li><strong>Non-functional</strong>: redirects in &lt; 50 ms worldwide, very high availability for reads, links never collide or change, codes not easily guessable (optional), read:write ratio ≈ 100:1.</li>
+    </ul>
+
+    <h3>2. Estimates (100M daily users)</h3>
+    <ul>
+      <li>Writes: 10M new links/day ≈ <strong>120/s</strong> (peak ~5×). Reads: 1B redirects/day ≈ <strong>12K/s</strong>, peaks of 60K/s.</li>
+      <li>Storage: ~500 bytes per link × 10M/day × 365 × 5 years ≈ <strong>9 TB</strong>. Codes needed over 5 years: 18 billion → 7 base62 characters (62⁷ ≈ 3.5 trillion) is plenty.</li>
+      <li>Cache: 20% of links get 80% of clicks; caching the hottest few GB of mappings serves most redirects from memory.</li>
+    </ul>
+
+    <h3>3. API and data model</h3>
+    <ul>
+      <li><code>POST /links {url, alias?, expiresAt?}</code> → <code>{code, shortUrl}</code>; <code>GET /{code}</code> → <code>302 Location: …</code>.</li>
+      <li>Table <code>links(code PK, long_url, owner_id, created_at, expires_at)</code>. A key-value access pattern: any KV store or sharded SQL works.</li>
+      <li><strong>301 vs 302</strong>: 301 (permanent) lets browsers cache the redirect, cutting load but hiding repeat clicks from analytics; most shorteners use 302 for that reason.</li>
+    </ul>
+
+    <h3>4. Generating codes</h3>
+    <ul>
+      <li><strong>Counter + base62</strong>: a unique 64-bit id (DB sequence, ranges handed out to servers, or Snowflake, lesson 18), encoded in base62. No collisions; sequential codes are guessable unless you shuffle (e.g. multiply by a large odd number mod 62⁷, or encrypt the id).</li>
+      <li><strong>Random code</strong>: 7 random base62 characters, insert with a uniqueness check, retry on collision. Simple, unguessable; collisions become frequent only near capacity.</li>
+      <li><strong>Hash of the URL</strong> (truncated MD5/SHA): same URL → same code (dedup), but truncation collides and must be handled anyway.</li>
+    </ul>
+
+    <h3>5. Deep dives</h3>
+    <ul>
+      <li><strong>Read path</strong>: CDN/edge → cache (Redis) → database. Cache-aside with long TTLs; mappings never change, so invalidation is trivial (except deletes/expiry).</li>
+      <li><strong>Analytics</strong>: never write a DB row per click synchronously. Emit click events to Kafka (lesson 15); stream-process into counters and a warehouse.</li>
+      <li><strong>Abuse</strong>: malware/phishing scanning on create, rate limits per user/IP (lesson 17), link expiry and takedowns.</li>
+    </ul>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 250" role="img" aria-label="Write path: client calls the API, which gets a unique id from the id generator, encodes it in base62 and stores the mapping. Read path: a redirect request goes to the CDN edge, then the redirect service checks Redis and falls back to the database; click events go to Kafka for analytics.">
+        <g class="node client" transform="translate(16,30)"><rect width="110" height="40" rx="8"/><text x="55" y="15">Creator</text><text class="sub" x="55" y="30">POST /links</text></g>
+        <g class="node client" transform="translate(16,170)"><rect width="110" height="40" rx="8"/><text x="55" y="15">Visitor</text><text class="sub" x="55" y="30">GET /aZ3kQ9x</text></g>
+        <g class="node server" transform="translate(180,30)"><rect width="120" height="40" rx="8"/><text x="60" y="15">Link API</text><text class="sub" x="60" y="30">validate · scan</text></g>
+        <g class="node external" transform="translate(360,6)"><rect width="130" height="36" rx="8"/><text x="65" y="18">ID generator</text></g>
+        <g class="node cdn" transform="translate(180,170)"><rect width="120" height="40" rx="8"/><text x="60" y="15">CDN edge</text><text class="sub" x="60" y="30">cache 302s briefly</text></g>
+        <g class="node server" transform="translate(360,170)"><rect width="130" height="40" rx="8"/><text x="65" y="15">Redirect svc</text><text class="sub" x="65" y="30">stateless</text></g>
+        <g class="node cache" transform="translate(360,96)"><rect width="130" height="40" rx="8"/><text x="65" y="15">Redis</text><text class="sub" x="65" y="30">code → URL</text></g>
+        <g class="node db" transform="translate(560,60)"><rect width="140" height="50" rx="9"/><text x="70" y="20">Links DB</text><text class="sub" x="70" y="37">KV / sharded SQL</text></g>
+        <g class="node queue" transform="translate(560,170)"><rect width="140" height="40" rx="8"/><text x="70" y="15">Kafka clicks</text><text class="sub" x="70" y="30">→ analytics</text></g>
+        <path class="edge" d="M126 50 H178" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M300 42 L358 26" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M300 54 C 420 60, 480 70, 558 80" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M126 190 H178" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M300 190 H358" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M425 170 V138" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M490 112 L558 96" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="525" y="128">miss</text>
+        <path class="edge" d="M490 190 H558" marker-end="url(#sd-arrow)"/>
+      </svg>
+      <div class="legend" data-items="client server external cdn cache db queue"></div>
+      <figcaption>Figure 1 — A small write path, a heavily cached read path, and analytics off the critical path.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p><strong>Part 1: grow the system.</strong> Move the scale slider and watch the architecture and the numbers change.</p>
+    <div class="sim" id="url-scale">
+      <div class="sim-head"><h3>1K → 1M → 100M users</h3></div>
+      <div class="sim-body">
+        <label class="ctl"><span class="ctl-label">Daily active users <output id="us-dau-out"></output></span><input type="range" id="us-dau" min="0" max="2" value="1"></label>
+        <svg class="arch-svg" id="us-svg" viewBox="0 0 720 230" role="img" aria-label="Architecture for the chosen scale"></svg>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">New links (peak rate)</span><span class="stat-value" id="us-w">—</span></div>
+          <div class="stat"><span class="stat-label">Redirects (peak rate)</span><span class="stat-value" id="us-r">—</span></div>
+          <div class="stat"><span class="stat-label">Storage after 5 years</span><span class="stat-value" id="us-st">—</span></div>
+          <div class="stat"><span class="stat-label">Code length needed</span><span class="stat-value" id="us-len">—</span></div>
+        </div>
+        <p class="muted" id="us-note" style="margin-top: var(--s-3)"></p>
+      </div>
+    </div>
+
+    <p style="margin-top: var(--s-6)"><strong>Part 2: base62 and collisions.</strong> Encode ids into codes, and see how often random codes collide.</p>
+    <div class="sim" id="url-b62">
+      <div class="sim-head"><h3>Base62 encoder and collision explorer</h3></div>
+      <div class="sim-body">
+        <div class="b62">
+          <div>
+            <label class="ctl-label" for="b62-id">Numeric id</label>
+            <input type="number" id="b62-id" value="125000000000" min="0">
+            <div class="steps" id="b62-steps"></div>
+          </div>
+          <div>
+            <label class="ctl-label" for="b62-code">Short code (decode)</label>
+            <input type="text" id="b62-code" value="">
+            <div class="steps" id="b62-dec"></div>
+          </div>
+        </div>
+        <div class="controls grid" style="margin-top: var(--s-4)">
+          <label class="ctl"><span class="ctl-label">Random code length <output for="col-k"></output></span><input type="range" id="col-k" min="4" max="10" value="7"></label>
+          <label class="ctl"><span class="ctl-label">Links created <output id="col-n-out"></output></span><input type="range" id="col-n" min="0" max="7" value="5"></label>
+        </div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Possible codes</span><span class="stat-value" id="col-space">—</span></div>
+          <div class="stat"><span class="stat-label">Chance of ≥ 1 collision</span><span class="stat-value" id="col-p">—</span></div>
+          <div class="stat"><span class="stat-label">Expected collisions</span><span class="stat-value" id="col-exp">—</span></div>
+          <div class="stat"><span class="stat-label">Chance next insert collides</span><span class="stat-value" id="col-next">—</span></div>
+        </div>
+        <p class="muted" id="col-note" style="margin-top: var(--s-3)"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Base62 encoding plus the redirect handler with cache-aside and an async click event.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="shortener.go" data-note="Use 302 so every click reaches you (analytics); 301 would let browsers cache the redirect forever.">
+        package shortener
+
+        import (
+            "context"
+            "net/http"
+            "strings"
+            "time"
+        )
+
+        const alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+        func Encode(id uint64) string {
+            if id == 0 {
+                return "0"
+            }
+            var b []byte
+            for id > 0 {
+                b = append(b, alphabet[id%62])
+                id /= 62
+            }
+            for i, j := 0, len(b)-1; i < j; i, j = i+1, j-1 { // reverse
+                b[i], b[j] = b[j], b[i]
+            }
+            return string(b)
+        }
+
+        func Decode(code string) (id uint64) {
+            for _, c := range code {
+                id = id*62 + uint64(strings.IndexRune(alphabet, c))
+            }
+            return id
+        }
+
+        type Server struct {
+            cache  Cache       // Redis
+            store  LinkStore   // database
+            clicks EventSink   // Kafka producer (async, buffered)
+        }
+
+        func (s *Server) Redirect(w http.ResponseWriter, r *http.Request) {
+            code := strings.TrimPrefix(r.URL.Path, "/")
+            ctx, cancel := context.WithTimeout(r.Context(), 50*time.Millisecond)
+            defer cancel()
+
+            url, err := s.cache.Get(ctx, code)
+            if err != nil { // miss: read the DB, then fill the cache (mappings never change)
+                link, err := s.store.Get(ctx, code)
+                if err != nil || link.Expired() {
+                    http.NotFound(w, r)
+                    return
+                }
+                url = link.LongURL
+                _ = s.cache.Set(ctx, code, url, 24*time.Hour)
+            }
+            s.clicks.Emit(Click{Code: code, At: time.Now(), Referrer: r.Referer()}) // never blocks the redirect
+            http.Redirect(w, r, url, http.StatusFound)
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="Base62.java" data-note="Ids come from a sequence handed out in ranges (each server reserves 10,000 at a time) so there's no per-request coordination.">
+        public final class Base62 {
+            private static final char[] ALPHABET =
+                "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".toCharArray();
+
+            public static String encode(long id) {
+                if (id == 0) return "0";
+                StringBuilder sb = new StringBuilder();
+                while (id > 0) {
+                    sb.append(ALPHABET[(int) (id % 62)]);
+                    id /= 62;
+                }
+                return sb.reverse().toString();
+            }
+
+            public static long decode(String code) {
+                long id = 0;
+                for (char c : code.toCharArray()) {
+                    int v = c <= '9' ? c - '0' : c <= 'z' && c >= 'a' ? c - 'a' + 10 : c - 'A' + 36;
+                    id = id * 62 + v;
+                }
+                return id;
+            }
+
+            /** Make sequential ids look random (still unique): multiply by an odd constant modulo 62^7. */
+            private static final java.math.BigInteger SPACE = java.math.BigInteger.valueOf(3_521_614_606_208L); // 62^7
+            private static final java.math.BigInteger MULT = java.math.BigInteger.valueOf(1_580_030_173L);      // coprime with 62^7
+
+            public static long scramble(long id) {
+                // BigInteger: id × multiplier would overflow a long. Bijective because gcd(MULT, SPACE) = 1.
+                return java.math.BigInteger.valueOf(id).multiply(MULT).mod(SPACE).longValue();
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="base62.js" data-run>
+        const A = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+        const encode = (n) => { let s = ''; do { s = A[n % 62] + s; n = Math.floor(n / 62); } while (n > 0); return s; };
+        const decode = (s) => [...s].reduce((n, c) => n * 62 + A.indexOf(c), 0);
+
+        for (const id of [1, 61, 62, 3843, 125_000_000_000]) console.log(id, '→', encode(id), '→', decode(encode(id)));
+        console.log('7 characters cover', (62 ** 7).toLocaleString(), 'codes');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Decision</th><th>Option A</th><th>Option B</th><th>Guidance</th></tr></thead>
+        <tbody>
+          <tr><td>Code generation</td><td>Counter + base62</td><td>Random code + uniqueness check</td><td>Counter: no collisions, short, but guessable unless scrambled. Random: unguessable, needs a check on insert.</td></tr>
+          <tr><td>Redirect status</td><td>301 permanent</td><td>302 temporary</td><td>302 if you need analytics or might change targets; 301 to minimise load.</td></tr>
+          <tr><td>Storage</td><td>Sharded SQL</td><td>Key-value store (DynamoDB, Cassandra)</td><td>Pure key lookups fit KV perfectly; SQL if you need rich queries per owner.</td></tr>
+          <tr><td>Analytics</td><td>Increment counters in the DB per click</td><td>Events to a stream, aggregate asynchronously</td><td>Streams: redirects stay fast and the DB isn't hammered.</td></tr>
+          <tr><td>Duplicate long URLs</td><td>New code each time</td><td>Return existing code (needs an index on the URL)</td><td>Per-user dedup is nice; global dedup leaks which URLs others shortened.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How long should the code be?</summary>
+      <div class="answer"><p>Estimate total links over the system's lifetime with headroom, then pick k so 62^k comfortably exceeds it. 10M links/day for 10 years ≈ 36.5 billion; 62^6 ≈ 57 billion is tight, 62^7 ≈ 3.5 trillion is comfortable. Random codes need even more space to keep collision checks rare.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How do you make redirects fast worldwide?</summary>
+      <div class="answer"><p>Cache aggressively: mappings never change, so put hot codes in Redis with long TTLs, serve redirects from multiple regions with read replicas, and optionally cache 302 responses briefly at the CDN edge. Keep analytics asynchronous so the redirect path is just a lookup.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do multiple servers generate unique ids without a bottleneck?</summary>
+      <div class="answer"><p>Range allocation: a central counter (DB row, ZooKeeper/etcd) hands each server a block of ids (e.g. 10,000); the server uses them locally and asks for another block when it runs out. Or Snowflake-style ids with worker ids. Both avoid a round trip per link.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How would you count clicks per link at 60K redirects/s?</summary>
+      <div class="answer"><p>Emit a small click event (code, timestamp, referrer, country) to Kafka asynchronously from the redirect service. A stream processor aggregates per code per minute into a counter store (Redis/Cassandra) for live counts and writes raw events to a warehouse for reports. Approximate structures (HyperLogLog) give unique visitors cheaply.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> How do you prevent abuse (phishing, spam) at scale?</summary>
+      <div class="answer"><p>Scan URLs on creation against threat lists (Safe Browsing) and your own classifiers; rate-limit creation per account/IP and require accounts for high volume; rescan popular links periodically (targets can change after scanning); show interstitial warnings for suspicious links; support fast takedowns that purge caches and CDN; and keep audit trails per creator.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-25"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Estimate first: ~100:1 reads to writes, a few TB over years, 7 base62 characters.</li>
+      <li>Unique ids (ranges or Snowflake) + base62 avoid collisions; random codes need checks.</li>
+      <li>The read path is a cached key lookup: edge → Redis → KV store.</li>
+      <li>302 keeps analytics accurate; analytics go through a stream, never the redirect path.</li>
+      <li>Scale by adding caches, replicas, shards and regions as the numbers demand.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  function $(id) { return document.getElementById(id); }
+  var A = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+  /* ========================================================================
+     Part 1 — architecture by scale
+     DAU → links/day = DAU × 0.1, redirects/day = DAU × 10, peak = 5× average.
+     Storage = links/day × 365 × 5 × 500 bytes. Code length = smallest k with
+     62^k ≥ 5-year links × 10 (headroom).
+     ======================================================================== */
+  var SCALES = [
+    { dau: 1e3, label: '1K', show: ['client', 'app', 'db'] },
+    { dau: 1e6, label: '1M', show: ['client', 'lb', 'app', 'app2', 'cache', 'db', 'replica', 'queue'] },
+    { dau: 1e8, label: '100M', show: ['client', 'cdn', 'lb', 'app', 'app2', 'cache', 'db', 'replica', 'shards', 'queue', 'idgen', 'region'] }
+  ];
+  var NODES = {
+    client: { x: 10, y: 95, w: 90, t: 'client', l: 'Users', s: 'browsers' },
+    cdn: { x: 120, y: 95, w: 90, t: 'cdn', l: 'CDN edge', s: 'cache 302s' },
+    lb: { x: 230, y: 95, w: 90, t: 'lb', l: 'Load bal.', s: 'L7' },
+    app: { x: 340, y: 60, w: 100, t: 'server', l: 'App server', s: 'stateless' },
+    app2: { x: 340, y: 130, w: 100, t: 'server', l: 'App × N', s: 'autoscaled' },
+    cache: { x: 470, y: 20, w: 100, t: 'cache', l: 'Redis', s: 'hot codes' },
+    idgen: { x: 470, y: 175, w: 100, t: 'external', l: 'ID ranges', s: 'no collisions' },
+    db: { x: 470, y: 95, w: 100, t: 'db', l: 'Database', s: 'primary' },
+    replica: { x: 600, y: 60, w: 110, t: 'db', l: 'Read replicas', s: 'async' },
+    shards: { x: 600, y: 130, w: 110, t: 'db', l: 'Shards × 16', s: 'by code' },
+    queue: { x: 600, y: 190, w: 110, t: 'queue', l: 'Kafka', s: 'click events' },
+    region: { x: 600, y: 4, w: 110, t: 'external', l: '+ 2 regions', s: 'geo routing' }
+  };
+  var EDGES = [['client', 'cdn'], ['cdn', 'lb'], ['client', 'lb'], ['client', 'app'], ['lb', 'app'], ['lb', 'app2'], ['app', 'cache'], ['app', 'db'], ['app2', 'db'], ['db', 'replica'], ['db', 'shards'], ['app2', 'queue'], ['app2', 'idgen']];
+  function renderScale() {
+    var sc = SCALES[+$('us-dau').value], show = {}; sc.show.forEach(function (k) { show[k] = 1; });
+    $('us-dau-out').textContent = sc.label;
+    var s = '';
+    EDGES.forEach(function (e) {
+      var a = NODES[e[0]], b = NODES[e[1]];
+      if (!show[e[0]] || !show[e[1]]) return;
+      if (e[0] === 'client' && e[1] === 'lb' && show.cdn) return;
+      if (e[0] === 'client' && e[1] === 'app' && show.lb) return;
+      s += '<path class="edge" d="M' + (a.x + a.w) + ' ' + (a.y + 20) + ' L' + b.x + ' ' + (b.y + 20) + '" marker-end="url(#sd-arrow)"/>';
+    });
+    Object.keys(NODES).forEach(function (k) {
+      var n = NODES[k];
+      s += '<g class="node ' + n.t + '" transform="translate(' + n.x + ',' + n.y + ')" style="opacity:' + (show[k] ? 1 : 0.08) + '"><rect width="' + n.w + '" height="40" rx="8"/><text x="' + n.w / 2 + '" y="15">' + n.l + '</text><text class="sub" x="' + n.w / 2 + '" y="30">' + n.s + '</text></g>';
+    });
+    $('us-svg').innerHTML = s;
+    var linksDay = sc.dau * 0.1, readsDay = sc.dau * 10;
+    var w = linksDay / 86400 * 5, r = readsDay / 86400 * 5, total = linksDay * 365 * 5, storage = total * 500;
+    var k = 1; while (Math.pow(62, k) < total * 10) k++;
+    var rate = function (v, perDay) { return v >= 1 ? SD.fmt.num(v, 1) + ' / s' : SD.fmt.num(perDay) + ' / day'; };
+    SD.setStat('us-w', rate(w, linksDay));
+    SD.setStat('us-r', rate(r, readsDay));
+    SD.setStat('us-st', SD.fmt.bytes(storage));
+    SD.setStat('us-len', k + ' chars');
+    $('us-note').textContent = {
+      '1K': 'One small server and one database handle this easily: a redirect per second at peak. Don\'t build more than this.',
+      '1M': '~600 redirects/s at peak: add a load balancer and a few stateless app servers, a Redis cache for hot codes, read replicas, and send click events to a queue instead of writing per click.',
+      '100M': '~60K redirects/s at peak and ~9 TB: serve from a CDN edge, shard the store by code, hand out id ranges to avoid a central counter, run in several regions, and process clicks as a stream.'
+    }[sc.label];
+  }
+  $('us-dau').addEventListener('input', renderScale);
+  renderScale();
+
+  /* ========================================================================
+     Part 2 — base62 and the birthday problem
+     P(≥1 collision) ≈ 1 − exp(−n² / (2·62^k)); expected ≈ n² / (2·62^k).
+     ======================================================================== */
+  function enc(n) { if (n === 0n) return '0'; var s = ''; while (n > 0n) { s = A[Number(n % 62n)] + s; n /= 62n; } return s; }
+  function renderB62(fromCode) {
+    var steps = [];
+    if (!fromCode) {
+      var raw = $('b62-id').value.trim(); if (!/^\d+$/.test(raw)) raw = '0';
+      var n = BigInt(raw), m = n, code = enc(n);
+      while (m > 0n && steps.length < 12) { steps.push(m + ' ÷ 62 = ' + (m / 62n) + ' remainder ' + (m % 62n) + ' → "' + A[Number(m % 62n)] + '"'); m /= 62n; }
+      $('b62-steps').textContent = steps.join('\n') + (steps.length ? '\nread remainders bottom-up → ' + code : '');
+      $('b62-code').value = code;
+    }
+    var c = $('b62-code').value.trim(), total = 0n, ok = true, lines = [];
+    for (var i = 0; i < c.length; i++) { var v = A.indexOf(c[i]); if (v < 0) { ok = false; break; } total = total * 62n + BigInt(v); if (lines.length < 10) lines.push('"' + c[i] + '" = ' + v + ' → running total ' + total); }
+    $('b62-dec').textContent = ok ? lines.join('\n') + '\n= id ' + total : 'Only 0-9, a-z and A-Z are valid base62 characters.';
+    if (fromCode && ok) $('b62-id').value = total.toString();
+  }
+  $('b62-id').addEventListener('input', function () { renderB62(false); });
+  $('b62-code').addEventListener('input', function () { renderB62(true); });
+  renderB62(false);
+
+  var NS = [1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10];
+  function renderCol() {
+    var k = +$('col-k').value, n = NS[+$('col-n').value], space = Math.pow(62, k);
+    $('col-n-out').textContent = SD.fmt.num(n);
+    var exp = n * n / (2 * space), p = 1 - Math.exp(-exp);
+    SD.setStat('col-space', SD.fmt.num(space));
+    SD.setStat('col-p', p < 1e-4 ? '< 0.01%' : SD.fmt.pct(p, p > 0.99 ? 0 : 2), p > 0.5 ? 'warn' : 'ok');
+    SD.setStat('col-exp', exp < 0.01 ? '≈ 0' : SD.fmt.num(exp, 1), exp > 1000 ? 'bad' : exp > 1 ? 'warn' : 'ok');
+    var next = Math.min(1, n / space);
+    SD.setStat('col-next', next < 1e-6 ? '< 0.0001%' : SD.fmt.pct(next, 4), next > 0.01 ? 'bad' : next > 0.001 ? 'warn' : 'ok');
+    $('col-note').textContent = p > 0.5
+      ? 'A collision somewhere is practically certain (birthday paradox: it happens around √(62^' + k + ') ≈ ' + SD.fmt.num(Math.sqrt(space)) + ' codes). That\'s fine as long as every insert checks uniqueness and retries; what matters operationally is the chance the next insert collides: ' + SD.fmt.pct(next, 4) + '.'
+      : 'Collisions are unlikely at this volume, but still check uniqueness on insert: rare isn\'t impossible.';
+  }
+  ['col-k', 'col-n'].forEach(function (id) { $(id).addEventListener('input', renderCol); });
+  renderCol();
+
+  SD.quiz('#quiz-25', {
+    questions: [
+      { q: 'Why do many URL shorteners use 302 instead of 301 redirects?', options: ['302 is faster', 'Browsers cache 301s, so repeat clicks would bypass analytics', '301 is deprecated', 'SEO only'], answer: 1, explain: '302 keeps each click visible to the service.' },
+      { q: 'How many base62 characters cover ~18 billion links with plenty of headroom?', options: ['4', '5', '7', '12'], answer: 2, explain: '62^7 ≈ 3.5 trillion.' },
+      { q: 'Best way to record clicks at 60K redirects/s?', options: ['UPDATE links SET clicks = clicks + 1 per redirect', 'Emit events to a stream and aggregate asynchronously', 'Write to a log file on each server only', 'Skip analytics'], answer: 1, explain: 'Keeps the redirect path fast and the DB unloaded.' },
+      { q: 'What does the birthday paradox tell you about random 7-character codes?', options: ['They never collide', 'Some collision becomes likely after roughly √(62^7) ≈ 1.9M codes, so inserts must check uniqueness', 'Collisions happen every time', 'Use 3 characters'], answer: 1, explain: 'Collisions appear far earlier than the full space suggests.' }
+    ]
+  });
+});
+</script>
+</body>
+</html>

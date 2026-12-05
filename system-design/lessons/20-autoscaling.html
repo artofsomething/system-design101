@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>20 · Autoscaling: Reactive vs Predictive, Cooldowns, Thrashing — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .as-svg { display: block; width: 100%; height: auto; margin-top: var(--s-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+  </style>
+</head>
+<body data-root="../" data-lesson="20">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p><strong>Autoscaling</strong> adds servers when load rises and removes them when it falls, so you pay for what you use and survive peaks without a human watching graphs. It's a control loop: <em>measure</em> a metric, <em>compare</em> with a target, <em>act</em>, wait, repeat. Like every control loop, it can be too slow (overload while new machines boot), too twitchy (adding and removing machines every few minutes, called <strong>thrashing</strong>), or watching the wrong number.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🛒</span>
+      <div><span class="title">Analogy: opening supermarket checkouts</span>
+        <p>When queues grow, the manager calls more cashiers, but they need a few minutes to arrive and open a till (provisioning lag). If the manager sends them home the moment the queue shrinks, then calls them back five minutes later, everyone spends the day walking back and forth (thrashing). Sensible managers wait a while before sending people home (cooldown), and open extra tills before the 5 pm rush they know is coming (predictive scaling).</p>
+      </div>
+    </div>
+
+    <h3>Choosing what to scale on</h3>
+    <ul>
+      <li><strong>CPU utilisation</strong> (target 50–70%): simple, works for CPU-bound services. Leaves headroom for spikes and for the lag.</li>
+      <li><strong>Requests per instance / concurrency</strong>: better for I/O-bound services where CPU stays low while latency explodes.</li>
+      <li><strong>Queue depth or consumer lag</strong> (lesson 15): ideal for workers. Scale on "how long would the backlog take to drain".</li>
+      <li><strong>Latency</strong> is a symptom with a delay; useful as a guard, risky as the only signal.</li>
+    </ul>
+
+    <h3>Reactive vs predictive</h3>
+    <ul>
+      <li><strong>Reactive</strong> (target tracking, step scaling, Kubernetes HPA): responds to what's happening now. Always late by detection + provisioning time (seconds for containers on warm nodes, minutes for new VMs, plus app warm-up).</li>
+      <li><strong>Scheduled / predictive</strong>: scale ahead of known patterns (daily peaks, campaigns, sports events) from history or forecasts (AWS predictive scaling, scheduled actions). Reactive scaling stays on as a safety net.</li>
+    </ul>
+
+    <h3>Avoiding thrashing</h3>
+    <ul>
+      <li><strong>Cooldown / stabilisation window</strong>: after scaling, wait before scaling again (Kubernetes HPA defaults to 5 minutes of stabilisation for scale-down).</li>
+      <li>Scale out fast, scale in slowly; remove one instance at a time.</li>
+      <li>Use a band (scale out above 70%, in below 40%), not one threshold.</li>
+      <li>Set sensible minimums (survive a zone loss) and maximums (protect the database and your bill).</li>
+    </ul>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">The bottleneck moves</span>
+        <p>Scaling stateless app servers is easy; the database, a third-party API or connection limits often aren't. Twice the app servers can mean twice the DB connections and a slower system. Scale the whole path, and add backpressure (lesson 21) where you can't.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 230" role="img" aria-label="The autoscaler control loop: metrics from the instances are collected; the autoscaler compares them with the target and decides a desired instance count; new instances take minutes to boot and warm up before the load balancer sends them traffic; a cooldown prevents reacting again too soon.">
+        <g class="node lb" transform="translate(20,90)"><rect width="110" height="44" rx="8"/><text x="55" y="17">Load balancer</text><text class="sub" x="55" y="33">spreads traffic</text></g>
+        <g class="node server" transform="translate(180,40)"><rect width="100" height="34" rx="7"/><text x="50" y="17">instance 1</text></g>
+        <g class="node server" transform="translate(180,95)"><rect width="100" height="34" rx="7"/><text x="50" y="17">instance 2</text></g>
+        <g class="node server ghost" transform="translate(180,150)"><rect width="100" height="34" rx="7"/><text x="50" y="17">booting… 3 min</text></g>
+        <path class="edge" d="M130 106 L178 58" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M130 112 H178" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M130 120 L178 166" marker-end="url(#sd-arrow)"/>
+        <g class="node db" transform="translate(340,40)"><rect width="130" height="44" rx="8"/><text x="65" y="17">Metrics</text><text class="sub" x="65" y="33">CPU 82% · queue 1.2K</text></g>
+        <path class="edge" d="M280 58 H338" marker-end="url(#sd-arrow)"/>
+        <g class="node queue" transform="translate(530,40)"><rect width="170" height="60" rx="9"/><text x="85" y="20">Autoscaler</text><text class="sub" x="85" y="36">target 60% → want 3</text><text class="sub" x="85" y="50">cooldown 5 min</text></g>
+        <path class="edge" d="M470 62 H528" marker-end="url(#sd-arrow)"/>
+        <path class="edge accent" d="M615 100 C 615 190, 380 200, 282 168" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="470" y="200">launch instance (provisioning lag)</text>
+      </svg>
+      <div class="legend" data-items="lb server db queue"></div>
+      <figcaption>Figure 1 — Measure, decide, act, wait. The lag between "decide" and "serving traffic" is what makes autoscaling hard.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Three hours of traffic, one-minute decisions. Each instance serves 100 requests/s at 100% CPU. The blue line is load, the green steps are capacity; red areas are requests you couldn't serve.</p>
+
+    <div class="sim" id="as-sim">
+      <div class="sim-head"><h3>Drive an autoscaler</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Traffic</span>
+            <select id="as-pattern">
+              <option value="ramp">Morning ramp-up</option>
+              <option value="spike" selected>Flash sale: 4× in 5 minutes</option>
+              <option value="wave">Oscillating (10-minute waves)</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">Target CPU <output id="as-target-out"></output></span><input type="range" id="as-target" min="30" max="95" step="5" value="60"></label>
+          <label class="ctl"><span class="ctl-label">Provisioning lag <output id="as-lag-out"></output></span><input type="range" id="as-lag" min="0" max="10" value="3"></label>
+          <label class="ctl"><span class="ctl-label">Cooldown <output id="as-cool-out"></output></span><input type="range" id="as-cool" min="0" max="15" value="5"></label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="as-pred"> Predictive / scheduled pre-scaling</label>
+            <label class="check"><input type="checkbox" id="as-slowin" checked> Scale in slowly (max 1 instance per step)</label>
+          </div>
+        </div>
+        <svg class="as-svg" id="as-svg" viewBox="0 0 720 240" role="img" aria-label="Load and capacity over three hours"></svg>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Requests dropped</span><span class="stat-value" id="as-drop">—</span></div>
+          <div class="stat"><span class="stat-label">Minutes overloaded</span><span class="stat-value" id="as-over">—</span></div>
+          <div class="stat"><span class="stat-label">Average utilisation</span><span class="stat-value" id="as-util">—</span></div>
+          <div class="stat"><span class="stat-label">Instance-hours (cost)</span><span class="stat-value" id="as-cost">—</span></div>
+          <div class="stat"><span class="stat-label">Scaling actions</span><span class="stat-value" id="as-acts">—</span></div>
+          <div class="stat"><span class="stat-label">Direction flips (thrashing)</span><span class="stat-value" id="as-flips">—</span></div>
+        </div>
+        <p class="muted" id="as-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The core of a target-tracking autoscaler: desired = ceil(current × actual ÷ target), clamped, with fast scale-out and a stabilisation window for scale-in, the same rule Kubernetes' HPA uses.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="autoscaler.go" data-note="Kubernetes HPA formula: desired = ceil(current × currentMetric / targetMetric), with a scale-down stabilisation window (default 5 min).">
+        package autoscale
+
+        import (
+            "math"
+            "time"
+        )
+
+        type Policy struct {
+            Target       float64       // e.g. 0.6 = 60% CPU
+            Min, Max     int
+            ScaleInDelay time.Duration // stabilisation window for scale-in
+        }
+
+        type Autoscaler struct {
+            p          Policy
+            history    []rec // recent recommendations, for the scale-in window
+        }
+
+        type rec struct {
+            at      time.Time
+            desired int
+        }
+
+        // Decide returns the new desired replica count.
+        func (a *Autoscaler) Decide(now time.Time, current int, utilisation float64) int {
+            desired := int(math.Ceil(float64(current) * utilisation / a.p.Target))
+            desired = max(a.p.Min, min(a.p.Max, desired))
+
+            a.history = append(a.history, rec{now, desired})
+            cutoff := now.Add(-a.p.ScaleInDelay)
+            for len(a.history) > 0 && a.history[0].at.Before(cutoff) {
+                a.history = a.history[1:]
+            }
+
+            if desired >= current {
+                return desired // scale out immediately
+            }
+            // Scale in only to the highest recommendation of the whole window: no flapping.
+            highest := desired
+            for _, r := range a.history {
+                highest = max(highest, r.desired)
+            }
+            return max(highest, current-1) // and at most one instance at a time
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="hpa.yaml (as Java text block)" data-note="Kubernetes HorizontalPodAutoscaler v2 with explicit scale-up/scale-down behaviour, shown as a Java text block for applying with the fabric8 client.">
+        public final class HpaManifest {
+            public static final String YAML = """
+                apiVersion: autoscaling/v2
+                kind: HorizontalPodAutoscaler
+                metadata:
+                  name: api
+                spec:
+                  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: api }
+                  minReplicas: 3                 # survive losing a zone
+                  maxReplicas: 40                # protect the database (and the bill)
+                  metrics:
+                    - type: Resource
+                      resource:
+                        name: cpu
+                        target: { type: Utilization, averageUtilization: 60 }
+                  behavior:
+                    scaleUp:
+                      stabilizationWindowSeconds: 0
+                      policies: [{ type: Percent, value: 100, periodSeconds: 60 }]   # can double each minute
+                    scaleDown:
+                      stabilizationWindowSeconds: 300                               # 5 min cooldown
+                      policies: [{ type: Pods, value: 1, periodSeconds: 60 }]       # remove 1 pod per minute
+                """;
+
+            // client.resource(new ByteArrayInputStream(YAML.getBytes())).serverSideApply();
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="lag.js" data-run>
+        // Why provisioning lag hurts: traffic jumps from 300 to 1200 req/s; each instance serves 100.
+        const perInstance = 100, start = 4, lagMin = 3;
+        let instances = start, pending = [];
+        for (let minute = 0; minute <= 6; minute++) {
+          const load = minute < 1 ? 300 : 1200;
+          pending = pending.filter((p) => { if (p.ready <= minute) { instances += p.n; return false; } return true; });
+          const want = Math.ceil(load / (perInstance * 0.7));
+          const coming = pending.reduce((a, p) => a + p.n, 0);
+          if (want > instances + coming) pending.push({ n: want - instances - coming, ready: minute + lagMin });
+          const dropped = Math.max(0, load - instances * perInstance);
+          console.log(`min ${minute}: load ${load}, serving with ${instances}, dropped ${dropped} req/s`);
+        }
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Low target (40–50%)</td><td>Spiky traffic, slow provisioning</td><td>Steady traffic, tight budget</td><td>Headroom absorbs spikes during lag</td><td>Pay for idle capacity</td></tr>
+          <tr><td>High target (75–90%)</td><td>Very predictable load, fast scaling</td><td>Spikes or long boot times</td><td>Cheap</td><td>Overload during every ramp</td></tr>
+          <tr><td>Short cooldown</td><td>Fast-changing load with fast scaling</td><td>Oscillating load</td><td>Tracks load closely</td><td>Thrashing, constant churn</td></tr>
+          <tr><td>Predictive / scheduled</td><td>Known daily/weekly patterns, events</td><td>Unpredictable traffic</td><td>Capacity ready before the peak</td><td>Wrong forecasts cost money or capacity</td></tr>
+          <tr><td>Over-provision (no autoscaling)</td><td>Small, steady services; stateful systems</td><td>Large variable load</td><td>Simple, no lag</td><td>Expensive at scale</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Which metric would you autoscale a web API on?</summary>
+      <div class="answer"><p>CPU utilisation if it's CPU-bound; requests or in-flight requests per instance if it's I/O-bound (CPU stays low while latency grows). For queue workers, backlog per worker or lag. Keep latency as a guardrail alert rather than the primary signal.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What is thrashing and how do you prevent it?</summary>
+      <div class="answer"><p>Repeatedly scaling out and in because the system reacts to its own changes or to short fluctuations. Prevent with cooldowns/stabilisation windows, scale-in slower than scale-out, hysteresis bands instead of a single threshold, and smoothing the metric.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> A flash sale quadruples traffic in two minutes. Your instances take five minutes to boot. What do you do?</summary>
+      <div class="answer"><p>Don't rely on reactive scaling: pre-scale on a schedule before the sale, keep warm pools or over-provision temporarily, use container scaling on already-running nodes, cache aggressively (CDN, lesson 14), queue non-critical work, and add load shedding so the excess gets fast errors or a waiting room instead of taking everything down.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Why set a minimum and a maximum number of instances?</summary>
+      <div class="answer"><p>The minimum keeps enough capacity to survive losing an instance or a zone and to absorb sudden traffic. The maximum protects downstream dependencies (database connection limits, third-party quotas) and caps cost if a bug or attack drives the metric up.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Autoscaling made an incident worse. How could that happen?</summary>
+      <div class="answer"><p>Scaling on CPU while the real bottleneck was the database: more app instances meant more connections and queries, deepening the DB overload. Or new instances with cold caches and JIT warm-up got full traffic immediately. Or a retry storm (lesson 23) inflated load and the scaler chased it to the maximum. Fixes: scale on the right signal, cap max replicas to what dependencies can take, warm up instances (slow start), and use backpressure.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-20"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Autoscaling is a control loop that is always late by detection plus provisioning time.</li>
+      <li>Pick a metric that reflects load for this service: CPU, concurrency or queue depth.</li>
+      <li>Headroom (a lower target) buys time during the lag; cost is idle capacity.</li>
+      <li>Cooldowns, slow scale-in and hysteresis prevent thrashing.</li>
+      <li>Pre-scale for known peaks, cap maximums to protect dependencies.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Drive an autoscaler (180 minutes, 1-minute steps)
+     ------------------------------------------------------------------------
+     capacity = ready instances × 100 req/s; utilisation = load / capacity.
+     Each minute (if the cooldown since the last action has passed):
+       desired = ceil(observed load / (100 × target)), clamped to [2, 60]
+         observed load = current load (reactive) or the max of now and
+         the load `lag` minutes ahead (predictive pre-scaling)
+       desired > ready + booting → launch the difference (ready after lag)
+       desired < ready and utilisation < 85% of target (tolerance band)
+         → remove (all at once, or 1 if "scale in slowly")
+     Dropped = load above capacity. Flips = scale-out followed by scale-in
+     (or vice versa) within 15 minutes.
+     ======================================================================== */
+  var MIN = 180, PER = 100;
+  function $(id) { return document.getElementById(id); }
+  function load(pattern, t) {
+    var noise = 1 + 0.04 * Math.sin(t * 1.7) + 0.03 * Math.sin(t * 0.37);
+    if (pattern === 'ramp') return (300 + 1500 / (1 + Math.exp(-(t - 70) / 12))) * noise;
+    if (pattern === 'spike') { var base = 500; if (t >= 60 && t < 65) return (base + (t - 60) / 5 * 1500) * noise; if (t >= 65 && t < 95) return 2000 * noise; if (t >= 95 && t < 110) return (2000 - (t - 95) / 15 * 1500) * noise; return base * noise; }
+    return (900 + 600 * Math.sin(t / 10 * 2 * Math.PI)) * noise;
+  }
+
+  function simulate(pattern, target, lag, cool, pred, slowIn) {
+    var ready = Math.max(2, Math.ceil(load(pattern, 0) / (PER * target))), booting = [], lastAct = -Infinity, lastDir = 0, lastDirAt = -Infinity;
+    var series = [], dropped = 0, totalReq = 0, over = 0, utilSum = 0, instMin = 0, acts = 0, flips = 0;
+    for (var t = 0; t < MIN; t++) {
+      booting = booting.filter(function (b) { if (b.at <= t) { ready += b.n; return false; } return true; });
+      var L = load(pattern, t), cap = ready * PER;
+      if (t - lastAct >= Math.max(1, cool)) {
+        var seen = pred ? Math.max(L, load(pattern, t + lag + 1)) : L;
+        var desired = Math.max(2, Math.min(60, Math.ceil(seen / (PER * target))));
+        var inFlight = booting.reduce(function (a, b) { return a + b.n; }, 0);
+        if (desired > ready + inFlight) {
+          booting.push({ n: desired - ready - inFlight, at: t + lag });
+          if (lag === 0) { ready += booting.pop().n; }
+          acts++; if (lastDir === -1 && t - lastDirAt < 15) flips++; lastDir = 1; lastDirAt = t; lastAct = t;
+        } else if (desired < ready && inFlight === 0 && seen / (ready * PER) < target * 0.85) { // hysteresis: only scale in clearly below target
+          ready = slowIn ? ready - 1 : desired;
+          acts++; if (lastDir === 1 && t - lastDirAt < 15) flips++; lastDir = -1; lastDirAt = t; lastAct = t;
+        }
+      }
+      cap = ready * PER;
+      var d = Math.max(0, L - cap);
+      dropped += d * 60; totalReq += L * 60; if (d > 0) over++;
+      utilSum += Math.min(1, L / cap); instMin += ready + booting.reduce(function (a, b) { return a + b.n; }, 0);
+      series.push({ L: L, cap: cap });
+    }
+    return { series: series, dropped: dropped, total: totalReq, over: over, util: utilSum / MIN, instHours: instMin / 60, acts: acts, flips: flips };
+  }
+
+  function render() {
+    var pattern = $('as-pattern').value, target = +$('as-target').value / 100, lag = +$('as-lag').value, cool = +$('as-cool').value;
+    var pred = $('as-pred').checked, slowIn = $('as-slowin').checked;
+    $('as-target-out').textContent = Math.round(target * 100) + '%';
+    $('as-lag-out').textContent = lag ? lag + ' min' : 'instant';
+    $('as-cool-out').textContent = cool ? cool + ' min' : 'none';
+    var r = simulate(pattern, target, lag, cool, pred, slowIn);
+
+    var W = 720, H = 240, L = 52, R = 14, T = 14, B = 28;
+    var maxV = Math.max.apply(null, r.series.map(function (p) { return Math.max(p.L, p.cap); })) * 1.08;
+    var x = function (t) { return L + (W - L - R) * t / MIN; }, y = function (v) { return T + (H - T - B) * (1 - v / maxV); };
+    var s = '';
+    [0, 0.5, 1].forEach(function (g) { s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(maxV * g) + '" y2="' + y(maxV * g) + '" stroke="var(--border)"/><text x="' + (L - 6) + '" y="' + (y(maxV * g) + 4) + '" text-anchor="end" font-size="10" fill="var(--text-3)">' + SD.fmt.num(maxV * g) + '</text>'; });
+    for (var m = 0; m <= MIN; m += 30) s += '<text x="' + x(m) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="10" fill="var(--text-3)">' + (m / 60).toFixed(1) + ' h</text>';
+    r.series.forEach(function (p, t) { if (p.L > p.cap) s += '<rect x="' + x(t) + '" y="' + y(p.L) + '" width="' + (x(t + 1) - x(t) + 0.5) + '" height="' + (y(p.cap) - y(p.L)) + '" fill="var(--bad)" opacity="0.35"/>'; });
+    var capPts = [];
+    r.series.forEach(function (p, t) { capPts.push(x(t).toFixed(1) + ',' + y(p.cap).toFixed(1), x(t + 1).toFixed(1) + ',' + y(p.cap).toFixed(1)); });
+    s += '<polyline points="' + capPts.join(' ') + '" fill="none" stroke="var(--c-server)" stroke-width="2"/>';
+    s += '<polyline points="' + r.series.map(function (p, t) { return x(t + 0.5).toFixed(1) + ',' + y(p.L).toFixed(1); }).join(' ') + '" fill="none" stroke="var(--c-client)" stroke-width="2"/>';
+    s += '<g font-size="11"><text x="' + (L + 6) + '" y="' + (T + 12) + '" fill="var(--c-client)">— load (req/s)</text><text x="' + (L + 110) + '" y="' + (T + 12) + '" fill="var(--c-server)">— capacity</text><text x="' + (L + 196) + '" y="' + (T + 12) + '" fill="var(--bad)">▮ dropped</text></g>';
+    $('as-svg').innerHTML = s;
+
+    var dropPct = r.dropped / r.total;
+    SD.setStat('as-drop', SD.fmt.pct(dropPct, 2), dropPct > 0.02 ? 'bad' : dropPct > 0.002 ? 'warn' : 'ok');
+    SD.setStat('as-over', String(r.over), r.over > 15 ? 'bad' : r.over ? 'warn' : 'ok');
+    SD.setStat('as-util', SD.fmt.pct(r.util, 0), r.util < 0.4 ? 'warn' : 'ok');
+    SD.setStat('as-cost', SD.fmt.num(r.instHours, 0));
+    SD.setStat('as-acts', String(r.acts));
+    SD.setStat('as-flips', String(r.flips), r.flips > 6 ? 'bad' : r.flips > 2 ? 'warn' : 'ok');
+
+    var notes = [];
+    if (pattern === 'spike' && !pred && lag >= 3) notes.push('The sale ramps up in 5 minutes but new instances need ' + lag + ': reactive scaling is always behind, so the start of the sale drops requests. Pre-scale for known events.');
+    if (pred) notes.push('Predictive scaling launches instances ' + lag + ' minutes before the forecast load arrives, so capacity is ready in time (if the forecast is right).');
+    if (target >= 0.8) notes.push('A high target leaves little headroom: any increase overloads the fleet before new capacity arrives.');
+    if (target <= 0.4) notes.push('A low target absorbs spikes but you pay for lots of idle capacity.');
+    if (r.flips > 2) notes.push('The autoscaler keeps reversing direction (thrashing). Lengthen the cooldown or scale in more slowly.');
+    if (pattern === 'wave' && cool <= 1) notes.push('With no cooldown on oscillating traffic, capacity chases every wave with a lag, so it\'s often wrong in both directions.');
+    $('as-note').textContent = notes.join(' ');
+  }
+
+  ['as-pattern', 'as-target', 'as-lag', 'as-cool', 'as-pred', 'as-slowin'].forEach(function (id) { $(id).addEventListener('input', render); });
+  render();
+
+  SD.quiz('#quiz-20', {
+    questions: [
+      { q: 'Why does reactive autoscaling drop requests at the start of a sudden spike?', options: ['The metric is wrong', 'New instances need time to boot and warm up before serving', 'Load balancers are slow', 'It doesn\'t'], answer: 1, explain: 'Detection + provisioning lag; headroom or pre-scaling covers it.' },
+      { q: 'What does a cooldown (stabilisation window) prevent?', options: ['Overload', 'Thrashing: scaling out and in repeatedly', 'Cold caches', 'Cost overruns'], answer: 1, explain: 'It stops the scaler reacting to its own changes and short fluctuations.' },
+      { q: 'Best scaling signal for a queue-processing worker fleet?', options: ['CPU of the API servers', 'Backlog / lag per worker', 'Number of deploys', 'Memory of the database'], answer: 1, explain: 'It directly measures the work waiting.' },
+      { q: 'Why cap the maximum number of instances?', options: ['Kubernetes requires it', 'To protect downstream dependencies and cost from runaway scaling', 'To reduce latency', 'To avoid cooldowns'], answer: 1, explain: 'More app servers can overload the database or a third-party quota.' }
+    ]
+  });
+});
+</script>
+</body>
+</html>

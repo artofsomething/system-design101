@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>22 · Resilience Patterns: Retries, Timeouts, Circuit Breakers, Bulkheads — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .rz-svg { display: block; width: 100%; height: auto; margin-top: var(--s-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+  </style>
+</head>
+<body data-root="../" data-lesson="22">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>In a distributed system, every remote call can be slow, fail, or hang forever. <strong>Resilience patterns</strong> are the small set of tools that keep one sick dependency from taking everything down with it. Each is simple; the skill is combining them so they help instead of hurt (badly configured retries are a classic way to turn a blip into an outage, lesson 23).</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">⚡</span>
+      <div><span class="title">Analogy: a house's electrical system</span>
+        <p>A <em>timeout</em> is deciding how long to keep the kettle switch pressed before giving up. A <em>retry</em> is trying the switch again, but not every second. A <em>circuit breaker</em> trips when a device keeps shorting, cutting it off so the rest of the house keeps power, and after a while you try resetting it once (half-open). <em>Bulkheads</em> are separate circuits per room, so a fault in the kitchen doesn't black out the bedroom.</p>
+      </div>
+    </div>
+
+    <h3>Timeouts and deadlines</h3>
+    <ul>
+      <li>Every remote call needs a timeout. Without one, a hung dependency holds your threads and connections until you run out.</li>
+      <li>Set it from the dependency's latency profile (a bit above its p99.9), not "30 seconds because that's the default".</li>
+      <li>Propagate an overall <strong>deadline</strong> down the call chain so inner calls don't keep working after the outer request gave up.</li>
+    </ul>
+
+    <h3>Retries done right</h3>
+    <ul>
+      <li>Only retry what is <strong>safe</strong> (idempotent operations, or with idempotency keys) and <strong>transient</strong> (timeouts, 503, connection resets), never 400s.</li>
+      <li><strong>Exponential backoff with jitter</strong>: wait random(0, base × 2ⁿ) capped. Without jitter, all clients retry in lockstep.</li>
+      <li>Limit attempts (2–3) and use a <strong>retry budget</strong> (e.g. retries ≤ 10% of requests) so retries can't multiply load during an outage. Retry at one layer only, not at every hop.</li>
+    </ul>
+
+    <h3>Circuit breaker</h3>
+    <ul>
+      <li><strong>Closed</strong>: calls flow; failures are counted over a rolling window.</li>
+      <li><strong>Open</strong>: when the failure rate passes a threshold, calls fail immediately (or use a fallback) for a cool-down period. This protects your threads and gives the dependency room to recover.</li>
+      <li><strong>Half-open</strong>: after the cool-down, a few trial calls go through; success closes the breaker, failure opens it again.</li>
+    </ul>
+
+    <h3>Bulkheads</h3>
+    <ul>
+      <li>Separate resource pools (threads, connections, even instances) per dependency or per tenant, so exhausting one doesn't starve the others. Example: payments get their own connection pool and their own pods.</li>
+    </ul>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 220" role="img" aria-label="Circuit breaker state machine: Closed moves to Open when the failure rate exceeds the threshold. Open moves to Half-open after the cool-down. Half-open moves back to Closed if trial calls succeed, or back to Open if they fail.">
+        <g class="node server" transform="translate(40,80)"><rect width="150" height="60" rx="30"/><text x="75" y="24">Closed</text><text class="sub" x="75" y="42">calls pass · count failures</text></g>
+        <g class="node external" transform="translate(290,80)"><rect width="150" height="60" rx="30" style="stroke: var(--bad)"/><text x="75" y="24">Open</text><text class="sub" x="75" y="42">fail fast · fallback</text></g>
+        <g class="node cache" transform="translate(540,80)"><rect width="150" height="60" rx="30"/><text x="75" y="24">Half-open</text><text class="sub" x="75" y="42">a few trial calls</text></g>
+        <path class="edge bad" d="M190 100 C 230 70, 250 70, 288 100" marker-end="url(#sd-arrow-bad)"/>
+        <text class="edge-label" x="240" y="62">failure rate &gt; 50%</text>
+        <path class="edge" d="M440 100 C 480 70, 500 70, 538 100" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="490" y="62">after 10 s</text>
+        <path class="edge bad dashed" d="M540 124 C 500 150, 480 150, 442 124" marker-end="url(#sd-arrow-bad)"/>
+        <text class="edge-label" x="490" y="164">trial fails</text>
+        <path class="edge accent" d="M615 140 C 600 210, 140 210, 115 142" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="370" y="210">trials succeed → close</text>
+      </svg>
+      <div class="legend" data-items="server external cache"></div>
+      <figcaption>Figure 1 — The breaker stops hammering a failing dependency and checks occasionally whether it has recovered.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p><strong>Part 1: retry timing.</strong> 200 clients see a failure at the same moment. When do their retries hit the server?</p>
+    <div class="sim" id="retry-sim">
+      <div class="sim-head"><h3>Retry schedules</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Base delay <output id="rt-base-out"></output></span><input type="range" id="rt-base" min="0" max="4" value="2"></label>
+          <label class="ctl"><span class="ctl-label">Max attempts <output for="rt-max"></output></span><input type="range" id="rt-max" min="1" max="6" value="4"></label>
+        </div>
+        <svg class="rz-svg" id="rt-svg" viewBox="0 0 720 260" role="img" aria-label="Histograms of retry arrivals for three strategies"></svg>
+        <p class="muted" id="rt-note" style="margin-top: var(--s-2)"></p>
+      </div>
+    </div>
+
+    <p style="margin-top: var(--s-6)"><strong>Part 2: circuit breaker.</strong> A dependency handles 20 calls/s. At 0:20 it goes down for 30 s (calls hang until a 1 s timeout), then limps back. Watch the breaker react.</p>
+    <div class="sim" id="cb-sim">
+      <div class="sim-head"><h3>Breaker: closed → open → half-open</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Failure-rate threshold <output id="cb-th-out"></output></span><input type="range" id="cb-th" min="20" max="90" step="10" value="50"></label>
+          <label class="ctl"><span class="ctl-label">Open duration <output id="cb-open-out"></output></span><input type="range" id="cb-open" min="2" max="20" value="5"></label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="cb-on" checked> Circuit breaker enabled</label>
+          </div>
+        </div>
+        <svg class="rz-svg" id="cb-svg" viewBox="0 0 720 250" role="img" aria-label="Dependency health, breaker state and call outcomes over 90 seconds"></svg>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Calls that waited for a timeout</span><span class="stat-value" id="cb-hung">—</span></div>
+          <div class="stat"><span class="stat-label">Failed fast (fallback)</span><span class="stat-value" id="cb-fast">—</span></div>
+          <div class="stat"><span class="stat-label">Thread-seconds blocked</span><span class="stat-value" id="cb-threads">—</span></div>
+          <div class="stat"><span class="stat-label">Detected after</span><span class="stat-value" id="cb-detect">—</span></div>
+          <div class="stat"><span class="stat-label">Closed again after recovery</span><span class="stat-value" id="cb-recover">—</span></div>
+        </div>
+        <p class="muted" id="cb-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>A call wrapped in the three essentials: a timeout from the request's deadline, a circuit breaker, and capped exponential backoff with full jitter for transient errors.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="resilient_call.go" data-note="sony/gobreaker for the breaker. Retries only for idempotent calls and transient errors.">
+        package resilient
+
+        import (
+            "context"
+            "errors"
+            "math/rand"
+            "time"
+
+            "github.com/sony/gobreaker/v2"
+        )
+
+        var breaker = gobreaker.NewCircuitBreaker[[]byte](gobreaker.Settings{
+            Name:        "inventory",
+            MaxRequests: 3,                // trial calls in half-open
+            Interval:    10 * time.Second, // rolling window for counts while closed
+            Timeout:     5 * time.Second,  // how long to stay open
+            ReadyToTrip: func(c gobreaker.Counts) bool {
+                return c.Requests >= 20 && float64(c.TotalFailures)/float64(c.Requests) > 0.5
+            },
+        })
+
+        var ErrTransient = errors.New("transient")
+
+        func Get(ctx context.Context, call func(context.Context) ([]byte, error)) ([]byte, error) {
+            const maxAttempts = 3
+            base, maxDelay := 100*time.Millisecond, 2*time.Second
+            var lastErr error
+            for attempt := 0; attempt < maxAttempts; attempt++ {
+                cctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond) // per-try timeout ≤ deadline
+                body, err := breaker.Execute(func() ([]byte, error) { return call(cctx) })
+                cancel()
+                if err == nil {
+                    return body, nil
+                }
+                lastErr = err
+                if errors.Is(err, gobreaker.ErrOpenState) || !errors.Is(err, ErrTransient) {
+                    return nil, err // breaker open or permanent error: don't retry
+                }
+                // full jitter: sleep random(0, min(maxDelay, base·2^attempt))
+                ceiling := min(maxDelay, base<<attempt)
+                select {
+                case <-time.After(time.Duration(rand.Int63n(int64(ceiling)))):
+                case <-ctx.Done():
+                    return nil, ctx.Err() // overall deadline passed
+                }
+            }
+            return nil, lastErr
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="ResilientInventory.java" data-note="Resilience4j: CircuitBreaker + Retry with exponential random backoff + Bulkhead, composed with Decorators.">
+        import io.github.resilience4j.bulkhead.*;
+        import io.github.resilience4j.circuitbreaker.*;
+        import io.github.resilience4j.core.IntervalFunction;
+        import io.github.resilience4j.decorators.Decorators;
+        import io.github.resilience4j.retry.*;
+        import java.time.Duration;
+        import java.util.function.Supplier;
+
+        public class ResilientInventory {
+            private final CircuitBreaker breaker = CircuitBreaker.of("inventory", CircuitBreakerConfig.custom()
+                .slidingWindowType(CircuitBreakerConfig.SlidingWindowType.TIME_BASED)
+                .slidingWindowSize(10)                       // seconds
+                .minimumNumberOfCalls(20)
+                .failureRateThreshold(50)
+                .waitDurationInOpenState(Duration.ofSeconds(5))
+                .permittedNumberOfCallsInHalfOpenState(3)
+                .build());
+
+            private final Retry retry = Retry.of("inventory", RetryConfig.custom()
+                .maxAttempts(3)
+                .intervalFunction(IntervalFunction.ofExponentialRandomBackoff(100, 2.0, 0.5)) // backoff + jitter
+                .retryExceptions(java.io.IOException.class)  // transient only
+                .build());
+
+            private final Bulkhead bulkhead = Bulkhead.of("inventory", BulkheadConfig.custom()
+                .maxConcurrentCalls(25)                       // this dependency can't take all threads
+                .build());
+
+            public StockLevel stock(String sku, InventoryClient client) {
+                Supplier<StockLevel> call = () -> client.stock(sku);  // client has its own 300 ms timeout
+                return Decorators.ofSupplier(call)
+                    .withBulkhead(bulkhead)
+                    .withCircuitBreaker(breaker)
+                    .withRetry(retry)
+                    .withFallback(java.util.List.of(CallNotPermittedException.class, BulkheadFullException.class),
+                        e -> StockLevel.unknown())              // degrade: "check availability at checkout"
+                    .get();
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="backoff.js" data-run>
+        // Delays for 5 attempts: exponential without jitter vs with full jitter (base 100 ms, cap 2 s).
+        const base = 100, cap = 2000;
+        const expo = (n) => Math.min(cap, base * 2 ** n);
+        const fullJitter = (n) => Math.round(Math.random() * expo(n));
+        for (let n = 0; n < 5; n++) {
+          const samples = Array.from({ length: 4 }, () => fullJitter(n)).join(', ');
+          console.log(`attempt ${n + 1}: exponential ${String(expo(n)).padStart(4)} ms | full jitter (4 clients): ${samples}`);
+        }
+        console.log('Same failure moment, different retry times: the load spreads instead of arriving in waves.');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Pattern</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Short timeouts</td><td>Interactive requests with known latency</td><td>Long-running jobs (use async)</td><td>Frees resources quickly</td><td>Too short → false failures and extra retries</td></tr>
+          <tr><td>Retries with backoff + jitter</td><td>Transient faults on idempotent calls</td><td>Non-idempotent writes without keys; overloads</td><td>Hides blips from users</td><td>Amplifies load during outages without budgets</td></tr>
+          <tr><td>Circuit breaker</td><td>Dependencies that can fail or slow down</td><td>Calls that must always be attempted</td><td>Fail fast, protects threads, lets the dependency recover</td><td>Tuning; may reject while partly healthy</td></tr>
+          <tr><td>Bulkhead</td><td>Several dependencies or tenants sharing pools</td><td>Single-purpose small services</td><td>Contains failures</td><td>Unused reserved capacity</td></tr>
+          <tr><td>Fallback</td><td>Optional data, cached alternatives exist</td><td>Correctness-critical results</td><td>Users still get something</td><td>Fallback paths rot if untested</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why add jitter to exponential backoff?</summary>
+      <div class="answer"><p>Without jitter, every client that failed at the same moment retries at the same moments (1 s, 2 s, 4 s…), producing synchronised spikes that can knock the recovering service down again. Random jitter spreads the retries over each window.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What does a circuit breaker protect?</summary>
+      <div class="answer"><p>Both sides: the caller doesn't waste threads and time waiting on a failing dependency (it fails fast or uses a fallback), and the dependency gets breathing room to recover instead of being hammered. Half-open probes detect recovery automatically.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> When is retrying dangerous?</summary>
+      <div class="answer"><p>For non-idempotent operations without idempotency keys (double charges), for non-transient errors (400s will never succeed), when retries happen at every layer (3 attempts at each of 3 layers = 27 calls at the bottom), and during overload, where retries multiply load. Use budgets, single-layer retries and idempotency.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you pick a timeout value?</summary>
+      <div class="answer"><p>From the dependency's latency distribution: slightly above its p99 or p99.9 under normal load, and within the caller's overall deadline minus time for other work and a retry. Revisit as latency changes, and alert on timeout rates.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> A slow (not failing) dependency took down your service. What happened and how do you prevent it?</summary>
+      <div class="answer"><p>Slow calls held threads/connections longer, so concurrency rose (Little's law) until pools were exhausted and all requests queued, including ones not using that dependency. Prevent with tight timeouts, a breaker that also trips on slow-call rate, bulkheads that cap concurrency per dependency, load shedding, and fallbacks.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-22"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Every remote call gets a timeout; propagate deadlines.</li>
+      <li>Retry only safe, transient failures, with capped exponential backoff, full jitter and a budget.</li>
+      <li>Circuit breakers fail fast while a dependency is down and probe for recovery.</li>
+      <li>Bulkheads keep one dependency from exhausting shared resources.</li>
+      <li>Design and test fallbacks; resilience features must be exercised to be trusted.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  function $(id) { return document.getElementById(id); }
+
+  /* ========================================================================
+     Part 1 — retry schedules for 200 clients failing at t = 0
+       fixed       → retry every `base` seconds
+       exponential → base × 2^n
+       jitter      → random(0, base × 2^n)
+     Each retry still fails (the server is down), up to max attempts.
+     Histogram in 0.25 s buckets over 0–30 s.
+     ======================================================================== */
+  var BASES = [0.25, 0.5, 1, 2, 4];
+  function renderRetries() {
+    var base = BASES[+$('rt-base').value], max = +$('rt-max').value;
+    $('rt-base-out').textContent = base + ' s';
+    var rng = SD.rng(5), strategies = [['fixed', 'Fixed interval'], ['expo', 'Exponential backoff'], ['jitter', 'Exponential + full jitter']];
+    var W = 720, L = 150, R = 12, laneH = 76, BK = 0.25, SPAN = 30, s = '', peaks = {};
+    var x = function (t) { return L + (W - L - R) * t / SPAN; };
+    strategies.forEach(function (st, k) {
+      var buckets = new Array(Math.ceil(SPAN / BK)).fill(0);
+      for (var c = 0; c < 200; c++) {
+        var t = 0;
+        for (var n = 0; n < max; n++) {
+          var d = st[0] === 'fixed' ? base : st[0] === 'expo' ? base * Math.pow(2, n) : rng.range(0, base * Math.pow(2, n));
+          t += d;
+          if (t < SPAN) buckets[Math.floor(t / BK)]++;
+        }
+      }
+      var peak = Math.max.apply(null, buckets); peaks[st[0]] = peak;
+      var y0 = 10 + k * laneH, h = laneH - 22;
+      s += '<text x="8" y="' + (y0 + h / 2) + '" font-size="12" fill="var(--text)">' + st[1] + '</text><text x="8" y="' + (y0 + h / 2 + 14) + '" font-size="10" fill="var(--text-3)">peak ' + peak + ' / 0.25 s</text>';
+      s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + (y0 + h) + '" y2="' + (y0 + h) + '" stroke="var(--border)"/>';
+      buckets.forEach(function (v, i) { if (!v) return; var bh = h * v / 200; s += '<rect x="' + x(i * BK) + '" y="' + (y0 + h - bh) + '" width="' + Math.max(1, x(BK) - x(0) - 0.5) + '" height="' + bh + '" fill="' + (st[0] === 'jitter' ? 'var(--ok)' : 'var(--bad)') + '" opacity="0.8"/>'; });
+    });
+    for (var m = 0; m <= SPAN; m += 5) s += '<text x="' + x(m) + '" y="' + (10 + 3 * laneH - 6) + '" text-anchor="middle" font-size="10" fill="var(--text-3)">' + m + ' s</text>';
+    $('rt-svg').innerHTML = s;
+    $('rt-note').textContent = 'Fixed and plain exponential retries arrive as synchronised spikes of all 200 clients at once (peak ' + peaks.fixed + '). Full jitter spreads them out (peak ' + peaks.jitter + '), so a recovering server sees a manageable trickle.';
+  }
+  ['rt-base', 'rt-max'].forEach(function (id) { $(id).addEventListener('input', renderRetries); });
+  renderRetries();
+
+  /* ========================================================================
+     Part 2 — circuit breaker over 90 s, 20 calls/s
+       dependency: 1% errors; down 20–50 s (calls hang for the 1 s timeout);
+       50–60 s recovering (30% errors); healthy after.
+       breaker: rolling 10 s window, min 20 calls; trips when failure rate
+       ≥ threshold; open for `openDur` s; half-open lets 3 trial calls
+       through: all OK → closed, any failure → open again.
+     Thread-seconds blocked = sum of call durations (Little's law: rate × duration).
+     ======================================================================== */
+  function depFails(t, rng) {
+    if (t >= 20 && t < 50) return { fail: true, ms: 1000 };
+    if (t >= 50 && t < 60) return { fail: rng.chance(0.3), ms: 40 };
+    return { fail: rng.chance(0.01), ms: 30 };
+  }
+  function renderBreaker() {
+    var th = +$('cb-th').value / 100, openDur = +$('cb-open').value, on = $('cb-on').checked;
+    $('cb-th-out').textContent = Math.round(th * 100) + '%';
+    $('cb-open-out').textContent = openDur + ' s';
+    $('cb-th').disabled = $('cb-open').disabled = !on;
+    var rng = SD.rng(12), state = 'closed', openedAt = 0, trial = 0, trialFail = false, window = [];
+    var perSec = [], states = [], hung = 0, fast = 0, detect = null, recovered = null, inflight = [];
+    for (var i = 0; i < 90 * 20; i++) {
+      var t = i / 20, sec = Math.floor(t);
+      while (perSec.length <= sec) perSec.push({ ok: 0, fail: 0, fast: 0 });
+      if (on && state === 'open' && t - openedAt >= openDur) { state = 'half'; trial = 0; trialFail = false; }
+      if (on && state === 'open') { fast++; perSec[sec].fast++; states.push({ t: t, s: state }); continue; }
+      if (on && state === 'half' && trial >= 3) { fast++; perSec[sec].fast++; states.push({ t: t, s: state }); continue; }
+      var r = depFails(t, rng);
+      inflight.push({ start: t, end: t + r.ms / 1000 });
+      if (r.fail) { perSec[sec].fail++; if (r.ms >= 1000) hung++; } else perSec[sec].ok++;
+      if (on) {
+        if (state === 'half') {
+          trial++; if (r.fail) trialFail = true;
+          if (trialFail) { state = 'open'; openedAt = t; }
+          else if (trial >= 3) { state = 'closed'; window = []; if (t >= 60 && recovered === null) recovered = t - 60; }
+        } else {
+          window.push({ t: t, f: r.fail });
+          window = window.filter(function (w) { return w.t > t - 10; });
+          var fails = window.filter(function (w) { return w.f; }).length;
+          if (window.length >= 20 && fails / window.length >= th) { state = 'open'; openedAt = t; if (detect === null && t >= 20) detect = t - 20; }
+        }
+      }
+      states.push({ t: t, s: on ? state : 'off' });
+    }
+    // total time threads spent waiting on the dependency (Little's law: avg threads = this ÷ 90 s)
+    var blocked = inflight.reduce(function (a, c) { return a + (c.end - c.start); }, 0);
+
+    var W = 720, L = 110, R = 12, s = '';
+    var x = function (t) { return L + (W - L - R) * t / 90; };
+    // dependency health band
+    s += '<text x="8" y="26" font-size="12" fill="var(--text)">Dependency</text>';
+    [[0, 20, 'var(--ok)'], [20, 50, 'var(--bad)'], [50, 60, 'var(--warn)'], [60, 90, 'var(--ok)']].forEach(function (b) { s += '<rect x="' + x(b[0]) + '" y="14" width="' + (x(b[1]) - x(b[0])) + '" height="18" fill="' + b[2] + '" opacity="0.35"/>'; });
+    s += '<text x="' + x(35) + '" y="27" text-anchor="middle" font-size="10" fill="var(--text)">down (calls hang 1 s)</text><text x="' + x(55) + '" y="27" text-anchor="middle" font-size="9" fill="var(--text)">30% errors</text>';
+    // breaker band
+    s += '<text x="8" y="58" font-size="12" fill="var(--text)">Breaker</text>';
+    var colors = { closed: 'var(--ok)', open: 'var(--bad)', half: 'var(--warn)', off: 'var(--surface-3)' };
+    for (var k = 0; k < states.length; k++) { var st = states[k]; s += '<rect x="' + x(st.t) + '" y="46" width="' + (x(0.05) - x(0) + 0.3) + '" height="18" fill="' + colors[st.s] + '" opacity="' + (st.s === 'off' ? 1 : 0.5) + '"/>'; }
+    if (!on) s += '<text x="' + x(45) + '" y="59" text-anchor="middle" font-size="10" fill="var(--text-3)">no breaker</text>';
+    // per-second stacked bars
+    var T = 80, H = 220, maxC = 20, y = function (v) { return T + (H - T) * (1 - v / maxC); };
+    s += '<text x="8" y="' + (T + 70) + '" font-size="12" fill="var(--text)">Calls / s</text>';
+    perSec.forEach(function (p, i) {
+      var bw = x(1) - x(0) - 1, y0 = H;
+      [['ok', 'var(--ok)'], ['fail', 'var(--bad)'], ['fast', 'var(--text-3)']].forEach(function (c) { var v = p[c[0]]; if (!v) return; var hgt = (H - T) * v / maxC; s += '<rect x="' + x(i) + '" y="' + (y0 - hgt) + '" width="' + bw + '" height="' + hgt + '" fill="' + c[1] + '" opacity="0.8"/>'; y0 -= hgt; });
+    });
+    for (var m = 0; m <= 90; m += 10) s += '<text x="' + x(m) + '" y="' + (H + 14) + '" text-anchor="middle" font-size="10" fill="var(--text-3)">' + m + ' s</text>';
+    s += '<g font-size="10"><text x="' + (W - 300) + '" y="' + (T - 4) + '" fill="var(--ok)">■ ok</text><text x="' + (W - 260) + '" y="' + (T - 4) + '" fill="var(--bad)">■ failed after waiting</text><text x="' + (W - 140) + '" y="' + (T - 4) + '" fill="var(--text-3)">■ failed fast</text></g>';
+    $('cb-svg').innerHTML = s;
+
+    SD.setStat('cb-hung', SD.fmt.int(hung), hung > 200 ? 'bad' : 'ok');
+    SD.setStat('cb-fast', SD.fmt.int(fast));
+    SD.setStat('cb-threads', Math.round(blocked) + ' s', blocked > 300 ? 'bad' : blocked > 120 ? 'warn' : 'ok');
+    SD.setStat('cb-detect', on ? (detect === null ? 'never' : detect.toFixed(1) + ' s') : '—', detect !== null && detect < 3 ? 'ok' : 'warn');
+    SD.setStat('cb-recover', on ? (recovered === null ? 'not by 0:90' : recovered.toFixed(1) + ' s after healthy') : '—', recovered !== null && recovered < 10 ? 'ok' : 'warn');
+    var notes = [];
+    if (!on) notes.push('Without a breaker every call during the outage waits the full 1 s timeout: 20 calls/s × 1 s = 20 threads stuck at all times, for 30 seconds. With a few slow dependencies that\'s your whole pool.');
+    else notes.push('The breaker opens a few seconds into the outage, once failures dominate its 10 s window, then fails calls instantly (grey) while periodically sending 3 trial calls. Once the dependency is healthy, a successful half-open probe closes it. Blocked thread time drops by roughly 80%.');
+    if (on && openDur >= 15) notes.push('A long open duration protects the dependency but keeps failing fast well after it has recovered.');
+    if (on && th <= 0.2) notes.push('A low threshold trips on ordinary blips: during the 30% error recovery phase it keeps reopening.');
+    $('cb-note').textContent = notes.join(' ');
+  }
+  ['cb-th', 'cb-open', 'cb-on'].forEach(function (id) { $(id).addEventListener('input', renderBreaker); });
+  renderBreaker();
+
+  SD.quiz('#quiz-22', {
+    questions: [
+      { q: 'What does a circuit breaker do in the open state?', options: ['Retries faster', 'Fails calls immediately (or uses a fallback) without calling the dependency', 'Queues calls', 'Doubles the timeout'], answer: 1, explain: 'Fail fast and give the dependency room to recover.' },
+      { q: 'Which errors should be retried?', options: ['All errors', 'Transient ones (timeouts, 503) on idempotent operations', '400 Bad Request', 'Authentication failures'], answer: 1, explain: 'Retrying permanent errors just adds load.' },
+      { q: 'Three service layers each make up to 3 attempts (1 call + 2 retries). A failure at the bottom causes up to how many calls there?', options: ['3', '9', '27', '81'], answer: 2, explain: '3 × 3 × 3 = 27: retry at one layer only.' },
+      { q: 'What is a bulkhead?', options: ['A large timeout', 'Separate resource pools so one failing dependency can\'t exhaust everything', 'A type of load balancer', 'A retry algorithm'], answer: 1, explain: 'Isolation, like watertight compartments in a ship.' }
+    ]
+  });
+});
+</script>
+</body>
+</html>

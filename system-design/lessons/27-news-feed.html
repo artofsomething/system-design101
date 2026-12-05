@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>27 · Case Study: News Feed / Timeline — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .feed-svg { display: block; width: 100%; height: auto; margin-top: var(--s-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+  </style>
+</head>
+<body data-root="../" data-lesson="27">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Twitter/X, Instagram, Facebook and LinkedIn all show a feed of recent posts from the people you follow. The core question is <strong>when</strong> to assemble each user's feed: when a post is written (<em>fan-out on write</em>, "push") or when a feed is read (<em>fan-out on read</em>, "pull"). Each is cheap where the other is expensive, and celebrities with tens of millions of followers break the naive version of both.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">📰</span>
+      <div><span class="title">Analogy: newspaper delivery vs the newsstand</span>
+        <p>Push is home delivery: when a story is printed, a copy goes to every subscriber's mailbox, so reading is instant but printing for a paper with 50 million subscribers takes a while. Pull is the newsstand: nothing is delivered, and each reader walks to several stands to collect the papers they follow, which is slow every single morning. Real feeds deliver normal papers to the door and let readers pick up the few giant ones at the stand.</p>
+      </div>
+    </div>
+
+    <h3>Requirements and estimates</h3>
+    <ul>
+      <li>Post (text/media), follow, view home feed (ranked or reverse-chronological), pagination, new-post indicator.</li>
+      <li>300M DAU, average 200 follows, 0.5 posts and 20 feed loads per user per day: <strong>1.7K posts/s</strong> but <strong>70K feed reads/s</strong>. Reads dominate.</li>
+      <li>Feed must load in &lt; 200 ms; a new post may take a few seconds to appear for followers.</li>
+    </ul>
+
+    <h3>Fan-out on write (push)</h3>
+    <ul>
+      <li>When Alice posts, a fan-out worker inserts the post id into every follower's precomputed feed (a capped list in Redis or a wide-column table).</li>
+      <li>Reads are one cheap lookup. Writes cost <em>followers × posts</em>, wasted on inactive followers, and a celebrity's post means millions of inserts.</li>
+    </ul>
+    <h3>Fan-out on read (pull)</h3>
+    <ul>
+      <li>Store posts per author. A feed read fetches recent posts from everyone the user follows and merges them.</li>
+      <li>Writes are trivial; every read touches hundreds of authors: high latency and huge read amplification.</li>
+    </ul>
+    <h3>Hybrid (what large platforms do)</h3>
+    <ul>
+      <li>Push for normal accounts; for accounts above a follower threshold (celebrities), don't fan out: merge their recent posts in at read time.</li>
+      <li>Also: only fan out to recently active followers; rebuild a feed on demand for users returning after a long break.</li>
+    </ul>
+
+    <h3>Beyond the fan-out</h3>
+    <ul>
+      <li><strong>Feed store</strong>: post ids only (not content), capped at a few hundred; hydrate post content, author info and counts from caches at read time.</li>
+      <li><strong>Ranking</strong>: candidate generation (followed + recommended), then an ML ranker; the fan-out builds the candidate pool.</li>
+      <li><strong>Pagination</strong> with cursors (score/time + id), and "N new posts" based on the feed head.</li>
+    </ul>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 250" role="img" aria-label="Hybrid feed: a normal user's post goes through a queue to fan-out workers that write the post id into each follower's feed cache. A celebrity's post is only stored in the posts table. When a user reads their feed, the feed service reads their precomputed feed, merges in recent posts from celebrities they follow, ranks, and hydrates post content from caches.">
+        <g class="node client" transform="translate(16,30)"><rect width="120" height="40" rx="8"/><text x="60" y="15">Alice posts</text><text class="sub" x="60" y="30">300 followers</text></g>
+        <g class="node client" transform="translate(16,100)"><rect width="120" height="40" rx="8"/><text x="60" y="15">Celebrity posts</text><text class="sub" x="60" y="30">40M followers</text></g>
+        <g class="node db" transform="translate(190,100)"><rect width="120" height="40" rx="8"/><text x="60" y="15">Posts store</text><text class="sub" x="60" y="30">by author</text></g>
+        <g class="node queue" transform="translate(190,30)"><rect width="120" height="40" rx="8"/><text x="60" y="15">Fan-out queue</text><text class="sub" x="60" y="30">workers</text></g>
+        <g class="node cache" transform="translate(370,30)"><rect width="150" height="40" rx="8"/><text x="75" y="15">Feed cache</text><text class="sub" x="75" y="30">user → [post ids]</text></g>
+        <path class="edge" d="M136 50 H188" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M136 56 L188 112" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M136 120 H188" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="162" y="150">no fan-out</text>
+        <path class="edge" d="M310 50 H368" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="340" y="44">× 300</text>
+        <g class="node server" transform="translate(370,160)"><rect width="150" height="56" rx="9"/><text x="75" y="20">Feed service</text><text class="sub" x="75" y="36">feed + celebrity pull</text><text class="sub" x="75" y="49">rank · hydrate</text></g>
+        <path class="edge" d="M445 70 V158" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M310 128 L368 176" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="322" y="170">merge at read</text>
+        <g class="node client" transform="translate(580,166)"><rect width="120" height="44" rx="8"/><text x="60" y="17">Reader</text><text class="sub" x="60" y="33">GET /feed</text></g>
+        <path class="edge accent" d="M520 188 H578" marker-end="url(#sd-arrow-accent)"/>
+        <g class="node cache" transform="translate(580,90)"><rect width="120" height="40" rx="8"/><text x="60" y="15">Post cache</text><text class="sub" x="60" y="30">content · counts</text></g>
+        <path class="edge" d="M520 176 L578 120" marker-end="url(#sd-arrow)"/>
+      </svg>
+      <div class="legend" data-items="client queue cache db server"></div>
+      <figcaption>Figure 1 — Push for most authors, pull for celebrities, merge and rank at read time.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Set the size of your network and compare the three strategies. Bars use a logarithmic scale, because the differences are orders of magnitude.</p>
+
+    <div class="sim" id="feed-sim">
+      <div class="sim-head"><h3>Fan-out cost calculator</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Daily active users <output id="fd-n-out"></output></span><input type="range" id="fd-n" min="0" max="3" value="2"></label>
+          <label class="ctl"><span class="ctl-label">Average follows per user <output for="fd-f"></output></span><input type="range" id="fd-f" min="20" max="1000" step="10" value="200"></label>
+          <label class="ctl"><span class="ctl-label">Feed loads per user / day <output for="fd-r"></output></span><input type="range" id="fd-r" min="2" max="60" value="20"></label>
+          <label class="ctl"><span class="ctl-label">Hybrid threshold (pull above) <output id="fd-t-out"></output></span><input type="range" id="fd-t" min="0" max="4" value="2"></label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="fd-celeb" checked> Celebrities exist (0.001% of accounts hold 20% of follows; biggest up to 50M)</label>
+            <label class="check"><input type="checkbox" id="fd-active"> Only fan out to followers active in the last 7 days (40%)</label>
+          </div>
+        </div>
+        <svg class="feed-svg" id="fd-svg" viewBox="0 0 720 230" role="img" aria-label="Write and read load for push, pull and hybrid"></svg>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Posts / s</span><span class="stat-value" id="fd-posts">—</span></div>
+          <div class="stat"><span class="stat-label">Feed reads / s</span><span class="stat-value" id="fd-reads">—</span></div>
+          <div class="stat"><span class="stat-label">Biggest account posts once (push)</span><span class="stat-value" id="fd-celebpost">—</span></div>
+          <div class="stat"><span class="stat-label">Feed cache memory (push/hybrid)</span><span class="stat-value" id="fd-mem">—</span></div>
+        </div>
+        <p class="muted" id="fd-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The two halves of a hybrid feed: a fan-out worker that skips celebrities, and a read path that merges the precomputed feed with celebrities' recent posts.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="fanout.go" data-note="Feeds are Redis sorted sets (score = timestamp), capped with ZREMRANGEBYRANK. Pipelining batches thousands of inserts per round trip.">
+        package feed
+
+        import (
+            "context"
+
+            "github.com/redis/go-redis/v9"
+        )
+
+        const (
+            celebrityThreshold = 100_000 // followers above this: pull at read time
+            feedLength         = 800
+        )
+
+        type Post struct {
+            ID       string
+            AuthorID string
+            At       int64 // unix ms
+        }
+
+        // FanOut runs in a worker consuming "post created" events.
+        func (s *Service) FanOut(ctx context.Context, p Post) error {
+            if s.graph.FollowerCount(ctx, p.AuthorID) > celebrityThreshold {
+                return nil // celebrity: readers merge their posts in at read time
+            }
+            return s.graph.ForEachFollowerBatch(ctx, p.AuthorID, 1000, func(followers []string) error {
+                pipe := s.rdb.Pipeline()
+                for _, f := range followers {
+                    if !s.activity.ActiveWithin(ctx, f, 7) {
+                        continue // inactive: their feed is rebuilt on demand when they return
+                    }
+                    key := "feed:" + f
+                    pipe.ZAdd(ctx, key, redis.Z{Score: float64(p.At), Member: p.ID})
+                    pipe.ZRemRangeByRank(ctx, key, 0, -feedLength-1) // keep the newest 800
+                }
+                _, err := pipe.Exec(ctx)
+                return err
+            })
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="FeedReader.java" data-note="Merge the cached feed with recent posts of followed celebrities, newest first, then hand the candidates to ranking and hydration.">
+        import java.util.*;
+
+        public class FeedReader {
+            private final FeedCache feedCache;         // user → post ids with timestamps
+            private final PostsByAuthor posts;         // author → recent posts
+            private final FollowGraph graph;
+
+            public FeedReader(FeedCache c, PostsByAuthor p, FollowGraph g) { feedCache = c; posts = p; graph = g; }
+
+            public List<PostRef> candidates(String userId, long beforeMs, int limit) {
+                List<PostRef> pushed = feedCache.page(userId, beforeMs, limit);              // fanned-out part
+                List<String> celebs = graph.followedCelebrities(userId);                     // usually a handful
+                PriorityQueue<PostRef> merged = new PriorityQueue<>(Comparator.comparingLong(PostRef::at).reversed());
+                merged.addAll(pushed);
+                for (String celeb : celebs) merged.addAll(posts.recent(celeb, beforeMs, 20)); // pulled part
+                List<PostRef> out = new ArrayList<>(limit);
+                while (!merged.isEmpty() && out.size() < limit) out.add(merged.poll());
+                return out;                                                                  // → ranker → hydrate content
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="fanout-math.js" data-run>
+        // Write amplification of push for a normal user vs a celebrity.
+        const insertsPerSec = 1_000_000;           // fan-out capacity of the worker fleet
+        for (const [who, followers] of [['normal user', 300], ['popular creator', 200_000], ['celebrity', 50_000_000]]) {
+          const seconds = followers / insertsPerSec;
+          console.log(`${who.padEnd(16)} ${followers.toLocaleString().padStart(11)} feed inserts → ${seconds < 1 ? '<1 s' : seconds.toFixed(0) + ' s of the whole fleet'} per post`);
+        }
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Strategy</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Fan-out on write (push)</td><td>Read-heavy feeds, modest follower counts</td><td>Accounts with millions of followers</td><td>Fast, cheap reads</td><td>Write amplification, wasted work for inactive users, slow celebrity posts</td></tr>
+          <tr><td>Fan-out on read (pull)</td><td>Few reads, small follow lists, very fresh data</td><td>Large-scale consumer feeds</td><td>Cheap writes, always fresh</td><td>Slow, expensive reads; hard to rank across many sources</td></tr>
+          <tr><td>Hybrid</td><td>Social networks at scale</td><td>Small apps (complexity)</td><td>Bounded write cost and fast reads</td><td>Two code paths; threshold tuning</td></tr>
+          <tr><td>Active-only fan-out</td><td>Many dormant accounts</td><td>—</td><td>Cuts writes a lot</td><td>Rebuild feeds for returning users</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Fan-out on write vs fan-out on read?</summary>
+      <div class="answer"><p>Write: precompute each follower's feed when a post is created; reads are fast, writes multiply by follower count. Read: assemble the feed on request from followed authors' posts; writes are cheap, reads are slow and heavy. Feeds are read far more than written, so push wins for most users.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why is a celebrity a problem for fan-out on write?</summary>
+      <div class="answer"><p>One post from an account with 50M followers means 50M feed inserts, minutes of work for the whole fan-out fleet, delaying everyone else's posts, mostly for inactive followers. The hybrid approach skips fan-out for such accounts and merges their posts at read time.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What do you store in the feed cache?</summary>
+      <div class="answer"><p>Post ids (with timestamp/score), capped at a few hundred per user, not post content. Content, author profiles and counts are hydrated from their own caches at read time, so edits and deletions apply everywhere without touching millions of feeds.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you handle deleting a post that was fanned out to a million feeds?</summary>
+      <div class="answer"><p>Mark it deleted in the posts store; hydration filters deleted ids at read time, so it disappears immediately. Clean the ids out of feeds lazily (or with a background job). This is another reason to store ids, not content, in feeds.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> How would you add ranking to the feed?</summary>
+      <div class="answer"><p>Two stages: candidate generation (the fanned-out feed, celebrities' recent posts, plus recommendations) producing hundreds to thousands of candidates, then a ranking model scoring them with features (engagement predictions, recency, relationship strength), cached per user for a short time. Paginate on the ranked list with a cursor, log impressions and engagement to train the model, and keep a reverse-chronological fallback when ranking is unavailable.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-27"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Feeds are read far more than written, so precomputing (push) usually pays off.</li>
+      <li>Push costs followers × posts; celebrities make that explode.</li>
+      <li>Hybrid: push for normal accounts, pull for celebrities, merge at read time.</li>
+      <li>Store ids in feeds and hydrate content at read time.</li>
+      <li>Skip inactive followers; rebuild their feeds when they return.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Fan-out cost calculator
+     ------------------------------------------------------------------------
+     Normal users post 0.5/day; celebrities (0.001% of users) post 5/day and
+     hold 20% of all follow edges (each user follows ~20% celebrities, capped
+     at the number of celebrities); the largest account has min(30%, 50M).
+       push   writes = normal posts × followers + celebrity posts × celebrity followers
+              reads  = feed loads × 1 lookup
+       pull   writes = 0 fan-out
+              reads  = feed loads × follows (one lookup per followed author)
+       hybrid writes = posts of authors below the threshold × followers
+              reads  = feed loads × (1 + followed authors above threshold)
+     Active-only: fan-out writes × 0.4.
+     ======================================================================== */
+  var NS = [1e6, 1e7, 3e8, 1e9], TS = [1e4, 5e4, 1e5, 1e6, 1e7];
+  function $(id) { return document.getElementById(id); }
+
+  function render() {
+    var N = NS[+$('fd-n').value], F = +$('fd-f').value, R = +$('fd-r').value, T = TS[+$('fd-t').value];
+    var celeb = $('fd-celeb').checked, active = $('fd-active').checked ? 0.4 : 1;
+    $('fd-n-out').textContent = SD.fmt.num(N); $('fd-t-out').textContent = SD.fmt.num(T) + ' followers';
+    // celebrities: 0.001% of accounts holding 20% of all follow edges (power-law-ish)
+    var nCeleb = celeb ? Math.max(1, Math.round(N * 0.00001)) : 0;
+    var celebFollowsPerUser = celeb ? Math.min(F * 0.2, nCeleb) : 0;
+    var celebFollowers = celeb ? Math.min(N * celebFollowsPerUser / nCeleb, N * 0.5) : 0;   // average celebrity
+    var biggest = celeb ? Math.min(N * 0.3, 5e7) : 0;                                      // the very largest account
+    var normalFollowers = F - celebFollowsPerUser;                                         // remaining edges per user
+    var normalPosts = N * 0.5 / 86400, celebPosts = nCeleb * 5 / 86400, reads = N * R / 86400;
+    var pushW = (normalPosts * normalFollowers + celebPosts * celebFollowers) * active;
+    var pushR = reads;
+    var pullW = 0, pullR = reads * F;
+    var celebAbove = celebFollowers > T, normalAbove = normalFollowers > T;
+    var hybW = ((normalAbove ? 0 : normalPosts * normalFollowers) + (celebAbove ? 0 : celebPosts * celebFollowers)) * active;
+    var hybR = reads * (1 + (celebAbove ? celebFollowsPerUser : 0) + (normalAbove ? F : 0));
+    var rows = [['Push', pushW, pushR], ['Pull', pullW, pullR], ['Hybrid', hybW, hybR]];
+
+    var W = 720, L = 90, R2 = 20, s = '', maxV = Math.max(pushW, pullR, hybR, pushR, 10);
+    var x = function (v) { return L + (W - L - R2) * (v <= 1 ? 0 : Math.log10(v) / Math.log10(maxV * 1.5)); };
+    for (var p = 0; Math.pow(10, p) <= maxV * 1.5; p += 2) s += '<line x1="' + x(Math.pow(10, p)) + '" x2="' + x(Math.pow(10, p)) + '" y1="14" y2="205" stroke="var(--border)"/><text x="' + x(Math.pow(10, p)) + '" y="222" text-anchor="middle" font-size="10" fill="var(--text-3)">10^' + p + '</text>';
+    rows.forEach(function (r, i) {
+      var y = 18 + i * 64;
+      s += '<text x="8" y="' + (y + 26) + '" font-size="13" font-weight="650" fill="var(--text)">' + r[0] + '</text>';
+      s += '<rect x="' + L + '" y="' + y + '" width="' + Math.max(1, x(r[1]) - L) + '" height="20" rx="4" fill="var(--c-queue)" opacity="0.8"/><text x="' + (Math.max(x(r[1]), L) + 6) + '" y="' + (y + 14) + '" font-size="11" fill="var(--text)">' + SD.fmt.num(r[1]) + ' feed writes/s</text>';
+      s += '<rect x="' + L + '" y="' + (y + 24) + '" width="' + Math.max(1, x(r[2]) - L) + '" height="20" rx="4" fill="var(--c-cache)" opacity="0.8"/><text x="' + (x(r[2]) + 6) + '" y="' + (y + 38) + '" font-size="11" fill="var(--text)">' + SD.fmt.num(r[2]) + ' lookups/s for reads</text>';
+    });
+    $('fd-svg').innerHTML = s;
+
+    SD.setStat('fd-posts', SD.fmt.num(normalPosts + celebPosts));
+    SD.setStat('fd-reads', SD.fmt.num(reads));
+    var oneCeleb = biggest * active;
+    SD.setStat('fd-celebpost', celeb ? SD.fmt.num(oneCeleb) + ' inserts · ' + SD.fmt.duration(oneCeleb / 1e6) + ' at 1M/s' : '—', oneCeleb > 1e7 ? 'bad' : oneCeleb > 1e6 ? 'warn' : 'ok');
+    SD.setStat('fd-mem', SD.fmt.bytes(N * active * 800 * 16));
+    var notes = [];
+    notes.push('Pull turns every feed load into ~' + F + ' lookups: ' + SD.fmt.num(pullR) + '/s at this size.');
+    if (celeb) notes.push('With push, an average celebrity post means ' + SD.fmt.num(celebFollowers * active) + ' feed inserts (the biggest account: ' + SD.fmt.num(oneCeleb) + '); the hybrid skips those and adds ~' + celebFollowsPerUser.toFixed(0) + ' celebrity lookups per feed read instead.');
+    if (celeb && !celebAbove) notes.push('The threshold is above the celebrities\' follower counts, so the hybrid still fans out their posts: lower it.');
+    if (normalAbove) notes.push('The threshold is so low that normal users are pulled too: the hybrid degrades into pull.');
+    if (active < 1) notes.push('Fanning out only to active followers cuts writes by 60%; returning users get their feed rebuilt on their first visit.');
+    $('fd-note').textContent = notes.join(' ');
+  }
+  ['fd-n', 'fd-f', 'fd-r', 'fd-t', 'fd-celeb', 'fd-active'].forEach(function (id) { $(id).addEventListener('input', render); });
+  render();
+
+  SD.quiz('#quiz-27', {
+    questions: [
+      { q: 'Which strategy makes feed reads cheapest?', options: ['Fan-out on read', 'Fan-out on write', 'No caching', 'Polling'], answer: 1, explain: 'The feed is precomputed; a read is one lookup.' },
+      { q: 'How does the hybrid approach handle celebrities?', options: ['Bans them', 'Skips fan-out for them and merges their recent posts at read time', 'Fans out twice', 'Uses a bigger cache'], answer: 1, explain: 'Bounded write cost, a few extra reads.' },
+      { q: 'Why store post ids rather than full posts in each feed?', options: ['Ids are encrypted', 'Less memory, and edits/deletes apply without touching millions of feeds', 'It\'s faster to write JSON', 'For ranking'], answer: 1, explain: 'Hydrate content at read time from post caches.' },
+      { q: 'A cheap way to reduce fan-out writes?', options: ['Fan out to inactive users too', 'Only fan out to recently active followers', 'Increase post size', 'Disable caching'], answer: 1, explain: 'Many accounts are dormant; rebuild their feeds on return.' }
+    ]
+  });
+});
+</script>
+</body>
+</html>

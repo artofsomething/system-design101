@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>24 · Chaos Engineering and Failover — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .fo-svg { display: block; width: 100%; height: auto; margin-top: var(--s-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+    .fo-table td { font-size: var(--fs-sm); }
+    .fo-table td.num { font-family: var(--font-mono); text-align: right; }
+    .fo-table tr.sel td { background: var(--accent-soft); font-weight: 600; }
+  </style>
+</head>
+<body data-root="../" data-lesson="24">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Whole data centres and cloud regions do fail: power, networking, a bad config push, a regional control-plane outage. <strong>Failover</strong> is how you keep serving users when that happens, and <strong>chaos engineering</strong> is how you find out whether your failover actually works <em>before</em> a real disaster tests it for you. The two numbers that frame every disaster-recovery design are RTO and RPO.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🚒</span>
+      <div><span class="title">Analogy: fire drills</span>
+        <p>A building with fire exits nobody has ever walked through isn't safe; doors are locked, signs point the wrong way, nobody knows where to meet. Fire drills (chaos experiments) find those problems on a calm day. How quickly everyone is out is your RTO; how much paperwork was left behind is your RPO.</p>
+      </div>
+    </div>
+
+    <h3>RTO and RPO</h3>
+    <ul>
+      <li><strong>RTO</strong> (Recovery Time Objective): how long until service is back. Detection + decision + failover + clients reconnecting (DNS TTLs!).</li>
+      <li><strong>RPO</strong> (Recovery Point Objective): how much recent data you can lose, set by replication lag or backup frequency. Async replication with 5 s lag means up to 5 s of writes lost on failover (lesson 11).</li>
+    </ul>
+
+    <h3>Disaster-recovery strategies (cheapest to most resilient)</h3>
+    <ul>
+      <li><strong>Backup and restore</strong>: restore from backups in another region. Cheapest; RTO hours, RPO up to the backup interval.</li>
+      <li><strong>Pilot light</strong>: data replicated continuously, but compute is off; start and scale it on failover. RTO tens of minutes, RPO seconds–minutes.</li>
+      <li><strong>Warm standby</strong>: a scaled-down full copy runs all the time; scale it up on failover. RTO minutes.</li>
+      <li><strong>Active-passive (hot standby)</strong>: a full-size copy ready to take traffic; switch DNS or load balancer. RTO about detection + DNS.</li>
+      <li><strong>Active-active</strong>: every region serves traffic all the time; losing one just shifts its share. Lowest RTO, highest cost and complexity (data conflicts, multi-region writes, lesson 13).</li>
+    </ul>
+
+    <h3>Chaos engineering</h3>
+    <ul>
+      <li>Form a hypothesis ("if one zone dies, checkout p99 stays under 500 ms"), inject the failure in a controlled way, observe, and fix what you learn.</li>
+      <li>Start small and in staging; move to production with a limited blast radius, a kill switch and people watching. Netflix's Chaos Monkey kills instances; tools like Gremlin, AWS FIS, LitmusChaos and Chaos Mesh inject latency, errors, CPU/disk pressure and network partitions.</li>
+      <li><strong>Game days</strong>: rehearse full failovers as a team, with runbooks, timing and a retrospective. Untested runbooks fail.</li>
+    </ul>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">The hidden single points of failure</span>
+        <p>Region-level redundancy is useless if the failover depends on something in the failed region: the DNS control plane, the CI system that deploys the fix, a secrets manager, the status page, or the on-call laptop VPN. Map these dependencies and test without them.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 240" role="img" aria-label="Active-active across two regions: global DNS or anycast routes users to the nearest healthy region. Each region has load balancers, app servers and a database; the databases replicate to each other. Health checks remove a failed region from routing, and its users move to the other region.">
+        <g class="node client" transform="translate(290,10)"><rect width="140" height="40" rx="8"/><text x="70" y="15">Users</text><text class="sub" x="70" y="30">worldwide</text></g>
+        <g class="node lb" transform="translate(270,70)"><rect width="180" height="40" rx="8"/><text x="90" y="15">Global DNS / anycast</text><text class="sub" x="90" y="30">health-checked routing</text></g>
+        <path class="edge" d="M360 50 V68" marker-end="url(#sd-arrow)"/>
+        <rect class="device" x="20" y="120" width="300" height="110"/><text class="device-label" x="34" y="140">Region A</text>
+        <rect class="device" x="400" y="120" width="300" height="110" style="stroke: var(--bad); stroke-dasharray: 6 4"/><text class="device-label" x="414" y="140" style="fill: var(--bad)">Region B ✗ failed</text>
+        <g class="node server" transform="translate(40,160)"><rect width="110" height="44" rx="8"/><text x="55" y="17">App fleet</text><text class="sub" x="55" y="33">scales to 100%</text></g>
+        <g class="node db" transform="translate(190,160)"><rect width="110" height="44" rx="8"/><text x="55" y="17">Database</text><text class="sub" x="55" y="33">now primary</text></g>
+        <g class="node server ghost" transform="translate(420,160)"><rect width="110" height="44" rx="8"/><text x="55" y="22">App fleet</text></g>
+        <g class="node db ghost" transform="translate(570,160)"><rect width="110" height="44" rx="8"/><text x="55" y="22">Database</text></g>
+        <path class="edge accent" d="M330 110 L120 158" marker-end="url(#sd-arrow-accent)"/>
+        <path class="edge bad dashed" d="M390 110 L480 158" />
+        <path class="edge dashed" d="M300 182 H568" />
+        <text class="edge-label" x="434" y="176">replication (lag = RPO)</text>
+      </svg>
+      <div class="legend" data-items="client lb server db"></div>
+      <figcaption>Figure 1 — In active-active, health-checked global routing simply stops sending users to the failed region.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Your primary region fails at 0:00. Pick a disaster-recovery strategy and the operational details, and compare downtime, lost data and cost. The chart shows the share of user traffic served over the next two hours.</p>
+
+    <div class="sim" id="fo-sim">
+      <div class="sim-head"><h3>Fail a region</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Strategy</span>
+            <select id="fo-strat">
+              <option value="backup">Backup and restore</option>
+              <option value="pilot">Pilot light</option>
+              <option value="warm" selected>Warm standby</option>
+              <option value="hot">Active-passive (hot standby)</option>
+              <option value="aa">Active-active</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">Detection</span>
+            <select id="fo-detect">
+              <option value="auto" selected>Automated health checks (≈ 1 min)</option>
+              <option value="manual">Page a human, decide manually (≈ 15 min)</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">DNS TTL</span>
+            <select id="fo-ttl">
+              <option value="60" selected>60 s</option>
+              <option value="300">5 min</option>
+              <option value="3600">1 hour</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">Replication lag <output id="fo-lag-out"></output></span><input type="range" id="fo-lag" min="0" max="5" value="2"></label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="fo-tested" checked> Failover rehearsed in game days (runbook works)</label>
+          </div>
+        </div>
+        <svg class="fo-svg" id="fo-svg" viewBox="0 0 720 220" role="img" aria-label="Share of traffic served after the region failure"></svg>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Downtime (achieved RTO)</span><span class="stat-value" id="fo-rto">—</span></div>
+          <div class="stat"><span class="stat-label">Data lost (achieved RPO)</span><span class="stat-value" id="fo-rpo">—</span></div>
+          <div class="stat"><span class="stat-label">Orders lost (1,000 / min)</span><span class="stat-value" id="fo-lost">—</span></div>
+          <div class="stat"><span class="stat-label">Infrastructure cost</span><span class="stat-value" id="fo-cost">—</span></div>
+        </div>
+        <div class="table-wrap">
+          <table class="fo-table">
+            <thead><tr><th>Strategy</th><th>Typical RTO</th><th>Typical RPO</th><th>Cost vs one region</th></tr></thead>
+            <tbody id="fo-rows"></tbody>
+          </table>
+        </div>
+        <p class="muted" id="fo-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Two building blocks: a failover controller that requires several consecutive failed health checks before moving traffic (avoiding flapping), and a fault-injection filter for chaos experiments, switched on per request so the blast radius stays small.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="failover.go" data-note="The DNS/traffic API is abstracted; in practice Route 53 failover records, Cloudflare load balancing or a global LB do this for you. The logic around it (hysteresis, fencing the old primary) is still yours.">
+        package failover
+
+        import (
+            "context"
+            "log"
+            "net/http"
+            "time"
+        )
+
+        type TrafficAPI interface {
+            SetWeights(ctx context.Context, weights map[string]int) error // region → share of traffic
+        }
+
+        type Controller struct {
+            Traffic          TrafficAPI
+            Primary, Standby string
+            HealthURL        map[string]string
+            FailThreshold    int // consecutive failures before failing over (e.g. 3)
+            failures         int
+            failedOver       bool
+        }
+
+        func (c *Controller) Run(ctx context.Context) {
+            client := &http.Client{Timeout: 2 * time.Second}
+            tick := time.NewTicker(10 * time.Second)
+            defer tick.Stop()
+            for {
+                select {
+                case <-ctx.Done():
+                    return
+                case <-tick.C:
+                }
+                if c.failedOver {
+                    continue // failing back is a deliberate, human decision
+                }
+                resp, err := client.Get(c.HealthURL[c.Primary])
+                healthy := err == nil && resp.StatusCode == http.StatusOK
+                if resp != nil {
+                    resp.Body.Close()
+                }
+                if healthy {
+                    c.failures = 0
+                    continue
+                }
+                c.failures++
+                if c.failures < c.FailThreshold {
+                    continue // one bad check isn't a disaster: avoid flapping
+                }
+                log.Printf("primary %s failed %d checks: failing over to %s", c.Primary, c.failures, c.Standby)
+                if err := c.Traffic.SetWeights(ctx, map[string]int{c.Primary: 0, c.Standby: 100}); err == nil {
+                    c.failedOver = true
+                    // Next: promote the standby database and fence the old primary (lesson 18),
+                    // so it can't accept writes if it comes back.
+                }
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="ChaosFilter.java" data-note="A servlet filter that injects latency or errors for a small, flagged share of traffic. Pair with a kill switch (lesson 13) and dashboards before running it in production.">
+        import jakarta.servlet.*;
+        import jakarta.servlet.http.*;
+        import java.io.IOException;
+        import java.util.concurrent.ThreadLocalRandom;
+
+        public class ChaosFilter implements Filter {
+            private final FeatureFlags flags;   // remote config: on/off, percentage, latency, error rate
+
+            public ChaosFilter(FeatureFlags flags) { this.flags = flags; }
+
+            @Override
+            public void doFilter(ServletRequest req, ServletResponse res, FilterChain chain) throws IOException, ServletException {
+                ChaosConfig cfg = flags.chaos();                       // e.g. 1% of internal test accounts
+                HttpServletRequest http = (HttpServletRequest) req;
+                boolean inExperiment = cfg.enabled()
+                    && "true".equals(http.getHeader("X-Chaos-Eligible"))   // limit the blast radius
+                    && ThreadLocalRandom.current().nextDouble() < cfg.percentage();
+
+                if (inExperiment) {
+                    if (cfg.latencyMs() > 0) {
+                        try { Thread.sleep(cfg.latencyMs()); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                    }
+                    if (ThreadLocalRandom.current().nextDouble() < cfg.errorRate()) {
+                        ((HttpServletResponse) res).sendError(503, "chaos experiment");
+                        return;
+                    }
+                }
+                chain.doFilter(req, res);
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="rto-rpo.js" data-run>
+        // Achieved RTO and RPO for a hot standby with async replication.
+        const detectMin = 1, decideMin = 0, dnsTtlMin = 5, replicationLagSec = 8, ordersPerMin = 1000;
+        const rto = detectMin + decideMin + dnsTtlMin;            // clients keep the old IP until their DNS cache expires
+        const rpoSec = replicationLagSec;
+        console.log(`RTO ≈ ${rto} min (detection ${detectMin} + DNS TTL ${dnsTtlMin})`);
+        console.log(`RPO ≈ ${rpoSec} s → about ${Math.round(ordersPerMin * rpoSec / 60)} orders lost at failover`);
+        console.log('Lower the DNS TTL before you need it: a 1-hour TTL makes any failover take an hour for many users.');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Strategy</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Backup and restore</td><td>Internal tools, tolerant RTO (hours)</td><td>Customer-facing critical services</td><td>Cheapest</td><td>Hours of downtime, data loss up to the backup interval</td></tr>
+          <tr><td>Pilot light / warm standby</td><td>Most business apps</td><td>Strict sub-minute RTO</td><td>Good balance of cost and recovery</td><td>Scale-up during the crisis can fail; needs rehearsal</td></tr>
+          <tr><td>Active-passive (hot)</td><td>Critical services with a single write region</td><td>Budget-constrained systems</td><td>Fast failover, simple data model</td><td>Paying for idle capacity; failover still a big event</td></tr>
+          <tr><td>Active-active</td><td>Global, highest-availability products</td><td>Data that can't tolerate multi-region conflicts or latency</td><td>No failover event, users close to a region</td><td>Highest cost, multi-region data consistency is hard</td></tr>
+          <tr><td>Chaos in production</td><td>Mature teams with good observability</td><td>No dashboards, no kill switch</td><td>Finds real weaknesses</td><td>Risk of customer impact if uncontrolled</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What are RTO and RPO?</summary>
+      <div class="answer"><p>RTO is how long it may take to restore service after a disaster; RPO is how much data (measured in time) you may lose. A system with RTO 5 min and RPO 30 s must be back within 5 minutes and lose at most the last 30 seconds of writes.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What is chaos engineering?</summary>
+      <div class="answer"><p>Deliberately injecting failures (killing instances, adding latency, partitioning networks, failing a zone) in a controlled experiment to verify that the system behaves as expected and to find weaknesses before real incidents do. It starts with a hypothesis and a limited blast radius.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Why does DNS TTL matter for failover?</summary>
+      <div class="answer"><p>Clients and resolvers cache DNS answers for the TTL. After you point DNS at the standby region, clients keep using the old IP until their cache expires, so a 1-hour TTL means up to an hour of downtime for some users. Use low TTLs (30–60 s) on failover records, or anycast / global load balancers that don't depend on DNS changes.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Active-active vs active-passive?</summary>
+      <div class="answer"><p>Active-passive keeps one region serving and another ready; simpler data (single writer), but failover is a distinct, risky event and standby capacity sits idle. Active-active serves from all regions all the time, so a region loss just shifts traffic, and capacity is proven continuously, but you must handle multi-region writes (conflicts or high-latency consensus) and keep enough spare capacity to absorb a lost region.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Design a game day for a regional failover.</summary>
+      <div class="answer"><p>Define the hypothesis and success criteria (RTO ≤ 10 min, RPO ≤ 30 s, error budget impact), choose the window and communicate it, prepare the runbook and roles (incident commander, operators, scribe), confirm dashboards and a rollback/abort plan. Run it: block the region (security groups, routing), measure detection, decision and failover times, check data loss, verify dependencies (DNS, secrets, CI, auth) work without the region. Then fail back, run a blameless retrospective, file fixes, and repeat regularly.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-24"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>RTO (time to recover) and RPO (data you can lose) drive every DR design.</li>
+      <li>Backup → pilot light → warm → hot → active-active: faster recovery, higher cost.</li>
+      <li>Detection, decisions and DNS TTLs often dominate the real RTO.</li>
+      <li>Replication lag is your RPO; async means some loss on failover.</li>
+      <li>Untested failover doesn't work: rehearse with chaos experiments and game days.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Fail a region (0–120 min)
+     ------------------------------------------------------------------------
+     Downtime = detection + strategy recovery time + client DNS switch.
+       detection: auto 1 min, manual 15 min
+       recovery:  backup 240 min · pilot 30 · warm 6 · hot 1 · active-active 0
+       DNS:       clients switch gradually over one TTL (linear), except
+                  active-active, where the healthy region already serves half
+                  the users and the failed half moves over within the TTL.
+     Untested runbook: recovery takes 2.5× longer, plus 20 minutes of fixing
+     surprises (expired credentials, missing capacity, forgotten dependencies).
+     RPO: backup → 12 h on average (daily backups); others → replication lag.
+     Cost vs one region: backup 1.05 · pilot 1.15 · warm 1.4 · hot 2.0 · aa 2.1
+     ======================================================================== */
+  var STRATS = {
+    backup: { name: 'Backup and restore', rec: 240, cost: 1.05, rto: 'hours', rpo: 'up to 24 h' },
+    pilot: { name: 'Pilot light', rec: 30, cost: 1.15, rto: '30–60 min', rpo: 'seconds–minutes' },
+    warm: { name: 'Warm standby', rec: 6, cost: 1.4, rto: '5–15 min', rpo: 'seconds' },
+    hot: { name: 'Active-passive (hot)', rec: 1, cost: 2.0, rto: '1–5 min', rpo: 'seconds' },
+    aa: { name: 'Active-active', rec: 0, cost: 2.1, rto: '< 1 min', rpo: '0–seconds' }
+  };
+  var LAGS = [0, 1, 5, 15, 60, 300];
+  var SPAN = 120;
+  function $(id) { return document.getElementById(id); }
+
+  function served(strat, t, detect, recover, ttl) {
+    // share of traffic served at minute t
+    if (strat === 'aa') {
+      var start = detect;                                  // health checks pull the region from routing
+      if (t < start) return 0.5;
+      return Math.min(1, 0.5 + 0.5 * (t - start) / Math.max(ttl, 0.1));
+    }
+    var ready = detect + recover;
+    if (t < ready) return 0;
+    return Math.min(1, (t - ready) / Math.max(ttl, 0.1));
+  }
+
+  function render() {
+    var strat = $('fo-strat').value, detect = $('fo-detect').value === 'auto' ? 1 : 15, ttl = +$('fo-ttl').value / 60, lag = LAGS[+$('fo-lag').value], tested = $('fo-tested').checked;
+    $('fo-lag-out').textContent = lag === 0 ? '0 (synchronous)' : lag < 60 ? lag + ' s' : (lag / 60) + ' min';
+    var S = STRATS[strat];
+    if (strat === 'aa') detect = 1;   // active-active routing relies on the global LB's own health checks: always automatic
+    var recover = S.rec * (tested ? 1 : 2.5) + (tested || strat === 'aa' ? 0 : 20);
+    // downtime: time until ≥ 99% served (for AA, the affected half)
+    var downtime = strat === 'aa' ? detect + ttl : detect + recover + ttl;
+    var rpoSec = strat === 'backup' ? 12 * 3600 : lag;
+    var lost = Math.round(1000 * rpoSec / 60);
+
+    var W = 720, H = 220, L = 50, R = 14, T = 14, B = 28, s = '';
+    var x = function (m) { return L + (W - L - R) * Math.min(m, SPAN) / SPAN; }, y = function (v) { return T + (H - T - B) * (1 - v); };
+    [0, 0.5, 1].forEach(function (g) { s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(g) + '" y2="' + y(g) + '" stroke="var(--border)"/><text x="' + (L - 6) + '" y="' + (y(g) + 4) + '" text-anchor="end" font-size="10" fill="var(--text-3)">' + g * 100 + '%</text>'; });
+    for (var m = 0; m <= SPAN; m += 20) s += '<text x="' + x(m) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="10" fill="var(--text-3)">' + m + ' min</text>';
+    var pts = [], area = [x(0) + ',' + y(0)];
+    for (var t = 0; t <= SPAN; t += 0.25) { var v = served(strat, t, detect, recover, ttl); pts.push(x(t).toFixed(1) + ',' + y(v).toFixed(1)); area.push(x(t).toFixed(1) + ',' + y(v).toFixed(1)); }
+    area.push(x(SPAN) + ',' + y(0));
+    s += '<polygon points="' + area.join(' ') + '" fill="var(--ok)" opacity="0.15"/><polyline points="' + pts.join(' ') + '" fill="none" stroke="var(--ok)" stroke-width="2.4"/>';
+    s += '<line x1="' + x(0) + '" x2="' + x(0) + '" y1="' + T + '" y2="' + (H - B) + '" stroke="var(--bad)" stroke-width="2"/><text x="' + (x(0) + 4) + '" y="' + (T + 12) + '" font-size="10" fill="var(--bad)">region fails</text>';
+    var marks = [[detect, 'detected']];
+    if (strat !== 'aa') marks.push([detect + recover, 'standby ready']);
+    marks.forEach(function (mk, k) { if (mk[0] <= SPAN) s += '<line x1="' + x(mk[0]) + '" x2="' + x(mk[0]) + '" y1="' + T + '" y2="' + (H - B) + '" stroke="var(--text-3)" stroke-dasharray="3 3"/><text x="' + (x(mk[0]) + 4) + '" y="' + (T + 26 + k * 14) + '" font-size="10" fill="var(--text-2)">' + mk[1] + '</text>'; });
+    if (strat !== 'aa' && detect + recover > SPAN) s += '<text x="' + (W - R - 6) + '" y="' + (y(0.5)) + '" text-anchor="end" font-size="12" font-weight="650" fill="var(--bad)">still restoring… back after ' + SD.fmt.duration((detect + recover + ttl) * 60) + '</text>';
+    s += '<text x="' + (L + 6) + '" y="' + (H - B - 8) + '" font-size="11" fill="var(--text-2)">share of user traffic served</text>';
+    $('fo-svg').innerHTML = s;
+
+    SD.setStat('fo-rto', SD.fmt.duration(downtime * 60) + (strat === 'aa' ? ' (for half the users)' : ''), downtime > 60 ? 'bad' : downtime > 10 ? 'warn' : 'ok');
+    SD.setStat('fo-rpo', rpoSec === 0 ? 'none' : SD.fmt.duration(rpoSec), rpoSec > 300 ? 'bad' : rpoSec > 10 ? 'warn' : 'ok');
+    SD.setStat('fo-lost', SD.fmt.int(lost), lost > 1000 ? 'bad' : lost ? 'warn' : 'ok');
+    SD.setStat('fo-cost', S.cost.toFixed(2) + '×' + (strat === 'aa' && lag === 0 ? ' + write latency' : ''), S.cost >= 2 ? 'warn' : 'ok');
+    $('fo-rows').innerHTML = Object.keys(STRATS).map(function (k) { var st = STRATS[k]; return '<tr class="' + (k === strat ? 'sel' : '') + '"><td>' + st.name + '</td><td>' + st.rto + '</td><td>' + st.rpo + '</td><td class="num">' + st.cost.toFixed(2) + '×</td></tr>'; }).join('');
+
+    var notes = [];
+    if (strat === 'backup') notes.push('Restoring a full environment and data from backups takes hours, and everything since the last nightly backup is gone.');
+    if (detect === 15) notes.push('A human being paged, logging in and deciding adds about 15 minutes before anything happens. Automate detection; keep humans for the decision only where risk demands it.');
+    if (ttl >= 60) notes.push('With a 1-hour DNS TTL, clients keep using the dead region\'s address long after the standby is ready.');
+    if (!tested && strat !== 'aa') notes.push('Never rehearsed: the runbook has gaps (expired credentials, missing capacity, a forgotten dependency), so recovery takes much longer than planned.');
+    if (strat === 'aa' && lag === 0) notes.push('Synchronous cross-region replication loses no data, but every write waits for the other region (tens of milliseconds or more).');
+    if (strat === 'aa' && lag > 0) notes.push('Active-active keeps serving half the users throughout; the other half move within one TTL. Async replication still loses the last ' + SD.fmt.duration(lag) + ' of writes from the failed region.');
+    if (strat === 'hot' || strat === 'warm') notes.push('Most of the downtime here is detection and DNS, not the standby itself.');
+    $('fo-note').textContent = notes.join(' ');
+  }
+
+  ['fo-strat', 'fo-detect', 'fo-ttl', 'fo-lag', 'fo-tested'].forEach(function (id) { $(id).addEventListener('input', render); });
+  render();
+
+  SD.quiz('#quiz-24', {
+    questions: [
+      { q: 'Async replication lag to the standby region is 20 s. What is your RPO at best?', options: ['0 s', 'About 20 s of writes', '20 minutes', 'Depends on DNS'], answer: 1, explain: 'Writes not yet replicated are lost on failover.' },
+      { q: 'You failed over in 2 minutes, but many users were down for an hour. Likely cause?', options: ['Slow database', 'A 1-hour DNS TTL kept clients on the old address', 'Too many replicas', 'Rate limiting'], answer: 1, explain: 'Lower TTLs before you need them, or use anycast/global LBs.' },
+      { q: 'Which strategy has the lowest cost but the longest recovery?', options: ['Active-active', 'Warm standby', 'Backup and restore', 'Hot standby'], answer: 2, explain: 'Hours to restore; data loss up to the backup interval.' },
+      { q: 'What is the first step of a chaos experiment?', options: ['Kill production at random', 'Form a hypothesis about steady-state behaviour and limit the blast radius', 'Disable monitoring', 'Run it during peak traffic'], answer: 1, explain: 'Experiments are controlled and measurable, not random destruction.' }
+    ]
+  });
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>26 · Case Study: Chat App — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .chat-svg { display: block; width: 100%; height: auto; margin-top: var(--s-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+    .chat-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-3); }
+    .chat-log { font-family: var(--font-mono); font-size: 12px; max-height: 200px; overflow-y: auto; margin-top: var(--s-3); padding: var(--s-2) var(--s-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--code-bg); line-height: 1.6; }
+    .chat-log .ok { color: var(--ok); } .chat-log .bad { color: var(--bad); } .chat-log .warn { color: var(--warn); }
+  </style>
+</head>
+<body data-root="../" data-lesson="26">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>The backend of WhatsApp, Slack or Messenger holds hundreds of millions of open connections and must deliver every message exactly once, in order, within a second, whether the recipient is online, on a flaky train connection, or asleep with the app closed. (The mobile side of this design is in the Mobile course's chat case study; here we focus on the servers.)</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🏤</span>
+      <div><span class="title">Analogy: a postal system with phone lines</span>
+        <p>Every customer keeps a phone line open to their local branch (gateway). A central directory knows which branch each customer is connected to (presence registry). Letters are archived in a vault with a running number per conversation (message store). If someone isn't on the line, the post office sends a postcard ("you have mail", push), and when they call back they ask for everything after the last number they received.</p>
+      </div>
+    </div>
+
+    <h3>Requirements and estimates</h3>
+    <ul>
+      <li>1:1 and group chats, delivery/read receipts, online presence, push when offline, history across devices.</li>
+      <li>500M DAU, ~40 messages each per day: 20B/day ≈ <strong>230K messages/s</strong> average, ~1M/s peak. ~100M concurrent connections; at ~100K connections per gateway that's ~1,000 gateway servers.</li>
+      <li>Storage: 20B × ~200 bytes ≈ 4 TB/day before replication and media.</li>
+    </ul>
+
+    <h3>High-level design</h3>
+    <ul>
+      <li><strong>Gateways</strong>: stateful servers holding WebSocket/MQTT connections; nothing else. They authenticate, forward client messages to the chat service, and push messages down to connected clients.</li>
+      <li><strong>Presence / session registry</strong>: user → gateway (and device) with a TTL refreshed by heartbeats, in Redis or a dedicated service.</li>
+      <li><strong>Chat service</strong>: validates, assigns a per-conversation <strong>sequence number</strong>, dedupes by client message id, stores, then routes: look up recipients' gateways and publish to them (via pub/sub or direct RPC).</li>
+      <li><strong>Message store</strong>: partitioned by conversation id (Cassandra/ScyllaDB/HBase): fast append, fast "messages after seq N".</li>
+      <li><strong>Offline path</strong>: if a recipient isn't connected or doesn't ack in time, enqueue a push notification (lesson 09 in the Mobile course); the client syncs from its last seq when it reconnects.</li>
+    </ul>
+
+    <h3>Deep dives</h3>
+    <ul>
+      <li><strong>Delivery guarantee</strong>: at-least-once (store first, deliver, wait for client ack, re-deliver on reconnect) + dedupe by message id = exactly-once for the user.</li>
+      <li><strong>Ordering</strong>: per-conversation sequence assigned by one owner of the conversation partition. No global ordering needed.</li>
+      <li><strong>Presence</strong>: heartbeats every N seconds; offline after k missed beats. Presence changes fan out only to friends who are online and looking, and are throttled. It's the most write-heavy part of the system.</li>
+      <li><strong>Groups</strong>: fan out on write for small groups (deliver to each member's connection), fan out on read for huge channels.</li>
+      <li><strong>Gateway failure</strong>: clients reconnect (jittered backoff, Mobile lesson 10) to another gateway; registry entries are replaced; nothing is lost because messages were stored before delivery.</li>
+    </ul>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 250" role="img" aria-label="Alice is connected to gateway 1 and Bob to gateway 2. Alice's message goes from gateway 1 to the chat service, which stores it with a sequence number, looks up Bob's gateway in the presence registry and sends it to gateway 2, which pushes it to Bob. If Bob is offline, the push service sends a notification.">
+        <g class="node client" transform="translate(16,40)"><rect width="90" height="36" rx="8"/><text x="45" y="18">Alice</text></g>
+        <g class="node client" transform="translate(16,170)"><rect width="90" height="36" rx="8"/><text x="45" y="18">Bob</text></g>
+        <g class="node lb" transform="translate(150,40)"><rect width="110" height="36" rx="8"/><text x="55" y="18">Gateway 1</text></g>
+        <g class="node lb" transform="translate(150,170)"><rect width="110" height="36" rx="8"/><text x="55" y="18">Gateway 2</text></g>
+        <path class="edge" d="M106 58 H148" marker-end="url(#sd-arrow)"/>
+        <path class="edge accent" d="M148 188 H108" marker-end="url(#sd-arrow-accent)"/>
+        <g class="node server" transform="translate(320,96)"><rect width="140" height="56" rx="9"/><text x="70" y="20">Chat service</text><text class="sub" x="70" y="36">dedupe · seq</text><text class="sub" x="70" y="49">store → route</text></g>
+        <path class="edge" d="M260 62 L318 110" marker-end="url(#sd-arrow)"/>
+        <path class="edge accent" d="M318 140 L262 182" marker-end="url(#sd-arrow-accent)"/>
+        <g class="node cache" transform="translate(520,20)"><rect width="180" height="44" rx="8"/><text x="90" y="17">Presence registry</text><text class="sub" x="90" y="33">bob → gateway 2 (TTL 30 s)</text></g>
+        <g class="node db" transform="translate(520,100)"><rect width="180" height="44" rx="8"/><text x="90" y="17">Message store</text><text class="sub" x="90" y="33">partition = conversation</text></g>
+        <g class="node external" transform="translate(520,180)"><rect width="180" height="44" rx="8"/><text x="90" y="17">Push service</text><text class="sub" x="90" y="33">if offline / no ack</text></g>
+        <path class="edge" d="M460 108 L518 50" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M460 122 H518" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M460 140 L518 196" marker-end="url(#sd-arrow)"/>
+      </svg>
+      <div class="legend" data-items="client lb server cache db external"></div>
+      <figcaption>Figure 1 — Stateful gateways hold connections; a stateless chat service stores, orders and routes; presence says where each user is.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p><strong>Part 1: message delivery.</strong> Alice and Bob are connected to different gateways. Send messages, break things, and follow what the backend does. Heartbeats every 10 s; a user is considered offline after 30 s of silence.</p>
+    <div class="sim" id="cb-sim">
+      <div class="sim-head"><h3>Acks, offline users and reconnects</h3><span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="cb-reset">Reset</button></div>
+      <div class="sim-body">
+        <svg class="chat-svg" id="cb-svg" viewBox="0 0 720 230" role="img" aria-label="Gateways, users and message states"></svg>
+        <div class="chat-actions">
+          <button type="button" class="btn btn-sm btn-primary" id="cb-send">Alice sends Bob a message</button>
+          <button type="button" class="btn btn-sm" id="cb-close">Bob closes the app</button>
+          <button type="button" class="btn btn-sm" id="cb-tunnel">Bob loses signal (no goodbye)</button>
+          <button type="button" class="btn btn-sm" id="cb-kill">Gateway 2 crashes</button>
+          <button type="button" class="btn btn-sm" id="cb-back">Bob reconnects</button>
+          <button type="button" class="btn btn-sm" id="cb-wait">⏩ 15 seconds pass</button>
+        </div>
+        <div class="chat-log" id="cb-log" aria-live="polite"></div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Messages stored</span><span class="stat-value" id="cb-stored">0</span></div>
+          <div class="stat"><span class="stat-label">Delivered (acked)</span><span class="stat-value" id="cb-acked">0</span></div>
+          <div class="stat"><span class="stat-label">Push notifications sent</span><span class="stat-value" id="cb-push">0</span></div>
+          <div class="stat"><span class="stat-label">Presence shows Bob as</span><span class="stat-value" id="cb-pres">—</span></div>
+          <div class="stat"><span class="stat-label">Messages lost</span><span class="stat-value" id="cb-lost">0</span></div>
+        </div>
+      </div>
+    </div>
+
+    <p style="margin-top: var(--s-6)"><strong>Part 2: the cost of presence.</strong> Heartbeats are the most frequent writes in a chat system. Tune them.</p>
+    <div class="sim" id="pr-sim">
+      <div class="sim-head"><h3>Presence heartbeat calculator</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Concurrent users <output id="pr-n-out"></output></span><input type="range" id="pr-n" min="0" max="4" value="3"></label>
+          <label class="ctl"><span class="ctl-label">Heartbeat interval <output id="pr-hb-out"></output></span><input type="range" id="pr-hb" min="0" max="5" value="2"></label>
+          <label class="ctl"><span class="ctl-label">Offline after missing <output id="pr-k-out"></output></span><input type="range" id="pr-k" min="1" max="5" value="3"></label>
+          <label class="ctl"><span class="ctl-label">Heartbeat loss on mobile <output id="pr-loss-out"></output></span><input type="range" id="pr-loss" min="0" max="30" step="1" value="5"></label>
+        </div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Heartbeat writes / s</span><span class="stat-value" id="pr-w">—</span></div>
+          <div class="stat"><span class="stat-label">Time to notice "offline"</span><span class="stat-value" id="pr-det">—</span></div>
+          <div class="stat"><span class="stat-label">False "offline" flickers / user / day</span><span class="stat-value" id="pr-false">—</span></div>
+          <div class="stat"><span class="stat-label">Status updates fanned out / s</span><span class="stat-value" id="pr-fan">—</span></div>
+        </div>
+        <p class="muted" id="pr-note" style="margin-top: var(--s-3)"></p>
+        <p class="muted" style="font-size: var(--fs-sm); margin: 0">Model: users are online 8 h/day; each real status change and each false flicker is sent to ~20 online friends. False flicker = k consecutive heartbeats lost.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The routing core: store first, then find the recipient's gateway in the registry and publish to it; if they're not connected, push. Presence entries are Redis keys with a TTL that heartbeats refresh.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="route.go" data-note="go-redis v9. Each gateway subscribes to its own channel (gw:<id>) and writes to its local sockets.">
+        package chat
+
+        import (
+            "context"
+            "encoding/json"
+            "time"
+
+            "github.com/redis/go-redis/v9"
+        )
+
+        type Service struct {
+            rdb   *redis.Client
+            store MessageStore  // Cassandra: partition key = conversation id
+            push  PushQueue
+        }
+
+        // Send: idempotent by ClientID, ordered by per-conversation Seq.
+        func (s *Service) Send(ctx context.Context, m Message) (Message, error) {
+            stored, err := s.store.AppendIfNew(ctx, m) // assigns Seq; returns the existing row on a retry
+            if err != nil {
+                return Message{}, err
+            }
+            for _, user := range stored.Recipients {
+                gw, err := s.rdb.Get(ctx, "presence:"+user).Result() // user → gateway id, TTL refreshed by heartbeats
+                if err == redis.Nil {
+                    s.push.Enqueue(ctx, user, stored) // offline: notify, client syncs later
+                    continue
+                }
+                payload, _ := json.Marshal(stored)
+                s.rdb.Publish(ctx, "gw:"+gw, payload) // the gateway delivers and waits for the client's ack
+            }
+            return stored, nil
+        }
+
+        // Heartbeat from a gateway on behalf of a connected client.
+        func (s *Service) Heartbeat(ctx context.Context, user, gateway string) error {
+            return s.rdb.Set(ctx, "presence:"+user, gateway, 30*time.Second).Err() // 3 missed 10 s beats → expires
+        }
+
+        // Sync on reconnect: everything after the client's last seq, per conversation.
+        func (s *Service) Sync(ctx context.Context, conv string, afterSeq int64) ([]Message, error) {
+            return s.store.After(ctx, conv, afterSeq, 500)
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="DeliveryTracker.java" data-note="On the gateway: messages pushed to a socket are 'in flight' until the client acks; unacked messages trigger a push after a timeout. Nothing is lost because the store already has them.">
+        import java.util.Map;
+        import java.util.concurrent.*;
+
+        public class DeliveryTracker {
+            private final Map<String, ScheduledFuture<?>> inFlight = new ConcurrentHashMap<>();
+            private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+            private final PushQueue push;
+
+            public DeliveryTracker(PushQueue push) { this.push = push; }
+
+            public void sent(String userId, Message m, Connection conn) {
+                conn.send(m);
+                // If the client doesn't ack within 5 s (dead socket, tunnel), fall back to a push notification.
+                inFlight.put(key(userId, m), timer.schedule(() -> {
+                    inFlight.remove(key(userId, m));
+                    push.enqueue(userId, m);
+                    conn.closeQuietly();          // the socket is probably dead; the client will reconnect and sync
+                }, 5, TimeUnit.SECONDS));
+            }
+
+            public void acked(String userId, String messageId) {
+                ScheduledFuture<?> f = inFlight.remove(userId + ":" + messageId);
+                if (f != null) f.cancel(false);
+                // also record "delivered up to seq N" for receipts (batched)
+            }
+
+            private static String key(String u, Message m) { return u + ":" + m.id(); }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="presence-math.js" data-run>
+        // How often does a healthy user look "offline" by mistake?
+        const loss = 0.05, intervalSec = 10, onlineHours = 8;
+        for (const k of [1, 2, 3]) {
+          const beatsPerDay = (onlineHours * 3600) / intervalSec;
+          const falseOffline = beatsPerDay * loss ** k;        // k heartbeats in a row lost
+          console.log(`offline after ${k} missed beat(s): detect in ${k * intervalSec}s, ~${falseOffline.toFixed(2)} false flickers/day`);
+        }
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Decision</th><th>Option A</th><th>Option B</th><th>Guidance</th></tr></thead>
+        <tbody>
+          <tr><td>Routing between gateways</td><td>Pub/sub channel per gateway (Redis, NATS)</td><td>Direct RPC to the gateway found in the registry</td><td>Pub/sub is simple to start; direct RPC with consistent routing scales further.</td></tr>
+          <tr><td>Message store</td><td>Relational (sharded)</td><td>Wide-column (Cassandra, Scylla, HBase)</td><td>Append-heavy, "after seq N" reads per conversation fit wide-column partitions.</td></tr>
+          <tr><td>Presence precision</td><td>Short heartbeats, fast detection</td><td>Long heartbeats, cheap</td><td>Fast detection costs writes and battery and causes flicker; many apps show "last seen" instead.</td></tr>
+          <tr><td>Group delivery</td><td>Fan out on write</td><td>Fan out on read</td><td>Write for small groups, read for large channels (lesson 27).</td></tr>
+          <tr><td>Encryption</td><td>Server-readable</td><td>End-to-end</td><td>E2EE moves search, previews and moderation to the client; server routes ciphertext.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How does a message get from Alice's gateway to Bob's gateway?</summary>
+      <div class="answer"><p>The chat service stores the message, looks up Bob's current gateway in the presence/session registry, and sends it there via pub/sub or an RPC. Bob's gateway writes it to his socket and waits for an ack. If Bob has several devices, each device's session is looked up and delivered to.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How do you guarantee no message is lost?</summary>
+      <div class="answer"><p>Persist before delivering; deliver at-least-once with client acks; on missing acks fall back to push; on reconnect the client syncs everything after its last acknowledged sequence number. Client message ids make retries idempotent so duplicates collapse.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> A gateway with 100K connections crashes. What happens?</summary>
+      <div class="answer"><p>Those clients detect the drop and reconnect with jittered backoff to other gateways (the load balancer spreads them), register their new location, and sync from their last seq. Messages sent in the meantime are already in the store and either delivered on sync or pushed. Capacity planning must allow the remaining gateways to absorb the reconnect wave.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Why is presence expensive, and how do you reduce the cost?</summary>
+      <div class="answer"><p>Every online user heartbeats constantly (100M users at 10 s = 10M writes/s), and every status change fans out to friends. Reduce with longer intervals, piggybacking heartbeats on other traffic, storing presence in memory with TTLs, only pushing presence to friends who are currently viewing the user, throttling/batching updates, and showing "last seen" rather than live status.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> How do you order messages in a group chat with members on different continents?</summary>
+      <div class="answer"><p>Route all writes for a conversation to the partition that owns it (by conversation id), which assigns a monotonically increasing sequence. That owner may be in one region, adding latency for far-away members; alternatives are per-region ordering with causal merges, or accepting server-receipt order. Clients display by sequence and show their own pending messages at the bottom until acknowledged.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-26"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Separate stateful gateways (connections) from a stateless chat service (logic).</li>
+      <li>Store first, then route via the presence registry; push if not connected.</li>
+      <li>At-least-once with acks + dedupe by id + sync from last seq = no loss, no duplicates.</li>
+      <li>Order per conversation with a sequence from the partition owner.</li>
+      <li>Presence is the hidden write-heavy feature: tune heartbeats and fan-out.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  function $(id) { return document.getElementById(id); }
+
+  /* ========================================================================
+     Part 1 — scripted delivery model
+     ------------------------------------------------------------------------
+     Bob's connection: 'online' (gateway 2), 'closed' (clean disconnect:
+     presence removed now), 'dead' (signal lost: presence still says online
+     until 30 s without heartbeats), 'gwdown' (gateway crashed: presence
+     entry removed when the gateway's connections drop).
+     Send: always stored with a seq. If presence says online and the socket
+     is alive → delivered + acked. If presence says online but the socket is
+     dead → no ack within 5 s → push notification. If presence says offline
+     → push immediately. Reconnect: sync from last acked seq.
+     ======================================================================== */
+  var st;
+  function reset() {
+    st = { t: 0, seq: 0, msgs: [], bob: 'online', gw: { 1: true, 2: true, 3: true }, bobGw: 2, presence: 'online', lastBeat: 0, push: 0, log: [], lastAcked: 0 };
+    L('', 'Alice on gateway 1, Bob on gateway 2. Both online.');
+    render();
+  }
+  function L(cls, text) { st.log.push('<div class="' + cls + '">' + String(st.t).padStart(3, ' ') + 's  ' + text + '</div>'); }
+  function presenceFor() {
+    if (st.bob === 'online') return 'online';
+    if (st.bob === 'dead') return st.t - st.lastBeat < 30 ? 'online (stale!)' : 'offline';
+    return 'offline';
+  }
+  function send() {
+    var m = { seq: ++st.seq, state: 'stored', pushed: false };
+    st.msgs.push(m);
+    L('', 'Alice → chat service: message #' + m.seq + ' stored (seq ' + m.seq + ')');
+    var pres = presenceFor();
+    if (st.bob === 'online') { m.state = 'acked'; st.lastAcked = m.seq; L('ok', 'Registry: bob → gateway ' + st.bobGw + ' → delivered, Bob acked #' + m.seq + ' ✓✓'); }
+    else if (pres.indexOf('online') === 0) { m.state = 'inflight'; L('warn', 'Registry still says bob → gateway 2 (stale). Written to a dead socket; waiting for an ack…'); }
+    else { m.state = 'pushed'; m.pushed = true; st.push++; L('', 'Registry: Bob is offline → push notification queued for #' + m.seq); }
+    render();
+  }
+  function advance(sec) {
+    var before = st.t;
+    st.t += sec;
+    if (st.bob === 'online') st.lastBeat = st.t;
+    st.msgs.forEach(function (m) { if (m.state === 'inflight') { m.state = 'pushed'; m.pushed = true; st.push++; L('warn', 'No ack for #' + m.seq + ' within 5 s → push notification sent; message stays in the store'); } });
+    if (st.bob === 'dead' && before - st.lastBeat < 30 && st.t - st.lastBeat >= 30) L('', 'No heartbeat from Bob for 30 s → presence entry expires: Bob is now offline');
+    render();
+  }
+  function reconnect() {
+    if (st.bob === 'online') { L('', 'Bob is already connected.'); return render(); }
+    var gw = st.gw[2] ? 2 : 3;
+    st.bob = 'online'; st.bobGw = gw; st.lastBeat = st.t;
+    var pending = st.msgs.filter(function (m) { return m.seq > st.lastAcked; });
+    L('ok', 'Bob reconnects to gateway ' + gw + ', registers, and asks: sync(after seq ' + st.lastAcked + ')');
+    pending.forEach(function (m) { m.state = 'acked'; });
+    if (pending.length) { st.lastAcked = st.seq; L('ok', 'Store returns #' + pending.map(function (m) { return m.seq; }).join(', #') + ' → Bob acks them all ✓✓'); }
+    else L('', 'Nothing missed.');
+    render();
+  }
+  function render() {
+    var s = '', pres = presenceFor();
+    [1, 2, 3].forEach(function (g, i) {
+      var x = 210 + i * 130, alive = st.gw[g];
+      s += '<g class="node lb" transform="translate(' + x + ',30)"><rect width="110" height="40" rx="8"' + (alive ? '' : ' style="stroke: var(--bad); stroke-dasharray: 5 4; fill: var(--bad-soft)"') + '/><text x="55" y="15">Gateway ' + g + (alive ? '' : ' ✗') + '</text><text class="sub" x="55" y="30">' + (g === 1 ? 'Alice' : (st.bob === 'online' && st.bobGw === g ? 'Bob' : (st.bob === 'dead' && g === 2 ? 'Bob? (dead socket)' : '—'))) + '</text></g>';
+    });
+    s += '<g class="node client" transform="translate(16,30)"><rect width="150" height="40" rx="8"/><text x="75" y="15">Alice</text><text class="sub" x="75" y="30">online</text></g>';
+    var bobState = { online: 'online · gateway ' + st.bobGw, closed: 'app closed', dead: 'no signal', gwdown: 'disconnected' }[st.bob];
+    s += '<g class="node client" transform="translate(16,90)"><rect width="150" height="40" rx="8"' + (st.bob === 'online' ? '' : ' style="opacity:0.6"') + '/><text x="75" y="15">Bob</text><text class="sub" x="75" y="30">' + bobState + '</text></g>';
+    s += '<g class="node cache" transform="translate(210,90)"><rect width="240" height="40" rx="8"/><text x="120" y="15">Presence registry</text><text class="sub" x="120" y="30">bob → ' + (pres.indexOf('online') === 0 ? 'gateway ' + st.bobGw + (pres.indexOf('stale') > 0 ? ' (stale, expires in ' + Math.max(0, 30 - (st.t - st.lastBeat)) + ' s)' : '') : 'none (offline)') + '</text></g>';
+    s += '<text x="16" y="160" font-size="12" font-weight="650" fill="var(--text)">Message store (conversation alice:bob)</text>';
+    st.msgs.slice(-14).forEach(function (m, i) {
+      var x = 16 + i * 49, col = m.state === 'acked' ? 'var(--ok)' : m.state === 'pushed' ? 'var(--c-external)' : 'var(--warn)';
+      s += '<rect x="' + x + '" y="170" width="44" height="40" rx="6" fill="color-mix(in srgb, ' + col + ' 25%, var(--surface))" stroke="' + col + '"/><text x="' + (x + 22) + '" y="187" text-anchor="middle" font-size="11" font-weight="650" fill="var(--text)">#' + m.seq + '</text><text x="' + (x + 22) + '" y="202" text-anchor="middle" font-size="9" fill="var(--text-2)">' + { acked: '✓✓', pushed: '🔔 push', inflight: 'no ack', stored: 'stored' }[m.state] + '</text>';
+    });
+    if (!st.msgs.length) s += '<text x="16" y="190" font-size="11" fill="var(--text-3)">empty</text>';
+    $('cb-svg').innerHTML = s;
+    $('cb-log').innerHTML = st.log.join(''); $('cb-log').scrollTop = 1e6;
+    SD.setStat('cb-stored', String(st.msgs.length));
+    SD.setStat('cb-acked', String(st.msgs.filter(function (m) { return m.state === 'acked'; }).length));
+    SD.setStat('cb-push', String(st.push));
+    SD.setStat('cb-pres', pres, pres.indexOf('stale') > 0 ? 'warn' : pres === 'online' ? 'ok' : null);
+    SD.setStat('cb-lost', '0', 'ok');
+  }
+  $('cb-send').addEventListener('click', send);
+  $('cb-close').addEventListener('click', function () { if (st.bob !== 'online') return; st.bob = 'closed'; L('', 'Bob closes the app: the socket closes cleanly → gateway removes his presence entry immediately'); render(); });
+  $('cb-tunnel').addEventListener('click', function () { if (st.bob !== 'online') return; st.bob = 'dead'; st.lastBeat = st.t; L('warn', 'Bob enters a tunnel: no goodbye, the socket just goes silent. The server doesn\'t know yet.'); render(); });
+  $('cb-kill').addEventListener('click', function () {
+    if (!st.gw[2]) return;
+    st.gw[2] = false; L('bad', 'Gateway 2 crashes: all its connections drop and its presence entries are removed');
+    if (st.bobGw === 2 && (st.bob === 'online' || st.bob === 'dead')) { st.bob = 'gwdown'; L('', 'Bob\'s app notices the dropped connection and will reconnect (with jittered backoff)'); }
+    render();
+  });
+  $('cb-back').addEventListener('click', reconnect);
+  $('cb-wait').addEventListener('click', function () { advance(15); });
+  $('cb-reset').addEventListener('click', reset);
+  reset();
+
+  /* ========================================================================
+     Part 2 — presence calculator
+     ======================================================================== */
+  var NS = [1e4, 1e5, 1e6, 1e8, 3e8], HBS = [5, 10, 15, 30, 60, 120];
+  function renderPresence() {
+    var n = NS[+$('pr-n').value], hb = HBS[+$('pr-hb').value], k = +$('pr-k').value, loss = +$('pr-loss').value / 100;
+    $('pr-n-out').textContent = SD.fmt.num(n); $('pr-hb-out').textContent = hb + ' s'; $('pr-k-out').textContent = k + ' beat' + (k > 1 ? 's' : ''); $('pr-loss-out').textContent = Math.round(loss * 100) + '%';
+    var writes = n / hb, detect = hb * k;
+    var beatsPerDay = 8 * 3600 / hb, falsePerDay = beatsPerDay * Math.pow(loss, k);
+    var realChanges = 6 / 86400;            // ~6 real online/offline changes per user per day
+    var fan = n * (realChanges + falsePerDay * 2 / 86400) * 20;   // a flicker = offline + online again
+    SD.setStat('pr-w', SD.fmt.num(writes), writes > 5e6 ? 'bad' : writes > 5e5 ? 'warn' : 'ok');
+    SD.setStat('pr-det', SD.fmt.duration(detect), detect > 120 ? 'warn' : 'ok');
+    SD.setStat('pr-false', falsePerDay < 0.01 ? '< 0.01' : falsePerDay.toFixed(2), falsePerDay > 1 ? 'bad' : falsePerDay > 0.1 ? 'warn' : 'ok');
+    SD.setStat('pr-fan', SD.fmt.num(fan));
+    var notes = [];
+    if (k === 1) notes.push('Declaring a user offline after a single missed heartbeat makes presence flicker on every lost packet.');
+    if (hb <= 5) notes.push('Very frequent heartbeats give fast detection but cost a lot of writes (and battery on phones).');
+    if (n >= 1e8) notes.push('At this scale presence lives in memory (sharded Redis or a dedicated service with TTLs), never in the main database.');
+    $('pr-note').textContent = notes.join(' ') || 'A common compromise: heartbeat every 10–30 s, offline after 2–3 misses.';
+  }
+  ['pr-n', 'pr-hb', 'pr-k', 'pr-loss'].forEach(function (id) { $(id).addEventListener('input', renderPresence); });
+  renderPresence();
+
+  SD.quiz('#quiz-26', {
+    questions: [
+      { q: 'What does the presence/session registry store?', options: ['Message history', 'Which gateway (and device) each connected user is on, with a TTL', 'Passwords', 'Push tokens only'], answer: 1, explain: 'Used to route messages to the right connection.' },
+      { q: 'Bob loses signal without disconnecting. Why might messages briefly go to a dead socket?', options: ['Bad encryption', 'Presence still says online until heartbeats time out', 'The store is down', 'Alice is offline'], answer: 1, explain: 'Missing acks trigger push, and sync on reconnect fixes it.' },
+      { q: 'Why store a message before delivering it?', options: ['Faster delivery', 'So nothing is lost if the gateway, network or recipient fails mid-delivery', 'To compress it', 'For encryption'], answer: 1, explain: 'The store is the source of truth; delivery can be retried.' },
+      { q: 'How is ordering usually guaranteed in a chat?', options: ['Global clock', 'Per-conversation sequence numbers assigned by the partition owner', 'Client timestamps', 'Alphabetical ids'], answer: 1, explain: 'Ordering only needs to be consistent within a conversation.' }
+    ]
+  });
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>21 · Backpressure, Load Shedding, Graceful Degradation — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .bp-svg { display: block; width: 100%; height: auto; margin-top: var(--s-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+  </style>
+</head>
+<body data-root="../" data-lesson="21">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Every service has a maximum throughput. When more work arrives than it can handle, the extra has to go somewhere: into a queue, into memory, or back to the sender. A system without a plan for overload doesn't just slow down; it collapses: queues grow without limit, every request waits longer than the client's timeout, and the server spends all its effort on work nobody is waiting for any more. <strong>Backpressure</strong>, <strong>load shedding</strong> and <strong>graceful degradation</strong> are how you stay useful past 100%.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🍽️</span>
+      <div><span class="title">Analogy: a restaurant on a busy night</span>
+        <p>A good restaurant tells new guests "45-minute wait" or "we're full" at the door (shedding) instead of seating everyone and serving food two hours later to empty tables (wasted work). It stops taking reservations when the kitchen is backed up (backpressure) and switches to a short menu that cooks faster (degradation). Everyone who gets in gets a decent meal.</p>
+      </div>
+    </div>
+
+    <h3>The tools</h3>
+    <ul>
+      <li><strong>Bounded queues</strong>: every queue (thread pool, connection pool, message buffer) needs a maximum. When full, reject quickly instead of growing memory and latency forever.</li>
+      <li><strong>Backpressure</strong>: tell the producer to slow down: a full bounded channel blocks the writer, TCP flow control, HTTP <code>429/503</code> with <code>Retry-After</code>, Kafka consumers simply reading slower, reactive streams' demand signals.</li>
+      <li><strong>Load shedding</strong>: drop work early and cheaply when overloaded: reject when the estimated wait exceeds a target (CoDel-style), when concurrency exceeds a limit, or by priority (shed background jobs before checkout).</li>
+      <li><strong>Deadline propagation</strong>: pass the client's deadline along; servers skip requests whose deadline already passed instead of doing work nobody will receive (gRPC deadlines).</li>
+      <li><strong>Graceful degradation</strong>: serve a cheaper answer: cached or stale data, fewer recommendations, no personalisation, lower image quality, read-only mode.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Goodput, not throughput</span>
+        <p>What matters is <strong>goodput</strong>: responses delivered in time to clients still waiting. A server can be 100% busy with zero goodput if everything it finishes has already timed out. Little's law (L = λ × W) explains why: at fixed throughput, a longer queue means proportionally longer waits.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 220" role="img" aria-label="Incoming requests reach an admission controller. When the estimated wait is low, they enter a bounded queue and are served by workers. When the queue is full or the wait too long, low-priority requests are rejected with 503 immediately, and some are served a degraded cached response.">
+        <g class="node client" transform="translate(16,88)"><rect width="100" height="44" rx="8"/><text x="50" y="17">Clients</text><text class="sub" x="50" y="33">180 req/s</text></g>
+        <g class="node lb" transform="translate(160,80)"><rect width="140" height="60" rx="9"/><text x="70" y="20">Admission</text><text class="sub" x="70" y="37">est. wait &lt; 300 ms?</text><text class="sub" x="70" y="51">priority?</text></g>
+        <path class="edge" d="M116 110 H158" marker-end="url(#sd-arrow)"/>
+        <g class="node queue" transform="translate(350,90)"><rect width="130" height="40" rx="8"/><text x="65" y="15">Bounded queue</text><text class="sub" x="65" y="30">max 100</text></g>
+        <g class="node server" transform="translate(530,90)"><rect width="170" height="40" rx="8"/><text x="85" y="15">Workers</text><text class="sub" x="85" y="30">capacity 100 req/s</text></g>
+        <path class="edge" d="M300 110 H348" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M480 110 H528" marker-end="url(#sd-arrow)"/>
+        <g class="node external" transform="translate(160,170)"><rect width="140" height="36" rx="8"/><text x="70" y="18">503 + Retry-After</text></g>
+        <g class="node cache" transform="translate(350,20)"><rect width="130" height="40" rx="8"/><text x="65" y="15">Degraded answer</text><text class="sub" x="65" y="30">cached / simplified</text></g>
+        <path class="edge bad" d="M230 140 V168" marker-end="url(#sd-arrow-bad)"/>
+        <path class="edge dashed" d="M300 92 L348 48" marker-end="url(#sd-arrow)"/>
+        <text class="label muted" x="530" y="160">Everything admitted is served in time.</text>
+      </svg>
+      <div class="legend" data-items="client lb queue server external cache"></div>
+      <figcaption>Figure 1 — Decide at the door: admit what you can serve in time, degrade some, reject the rest quickly.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>A service with capacity 100 requests/s; clients give up after 2 seconds. Load rises to 180 requests/s for 40 seconds, then returns to normal. Compare overload strategies on goodput, latency and how fast the service recovers.</p>
+
+    <div class="sim" id="bp-sim">
+      <div class="sim-head"><h3>Overload a service</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Overload strategy</span>
+            <select id="bp-mode">
+              <option value="unbounded">Unbounded FIFO queue</option>
+              <option value="bounded">Bounded queue (300), reject when full</option>
+              <option value="deadline">Bounded + skip requests past their deadline</option>
+              <option value="shed" selected>Shed when estimated wait &gt; 300 ms</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">Peak load <output id="bp-peak-out"></output></span><input type="range" id="bp-peak" min="80" max="300" step="10" value="180"></label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="bp-degrade"> Graceful degradation (reads get a cached answer when busy: half the cost)</label>
+          </div>
+        </div>
+        <svg class="bp-svg" id="bp-svg" viewBox="0 0 720 300" role="img" aria-label="Offered load, goodput and latency over two minutes"></svg>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Goodput (served in time)</span><span class="stat-value" id="bp-good">—</span></div>
+          <div class="stat"><span class="stat-label">Wasted work (finished too late)</span><span class="stat-value" id="bp-waste">—</span></div>
+          <div class="stat"><span class="stat-label">Rejected fast</span><span class="stat-value" id="bp-rej">—</span></div>
+          <div class="stat"><span class="stat-label">p99 latency (successful)</span><span class="stat-value" id="bp-p99">—</span></div>
+          <div class="stat"><span class="stat-label">Recovery after load drops</span><span class="stat-value" id="bp-rec">—</span></div>
+        </div>
+        <p class="muted" id="bp-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>An HTTP middleware that bounds concurrency, sheds requests that would wait too long, respects the caller's deadline, and degrades to a cached answer when it's busy.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="shed.go" data-note="A buffered channel is a semaphore: its capacity is the concurrency limit. The queue wait budget keeps latency bounded.">
+        package shed
+
+        import (
+            "net/http"
+            "time"
+        )
+
+        type Limiter struct {
+            slots    chan struct{}  // concurrency limit (e.g. 64 in-flight requests)
+            maxWait  time.Duration  // longest we're willing to queue (e.g. 300 ms)
+            degraded http.Handler   // cheap fallback: cached / simplified response
+        }
+
+        func New(concurrency int, maxWait time.Duration, degraded http.Handler) *Limiter {
+            return &Limiter{slots: make(chan struct{}, concurrency), maxWait: maxWait, degraded: degraded}
+        }
+
+        func (l *Limiter) Wrap(next http.Handler) http.Handler {
+            return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+                // Respect the caller's deadline: no point starting work it won't wait for.
+                if dl, ok := r.Context().Deadline(); ok && time.Until(dl) < 50*time.Millisecond {
+                    http.Error(w, "deadline too close", http.StatusServiceUnavailable)
+                    return
+                }
+                timer := time.NewTimer(l.maxWait)
+                defer timer.Stop()
+                select {
+                case l.slots <- struct{}{}: // admitted
+                    defer func() { <-l.slots }()
+                    next.ServeHTTP(w, r)
+                case <-timer.C: // waited too long: degrade or shed
+                    if l.degraded != nil && r.Method == http.MethodGet {
+                        l.degraded.ServeHTTP(w, r)
+                        return
+                    }
+                    w.Header().Set("Retry-After", "2")
+                    http.Error(w, "overloaded, try again shortly", http.StatusServiceUnavailable)
+                case <-r.Context().Done(): // client gave up while queued
+                    return
+                }
+            })
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="BoundedExecutor.java" data-note="A ThreadPoolExecutor with a bounded queue and a rejection policy is backpressure built in. Never use an unbounded LinkedBlockingQueue for request handling.">
+        import java.util.concurrent.*;
+
+        public final class BoundedExecutor {
+            private final ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                32, 32,                                   // fixed number of workers
+                0L, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(100),            // BOUNDED queue
+                new ThreadPoolExecutor.AbortPolicy());    // full → RejectedExecutionException (fast fail)
+
+            public <T> CompletableFuture<T> submit(Callable<T> task, long deadlineEpochMs, Callable<T> degraded) {
+                CompletableFuture<T> result = new CompletableFuture<>();
+                try {
+                    pool.execute(() -> {
+                        if (System.currentTimeMillis() > deadlineEpochMs) {   // expired while queued: skip
+                            result.completeExceptionally(new TimeoutException("deadline passed in queue"));
+                            return;
+                        }
+                        try { result.complete(task.call()); } catch (Exception e) { result.completeExceptionally(e); }
+                    });
+                } catch (RejectedExecutionException full) {
+                    try { result.complete(degraded.call()); }                 // graceful degradation
+                    catch (Exception e) { result.completeExceptionally(new IllegalStateException("overloaded")); }
+                }
+                return result;
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="littles-law.js" data-run>
+        // Little's law: items in system = arrival rate × time in system.
+        // A server doing 100 req/s with a queue of N requests makes each new request wait N / 100 seconds.
+        const capacity = 100, clientTimeout = 2;
+        for (const queue of [10, 100, 200, 500, 2000]) {
+          const wait = queue / capacity;
+          console.log(`queue ${String(queue).padStart(4)} → wait ${wait.toFixed(1)} s ${wait > clientTimeout ? '← every request times out before it is served' : ''}`);
+        }
+        console.log('So a queue longer than capacity × timeout (200 here) only stores work nobody will receive.');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Strategy</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Unbounded queue</td><td>Never for request paths (OK for durable job queues with monitoring)</td><td>Anything with client timeouts</td><td>Nothing rejected… at first</td><td>Latency and memory explode; wasted work; slow recovery</td></tr>
+          <tr><td>Bounded queue + reject</td><td>Default for every pool and buffer</td><td>—</td><td>Caps latency and memory</td><td>Some requests rejected; queue size needs tuning</td></tr>
+          <tr><td>Wait-time / CoDel shedding</td><td>Latency-sensitive APIs</td><td>Batch work where waiting is fine</td><td>Keeps latency low regardless of load</td><td>More rejections at peaks</td></tr>
+          <tr><td>Priority shedding</td><td>Mixed critical and background traffic</td><td>All traffic equally important</td><td>Protects checkout over analytics</td><td>Needs request classification</td></tr>
+          <tr><td>Graceful degradation</td><td>Features with cheaper fallbacks (cache, defaults)</td><td>Correctness-critical writes</td><td>More users get something useful</td><td>Stale/simplified answers; fallbacks must be tested</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why is an unbounded queue dangerous?</summary>
+      <div class="answer"><p>Under sustained overload it grows without limit: memory grows until the process dies, and by Little's law waiting time grows with queue length until every request exceeds the client timeout. The server then spends all capacity on requests nobody is waiting for. Bounded queues turn that into fast, honest rejections.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What's the difference between backpressure and load shedding?</summary>
+      <div class="answer"><p>Backpressure slows the producer down (blocking writes, flow control, 429 with Retry-After) so less work is sent. Load shedding drops work that has already arrived when the system can't handle it. Systems use both: backpressure where the producer can wait, shedding where it can't.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you choose a queue size?</summary>
+      <div class="answer"><p>From latency, not memory: max queue ≈ capacity × acceptable wait. At 100 req/s and a 300 ms queueing budget, about 30 items. Larger queues only add latency. Better still, shed based on measured queue wait time, which adapts as capacity changes.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Give examples of graceful degradation.</summary>
+      <div class="answer"><p>Serve cached or slightly stale product data; drop recommendations or personalisation; show counts as "1K+" instead of exact; disable search filters; lower image/video quality; switch to read-only mode during database trouble; queue writes (e.g. comments) to apply later. Each must be designed and tested ahead of time.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Your service takes 10 minutes to recover after a 1-minute traffic spike. Why, and what would you change?</summary>
+      <div class="answer"><p>The spike filled unbounded queues (in the server, the load balancer or client libraries); after it ended, the service kept processing a backlog of requests that had already timed out, so new requests also waited too long, often with retries adding load (lesson 23). Fix: bounded queues sized by latency, deadline propagation to drop expired work, wait-time based shedding (CoDel or LIFO under overload), retry budgets in clients, and degradation paths.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-21"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Every queue needs a bound; size it by acceptable wait, not memory.</li>
+      <li>Reject early and cheaply when overloaded; work finished after the client gave up is waste.</li>
+      <li>Propagate deadlines so servers skip expired work.</li>
+      <li>Degrade gracefully: a cheaper answer beats no answer.</li>
+      <li>Measure goodput and recovery time, not just throughput.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Overload a service (120 s, 10 ms ticks, one request at a time)
+     ------------------------------------------------------------------------
+     Arrivals: Poisson. 60 req/s, ramp to the peak at 20–30 s, peak until
+     70 s, then back to 60 req/s. Server: 100 units of work per second; a
+     normal request costs 1 unit, a degraded one 0.5 (reads only, 70%).
+       unbounded → queue everything, serve FIFO, even if expired
+       bounded   → queue max 300, reject arrivals when full
+       deadline  → bounded, and drop queued requests older than 2 s
+       shed      → reject on arrival if estimated wait (queue / capacity)
+                   > 300 ms
+     Degradation: when estimated wait > 200 ms, reads are served at 0.5 cost.
+     Goodput = finished within the 2 s client timeout.
+     ======================================================================== */
+  var DUR = 120, DT = 0.01, CAP = 100, TIMEOUT = 2;
+  function $(id) { return document.getElementById(id); }
+  function rate(t, peak) {
+    if (t < 20) return 60;
+    if (t < 30) return 60 + (peak - 60) * (t - 20) / 10;
+    if (t < 70) return peak;
+    return 60;
+  }
+
+  function simulate(mode, peak, degrade) {
+    var rng = SD.rng(31), q = [], credit = 0, nextArr = rng.exp(60);
+    var sec = [], cur = null, good = 0, waste = 0, rej = 0, total = 0, lats = [];
+    function bucket(t) { var s = Math.floor(t); while (sec.length <= s) sec.push({ offered: 0, good: 0, late: 0, rej: 0, latSum: 0, latN: 0 }); return sec[s]; }
+    for (var t = 0; t < DUR; t += DT) {
+      while (nextArr <= t) {
+        total++; var b = bucket(nextArr); b.offered++;
+        var estWait = q.length / CAP;
+        var admit = true;
+        if ((mode === 'bounded' || mode === 'deadline') && q.length >= 300) admit = false;
+        if (mode === 'shed' && estWait > 0.3) admit = false;
+        if (admit) q.push({ at: nextArr, deg: degrade && estWait > 0.2 && rng.chance(0.7) }); else { rej++; b.rej++; }
+        nextArr += rng.exp(rate(nextArr, peak));
+      }
+      credit = Math.min(credit + CAP * DT, 2);
+      while (q.length) {
+        var head = q[0];
+        if (mode === 'deadline' && t - head.at > TIMEOUT) { q.shift(); var bb = bucket(t); bb.late++; waste += 0; continue; } // dropped cheaply, counted as timed out
+        var cost = head.deg ? 0.5 : 1;
+        if (credit < cost) break;
+        credit -= cost; q.shift();
+        var lat = t - head.at, bk = bucket(t);
+        if (lat <= TIMEOUT) { good++; bk.good++; bk.latSum += lat; bk.latN++; lats.push(lat); }
+        else { waste++; bk.late++; }
+      }
+    }
+    lats.sort(function (a, b2) { return a - b2; });
+    var rec = null;
+    for (var s = 70; s < sec.length; s++) { if (sec[s].latN && sec[s].latSum / sec[s].latN < 0.5 && sec[s].late === 0) { rec = s - 70; break; } }
+    return { sec: sec, good: good, waste: waste, rej: rej, total: total, p99: lats.length ? lats[Math.floor(lats.length * 0.99)] : 0, rec: rec, timedOutInQueue: sec.reduce(function (a, x) { return a + x.late; }, 0) - waste };
+  }
+
+  function render() {
+    var mode = $('bp-mode').value, peak = +$('bp-peak').value, degrade = $('bp-degrade').checked;
+    $('bp-peak-out').textContent = peak + ' req/s';
+    var r = simulate(mode, peak, degrade);
+    var W = 720, L = 50, R = 50, s = '';
+    var x = function (t) { return L + (W - L - R) * t / DUR; };
+    // panel 1: offered vs goodput (req/s)
+    var T1 = 14, H1 = 170, maxR = Math.max(peak, 120) * 1.1, y1 = function (v) { return T1 + (H1 - T1) * (1 - v / maxR); };
+    [0, 0.5, 1].forEach(function (g) { s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y1(maxR * g) + '" y2="' + y1(maxR * g) + '" stroke="var(--border)"/><text x="' + (L - 6) + '" y="' + (y1(maxR * g) + 4) + '" text-anchor="end" font-size="10" fill="var(--text-3)">' + Math.round(maxR * g) + '</text>'; });
+    s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y1(CAP) + '" y2="' + y1(CAP) + '" stroke="var(--text-3)" stroke-dasharray="4 4"/><text x="' + (W - R + 4) + '" y="' + (y1(CAP) + 4) + '" font-size="10" fill="var(--text-3)">capacity</text>';
+    var off = [], gp = [];
+    r.sec.forEach(function (b, i) { off.push(x(i + 0.5).toFixed(1) + ',' + y1(b.offered).toFixed(1)); gp.push(x(i + 0.5).toFixed(1) + ',' + y1(b.good).toFixed(1)); });
+    s += '<polyline points="' + off.join(' ') + '" fill="none" stroke="var(--c-client)" stroke-width="1.6"/><polyline points="' + gp.join(' ') + '" fill="none" stroke="var(--ok)" stroke-width="2.4"/>';
+    s += '<g font-size="11"><text x="' + (L + 6) + '" y="' + (T1 + 12) + '" fill="var(--c-client)">— offered req/s</text><text x="' + (L + 120) + '" y="' + (T1 + 12) + '" fill="var(--ok)">— goodput (in time)</text></g>';
+    // panel 2: average latency of successes + timeouts
+    var T2 = 190, H2 = 280, maxL = TIMEOUT * 1.15, y2 = function (v) { return T2 + (H2 - T2) * (1 - Math.min(v, maxL) / maxL); };
+    s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y2(TIMEOUT) + '" y2="' + y2(TIMEOUT) + '" stroke="var(--bad)" stroke-dasharray="4 4"/><text x="' + (W - R + 4) + '" y="' + (y2(TIMEOUT) + 4) + '" font-size="10" fill="var(--bad)">timeout</text>';
+    s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y2(0) + '" y2="' + y2(0) + '" stroke="var(--border)"/>';
+    r.sec.forEach(function (b, i) { if (b.late) s += '<rect x="' + x(i) + '" y="' + T2 + '" width="' + (x(i + 1) - x(i)) + '" height="' + (H2 - T2) + '" fill="var(--bad)" opacity="' + Math.min(0.35, b.late / 150) + '"/>'; });
+    var lp = []; r.sec.forEach(function (b, i) { if (b.latN) lp.push(x(i + 0.5).toFixed(1) + ',' + y2(b.latSum / b.latN).toFixed(1)); });
+    s += '<polyline points="' + lp.join(' ') + '" fill="none" stroke="var(--c-queue)" stroke-width="2"/>';
+    s += '<text x="' + (L + 6) + '" y="' + (T2 + 12) + '" font-size="11" fill="var(--c-queue)">— avg latency of successful requests</text><text x="' + (L + 250) + '" y="' + (T2 + 12) + '" font-size="11" fill="var(--bad)">▮ requests timing out</text>';
+    for (var m = 0; m <= DUR; m += 20) s += '<text x="' + x(m) + '" y="' + (H2 + 14) + '" text-anchor="middle" font-size="10" fill="var(--text-3)">' + m + ' s</text>';
+    $('bp-svg').setAttribute('viewBox', '0 0 720 300');
+    $('bp-svg').innerHTML = s;
+
+    SD.setStat('bp-good', SD.fmt.pct(r.good / r.total, 0), r.good / r.total > 0.6 ? 'ok' : r.good / r.total > 0.4 ? 'warn' : 'bad');
+    SD.setStat('bp-waste', SD.fmt.int(r.waste), r.waste > 500 ? 'bad' : r.waste ? 'warn' : 'ok');
+    SD.setStat('bp-rej', SD.fmt.int(r.rej));
+    SD.setStat('bp-p99', SD.fmt.ms(r.p99 * 1000), r.p99 > 1.5 ? 'bad' : r.p99 > 0.5 ? 'warn' : 'ok');
+    SD.setStat('bp-rec', r.rec === null ? 'not within 50 s' : r.rec + ' s', r.rec === null || r.rec > 20 ? 'bad' : r.rec > 3 ? 'warn' : 'ok');
+
+    var notes = [];
+    if (mode === 'unbounded' && peak > CAP) notes.push('The queue grows the whole peak. Soon every request waits longer than 2 s: the server is 100% busy but almost nothing it finishes is still wanted, and it keeps working through dead requests long after the load drops.');
+    if (mode === 'bounded') notes.push('A bound of 300 protects memory, but 300 queued requests mean ~3 s of waiting: longer than the client timeout, so much of the admitted work is still wasted. Size queues by acceptable wait (100 req/s × 0.3 s ≈ 30), not by memory.');
+    if (mode === 'deadline') notes.push('Same oversized queue, but expired requests are dropped instead of processed, so capacity goes to requests that can still succeed. Latency is still high, though.');
+    if (mode === 'shed') notes.push('Rejecting when the wait would exceed 300 ms keeps latency low for everyone admitted, and the service is healthy the moment load drops.');
+    if (degrade) notes.push('Cheaper degraded answers stretch capacity: more requests get something useful during the peak.');
+    if (peak <= CAP) notes.push('Below capacity all strategies behave the same: overload protection only matters past 100%.');
+    $('bp-note').textContent = notes.join(' ');
+  }
+
+  ['bp-mode', 'bp-peak', 'bp-degrade'].forEach(function (id) { $(id).addEventListener('input', render); });
+  render();
+
+  SD.quiz('#quiz-21', {
+    questions: [
+      { q: 'A server handles 100 req/s and its queue holds 500 requests. With a 2 s client timeout, what happens to new requests?', options: ['Served in 0.5 s', 'They wait ~5 s and time out before being served', 'Rejected', 'Served first'], answer: 1, explain: 'Little\'s law: 500 / 100 = 5 s of waiting.' },
+      { q: 'What does "goodput" measure?', options: ['CPU usage', 'Responses delivered in time to clients still waiting', 'Total requests processed', 'Network bandwidth'], answer: 1, explain: 'Work finished after the client gave up doesn\'t count.' },
+      { q: 'How should you size a request queue?', options: ['As large as memory allows', 'Capacity × acceptable waiting time', 'Always 1,000', 'Unbounded'], answer: 1, explain: 'Queue length translates directly into latency.' },
+      { q: 'Which is an example of graceful degradation?', options: ['Crashing quickly', 'Serving cached product data without personalised recommendations when overloaded', 'Retrying every request 5 times', 'Disabling monitoring'], answer: 1, explain: 'A cheaper, slightly worse answer instead of an error.' }
+    ]
+  });
+});
+</script>
+</body>
+</html>

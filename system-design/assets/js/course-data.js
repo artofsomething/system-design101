@@ -161,7 +161,7 @@ window.SD_COURSE = {
       number: 4,
       title: 'Dynamic Systems',
       blurb: 'Systems that adapt under load and failure — and the feedback loops that can make things worse.',
-      ready: false,
+      ready: true,
       lessons: [
         {
           id: '20', slug: 'autoscaling', minutes: 35,
@@ -200,7 +200,7 @@ window.SD_COURSE = {
       number: 5,
       title: 'Case Studies',
       blurb: 'End-to-end designs, each evolved from 1K → 1M → 100M users.',
-      ready: false,
+      ready: true,
       lessons: [
         {
           id: '25', slug: 'url-shortener', minutes: 45,
