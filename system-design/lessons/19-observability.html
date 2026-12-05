@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>19 · Observability: Logs, Metrics, Traces, SLIs/SLOs/SLAs — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .trace-svg, .budget-svg { display: block; width: 100%; height: auto; margin-top: var(--s-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+    .alert-table td { font-size: var(--fs-sm); }
+  </style>
+</head>
+<body data-root="../" data-lesson="19">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>In a system of many services (lessons 15–16), "it's slow" can mean a hundred different things. <strong>Observability</strong> is being able to answer <em>new</em> questions about what your system is doing from the data it emits, without shipping new code. Monitoring tells you <em>that</em> something is wrong; observability helps you find <em>why</em>. And <strong>SLOs</strong> turn "how reliable should we be?" into a number that drives decisions.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🩺</span>
+      <div><span class="title">Analogy: a hospital patient</span>
+        <p>Metrics are the vital signs on the monitor (heart rate, temperature): cheap, constant, great for alarms. Logs are the nurse's notes: detailed events in words. A trace is following one blood sample through every lab and machine to see where it waited. The SLO is the doctor's target ("temperature under 38 °C 99% of the time"), and the error budget is how much leeway is left before you must intervene.</p>
+      </div>
+    </div>
+
+    <h3>The three pillars</h3>
+    <ul>
+      <li><strong>Metrics</strong>: numbers over time (counters, gauges, histograms) with a few labels. Cheap to store, perfect for dashboards and alerts. Use <strong>RED</strong> for services (Rate, Errors, Duration) and <strong>USE</strong> for resources (Utilisation, Saturation, Errors). Beware high-cardinality labels like user id.</li>
+      <li><strong>Logs</strong>: structured events (JSON with fields such as request id, user id, error). Detailed but expensive at volume; sample debug logs, keep errors.</li>
+      <li><strong>Traces</strong>: one request's journey as a tree of timed <em>spans</em> across services, linked by a trace id propagated in headers (W3C <code>traceparent</code>). Show where time goes and which dependency failed. Usually sampled (head- or tail-based).</li>
+      <li><strong>OpenTelemetry</strong> is the vendor-neutral standard for emitting all three; backends include Prometheus/Grafana, Jaeger/Tempo, Loki, Datadog, Honeycomb.</li>
+    </ul>
+
+    <h3>SLI, SLO, SLA</h3>
+    <ul>
+      <li><strong>SLI</strong> (indicator): a measurement of user experience, e.g. "share of requests that succeed in under 300 ms".</li>
+      <li><strong>SLO</strong> (objective): the target for an SLI over a window, e.g. "99.9% over 30 days". An internal engineering goal.</li>
+      <li><strong>SLA</strong> (agreement): a contract with customers and penalties, set looser than the SLO.</li>
+      <li><strong>Error budget</strong> = 1 − SLO. 99.9% over 30 days allows 43 minutes of full downtime or 0.1% of requests failing. While budget remains, ship features; when it's spent, prioritise reliability.</li>
+      <li><strong>Burn rate</strong>: how fast you're using the budget. Burn rate 1 spends it exactly over the window; 14.4 spends 2% of a 30-day budget in one hour, the classic "page now" threshold.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Alert on symptoms, not causes</span>
+        <p>Page a human when users are affected (SLO burn), not when CPU is at 80%. Cause-based signals belong on dashboards to help diagnosis. Every page should be urgent, actionable and rare.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 240" role="img" aria-label="Services instrumented with OpenTelemetry send metrics, logs and traces to a collector. The collector routes metrics to a time-series database, logs to a log store and traces to a trace store. Dashboards and SLO burn-rate alerts read from them and page the on-call engineer.">
+        <g class="node server" transform="translate(16,30)"><rect width="120" height="40" rx="8"/><text x="60" y="15">Gateway</text><text class="sub" x="60" y="30">OTel SDK</text></g>
+        <g class="node server" transform="translate(16,100)"><rect width="120" height="40" rx="8"/><text x="60" y="15">Orders svc</text><text class="sub" x="60" y="30">OTel SDK</text></g>
+        <g class="node server" transform="translate(16,170)"><rect width="120" height="40" rx="8"/><text x="60" y="15">Payments svc</text><text class="sub" x="60" y="30">OTel SDK</text></g>
+        <g class="node queue" transform="translate(210,92)"><rect width="130" height="56" rx="9"/><text x="65" y="20">OTel collector</text><text class="sub" x="65" y="36">batch · sample</text><text class="sub" x="65" y="49">scrub PII</text></g>
+        <path class="edge" d="M136 50 L208 108" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M136 120 H208" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M136 190 L208 132" marker-end="url(#sd-arrow)"/>
+        <g class="node db" transform="translate(410,20)"><rect width="140" height="40" rx="8"/><text x="70" y="15">Metrics TSDB</text><text class="sub" x="70" y="30">Prometheus / Mimir</text></g>
+        <g class="node db" transform="translate(410,100)"><rect width="140" height="40" rx="8"/><text x="70" y="15">Logs</text><text class="sub" x="70" y="30">Loki / Elastic</text></g>
+        <g class="node db" transform="translate(410,180)"><rect width="140" height="40" rx="8"/><text x="70" y="15">Traces</text><text class="sub" x="70" y="30">Tempo / Jaeger</text></g>
+        <path class="edge" d="M340 110 L408 42" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M340 120 H408" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M340 130 L408 198" marker-end="url(#sd-arrow)"/>
+        <g class="node external" transform="translate(600,60)"><rect width="104" height="40" rx="8"/><text x="52" y="15">Dashboards</text><text class="sub" x="52" y="30">Grafana</text></g>
+        <g class="node external" transform="translate(600,140)"><rect width="104" height="40" rx="8"/><text x="52" y="15">SLO alerts</text><text class="sub" x="52" y="30">→ on-call page</text></g>
+        <path class="edge" d="M550 40 L598 76" marker-end="url(#sd-arrow)"/>
+        <path class="edge accent" d="M550 46 L598 152" marker-end="url(#sd-arrow-accent)"/>
+      </svg>
+      <div class="legend" data-items="server queue db external"></div>
+      <figcaption>Figure 1 — One instrumentation standard, a collector, a store per signal, and alerts based on user-facing SLOs.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p><strong>Part 1: a distributed trace.</strong> A checkout request crosses five services. Introduce a classic performance bug and find it in the waterfall; the critical path (what the user actually waited for) is outlined.</p>
+
+    <div class="sim" id="trace-sim">
+      <div class="sim-head"><h3>Distributed trace waterfall</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Problem</span>
+            <select id="tr-bug">
+              <option value="none">None (healthy request)</option>
+              <option value="index" selected>Inventory query missing an index</option>
+              <option value="n1">N+1 queries in the reviews service</option>
+              <option value="seq">Calls made one after another instead of in parallel</option>
+              <option value="retry">Payment provider timeout + retry</option>
+            </select></label>
+        </div>
+        <svg class="trace-svg" id="tr-svg" viewBox="0 0 720 330" role="img" aria-label="Span waterfall of one request"></svg>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Request duration</span><span class="stat-value" id="tr-total">—</span></div>
+          <div class="stat"><span class="stat-label">Spans</span><span class="stat-value" id="tr-spans">—</span></div>
+          <div class="stat"><span class="stat-label">Slowest span on the critical path</span><span class="stat-value" id="tr-slow" style="font-size: var(--fs-base)">—</span></div>
+        </div>
+        <p class="muted" id="tr-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+      </div>
+    </div>
+
+    <p style="margin-top: var(--s-6)"><strong>Part 2: error budget and burn rate.</strong> Pick an SLO and the current error rate, and see how long the budget lasts and which alert should fire.</p>
+    <div class="sim" id="budget-sim">
+      <div class="sim-head"><h3>Error-budget burn-rate calculator</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">SLO (30-day window)</span>
+            <select id="eb-slo">
+              <option value="0.99">99% (two nines)</option>
+              <option value="0.995">99.5%</option>
+              <option value="0.999" selected>99.9% (three nines)</option>
+              <option value="0.9995">99.95%</option>
+              <option value="0.9999">99.99% (four nines)</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">Current error rate <output id="eb-err-out"></output></span><input type="range" id="eb-err" min="0" max="12" value="6"></label>
+          <label class="ctl"><span class="ctl-label">Traffic (requests / s) <output for="eb-rps"></output></span><input type="range" id="eb-rps" min="10" max="5000" step="10" value="500"></label>
+        </div>
+        <svg class="budget-svg" id="eb-svg" viewBox="0 0 720 190" role="img" aria-label="Remaining error budget over 30 days at the current burn rate"></svg>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Budget: full downtime allowed</span><span class="stat-value" id="eb-down">—</span></div>
+          <div class="stat"><span class="stat-label">Budget: failed requests allowed</span><span class="stat-value" id="eb-reqs">—</span></div>
+          <div class="stat"><span class="stat-label">Burn rate</span><span class="stat-value" id="eb-burn">—</span></div>
+          <div class="stat"><span class="stat-label">Budget gone in</span><span class="stat-value" id="eb-left">—</span></div>
+        </div>
+        <div class="table-wrap">
+          <table class="alert-table">
+            <thead><tr><th>Multi-window alert (Google SRE)</th><th>Burn rate threshold</th><th>Budget used when it fires</th><th>Now</th></tr></thead>
+            <tbody id="eb-alerts"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Instrumenting a handler with OpenTelemetry: a span per operation (with attributes and errors recorded) and a latency histogram for RED metrics. Context propagation links spans across services automatically when you use instrumented HTTP clients.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="checkout.go" data-note="go.opentelemetry.io/otel. Wrap http handlers/clients with otelhttp so traceparent headers propagate.">
+        package checkout
+
+        import (
+            "context"
+            "net/http"
+            "time"
+
+            "go.opentelemetry.io/otel"
+            "go.opentelemetry.io/otel/attribute"
+            "go.opentelemetry.io/otel/codes"
+            "go.opentelemetry.io/otel/metric"
+        )
+
+        var (
+            tracer   = otel.Tracer("checkout")
+            meter    = otel.Meter("checkout")
+            duration metric.Float64Histogram
+        )
+
+        func init() {
+            duration, _ = meter.Float64Histogram("http.server.duration", metric.WithUnit("ms"))
+        }
+
+        func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
+            start := time.Now()
+            ctx, span := tracer.Start(r.Context(), "checkout")
+            defer span.End()
+
+            status := "ok"
+            defer func() { // RED: rate & duration from the histogram, errors from the status label
+                duration.Record(ctx, float64(time.Since(start).Milliseconds()),
+                    metric.WithAttributes(attribute.String("route", "/checkout"), attribute.String("status", status)))
+            }()
+
+            cartID := r.URL.Query().Get("cart")
+            span.SetAttributes(attribute.String("cart.id", cartID)) // never put PII like emails here
+
+            if err := h.reserveStock(ctx, cartID); err != nil {
+                span.RecordError(err)
+                span.SetStatus(codes.Error, "reserve stock failed")
+                status = "error"
+                http.Error(w, "try again", http.StatusServiceUnavailable)
+                return
+            }
+            // ... payment, order creation: each makes child spans via ctx ...
+        }
+
+        func (h *Handler) reserveStock(ctx context.Context, cartID string) error {
+            ctx, span := tracer.Start(ctx, "inventory.reserve")
+            defer span.End()
+            return h.inventory.Reserve(ctx, cartID) // instrumented client propagates the trace
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="CheckoutController.java" data-note="Micrometer for metrics (Prometheus registry) + OpenTelemetry API for spans. Spring Boot can auto-instrument most of this.">
+        import io.micrometer.core.instrument.MeterRegistry;
+        import io.micrometer.core.instrument.Timer;
+        import io.opentelemetry.api.trace.Span;
+        import io.opentelemetry.api.trace.StatusCode;
+        import io.opentelemetry.api.trace.Tracer;
+        import io.opentelemetry.context.Scope;
+
+        public class CheckoutController {
+            private final Tracer tracer;
+            private final MeterRegistry registry;
+            private final InventoryClient inventory;
+
+            public CheckoutController(Tracer tracer, MeterRegistry registry, InventoryClient inventory) {
+                this.tracer = tracer; this.registry = registry; this.inventory = inventory;
+            }
+
+            public Response checkout(String cartId) {
+                Timer.Sample sample = Timer.start(registry);
+                Span span = tracer.spanBuilder("checkout").startSpan();
+                String status = "ok";
+                try (Scope ignored = span.makeCurrent()) {             // child spans attach to this one
+                    span.setAttribute("cart.id", cartId);
+                    inventory.reserve(cartId);
+                    return Response.ok();
+                } catch (RuntimeException e) {
+                    status = "error";
+                    span.recordException(e);
+                    span.setStatus(StatusCode.ERROR);
+                    throw e;
+                } finally {
+                    span.end();
+                    sample.stop(Timer.builder("http.server.duration")
+                        .tag("route", "/checkout").tag("status", status)
+                        .publishPercentileHistogram()                     // enables p95/p99 in Prometheus
+                        .register(registry));
+                }
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="error-budget.js" data-run>
+        // Error budget math for a 30-day window.
+        const WINDOW_MIN = 30 * 24 * 60;
+        for (const slo of [0.99, 0.999, 0.9999]) {
+          const budget = 1 - slo;
+          console.log(`SLO ${(slo * 100).toFixed(2)}% → ${(WINDOW_MIN * budget).toFixed(1)} min of downtime per 30 days`);
+        }
+        // Burn rate: observed error rate ÷ budget. 14.4 means 2% of the monthly budget is gone in 1 hour.
+        const slo = 0.999, errorRate = 0.0144;
+        const burn = errorRate / (1 - slo);
+        console.log(`error rate ${(errorRate * 100).toFixed(2)}% at SLO 99.9% → burn rate ${burn.toFixed(1)}; budget gone in ${(30 * 24 / burn).toFixed(1)} hours`);
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Signal / choice</th><th>Use for</th><th>Avoid</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Metrics</td><td>Alerts, dashboards, trends, SLIs</td><td>Per-user or per-request labels</td><td>Cheap, fast queries, long retention</td><td>Aggregated: no per-request detail</td></tr>
+          <tr><td>Logs</td><td>Debugging details, audit trails</td><td>Logging every request at debug level</td><td>Rich context, flexible</td><td>Expensive at volume, slow to query</td></tr>
+          <tr><td>Traces</td><td>Latency analysis across services, dependency failures</td><td>100% sampling at high traffic</td><td>Shows exactly where time goes</td><td>Sampling may miss rare problems; instrumentation effort</td></tr>
+          <tr><td>Tail-based sampling</td><td>Keeping slow and failed traces</td><td>Very small teams</td><td>Keeps the interesting traces</td><td>Collector must buffer whole traces</td></tr>
+          <tr><td>Tight SLO (99.99%)</td><td>Payments, auth, core APIs</td><td>Internal tools, batch jobs</td><td>High user trust</td><td>4 min/month budget: slows releases, costly redundancy</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What's the difference between an SLI, an SLO and an SLA?</summary>
+      <div class="answer"><p>An SLI is a measured indicator (e.g. % of requests under 300 ms and successful). An SLO is the target for that indicator over a window (99.9% over 30 days). An SLA is a customer contract with consequences, usually looser than the SLO so you're warned before breaching it.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What are RED and USE metrics?</summary>
+      <div class="answer"><p>RED for request-driven services: Rate (requests/s), Errors (failed requests/s), Duration (latency distribution). USE for resources like CPU, disks, queues: Utilisation, Saturation (queued work), Errors. Together they cover "are users OK?" and "are machines OK?".</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> p99 latency doubled after a deploy. How do you investigate?</summary>
+      <div class="answer"><p>Confirm with metrics per version/instance/route (is it one endpoint, one zone, all traffic?). Pull exemplar or tail-sampled traces of slow requests and look at the critical path: a new query, missing index, N+1, extra sequential call, retries, lock contention. Correlate with logs by trace id. Compare with the previous version's traces. Roll back if the SLO is burning fast, then fix.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What is an error budget used for?</summary>
+      <div class="answer"><p>It's the allowed unreliability (1 − SLO). It aligns product and engineering: while budget remains, teams can take risks and ship; when it's exhausted, they freeze risky changes and invest in reliability. Burn-rate alerts based on it page only when users are meaningfully affected.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Design alerting for a 99.9% availability SLO.</summary>
+      <div class="answer"><p>Multi-window, multi-burn-rate alerts: page if the burn rate is above 14.4 over the last hour and above 14.4 over the last 5 minutes (fast burn, 2% budget in 1 h); page if above 6 over 6 hours and 30 minutes (5% budget); open a ticket if above 1 over 3 days. The short window makes alerts reset quickly after recovery. Base the SLI on load balancer or client-side measurements, exclude invalid requests, and review SLOs quarterly.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-19"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Metrics for alerting and trends, logs for detail, traces for where time goes across services.</li>
+      <li>Instrument with OpenTelemetry and propagate trace context through every call.</li>
+      <li>RED for services, USE for resources; keep metric labels low-cardinality.</li>
+      <li>SLOs define reliability targets; the error budget is the leeway to take risks.</li>
+      <li>Page on fast SLO burn (symptoms), not on CPU graphs (causes).</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  function $(id) { return document.getElementById(id); }
+
+  /* ========================================================================
+     Part 1 — trace waterfall
+     ------------------------------------------------------------------------
+     A span tree is built from a template; children run sequentially or in
+     parallel. Durations are fixed so bugs are easy to compare. Each span's
+     start = parent's start (+ previous sibling end if sequential). The
+     critical path follows, at each level, the child that ends last.
+     ======================================================================== */
+  var COLORS = { gateway: 'var(--c-lb)', checkout: 'var(--c-server)', inventory: 'var(--c-cache)', reviews: 'var(--c-external)', payment: 'var(--c-queue)', db: 'var(--c-db)' };
+
+  function buildTree(bug) {
+    function S(name, svc, self, kids, par) { return { name: name, svc: svc, self: self, kids: kids || [], par: !!par }; }
+    var reviewsKids = bug === 'n1'
+      ? [S('SELECT reviews', 'db', 4)].concat(Array.from({ length: 20 }, function (_, i) { return S('SELECT author #' + (i + 1), 'db', 3); }))
+      : [S('SELECT reviews JOIN authors', 'db', 9)];
+    var inventoryQuery = bug === 'index' ? S('SELECT stock (full scan!)', 'db', 420) : S('SELECT stock', 'db', 6);
+    var paymentKids = bug === 'retry'
+      ? [S('POST provider (timeout)', 'payment', 1000), S('POST provider (retry)', 'payment', 180)]
+      : [S('POST provider', 'payment', 180)];
+    var fanout = [
+      S('inventory.reserve', 'inventory', 3, [inventoryQuery, S('UPDATE reservation', 'db', 5)]),
+      S('reviews.top', 'reviews', 2, reviewsKids),
+      S('pricing.quote', 'checkout', 12, [S('GET price cache', 'db', 2)])
+    ];
+    return S('POST /checkout', 'gateway', 4, [
+      S('auth.verify', 'gateway', 6),
+      S('checkout.prepare', 'checkout', 3, fanout, bug !== 'seq'),
+      S('payment.charge', 'payment', 5, paymentKids),
+      S('INSERT order', 'db', 8)
+    ]);
+  }
+
+  function layout(node, start, depth, rows) {
+    node.start = start; node.depth = depth; rows.push(node);
+    var t = start + node.self / 2, end = t;
+    if (node.par) {
+      node.kids.forEach(function (k) { var e = layout(k, t, depth + 1, rows); end = Math.max(end, e); });
+    } else {
+      node.kids.forEach(function (k) { t = layout(k, t, depth + 1, rows); end = t; });
+    }
+    node.end = end + node.self / 2;
+    return node.end;
+  }
+  function critical(node, set) {
+    set.add(node);
+    if (!node.kids.length) return;
+    if (node.par) critical(node.kids.reduce(function (a, b) { return b.end > a.end ? b : a; }), set);
+    else node.kids.forEach(function (k) { critical(k, set); });
+  }
+
+  function renderTrace() {
+    var bug = $('tr-bug').value, root = buildTree(bug), rows = [];
+    layout(root, 0, 0, rows);
+    var crit = new Set(); critical(root, crit);
+    var total = root.end, W = 720, L = 230, R = 14, rowH = Math.min(18, 300 / rows.length), top = 10;
+    var x = function (t) { return L + (W - L - R) * t / total; };
+    var s = '';
+    for (var g = 0; g <= 4; g++) s += '<line x1="' + x(total * g / 4) + '" x2="' + x(total * g / 4) + '" y1="' + top + '" y2="' + (top + rows.length * rowH) + '" stroke="var(--border)"/><text x="' + x(total * g / 4) + '" y="' + (top + rows.length * rowH + 14) + '" text-anchor="middle" font-size="10" fill="var(--text-3)">' + Math.round(total * g / 4) + ' ms</text>';
+    var slowLeaf = null;
+    rows.forEach(function (r, i) {
+      var y = top + i * rowH, h = Math.max(6, rowH - 5), dur = r.end - r.start, isCrit = crit.has(r);
+      if (isCrit && !r.kids.length && (!slowLeaf || dur > slowLeaf.end - slowLeaf.start)) slowLeaf = r;
+      s += '<text x="' + (8 + r.depth * 10) + '" y="' + (y + h / 2 + 4) + '" font-size="' + (rowH < 12 ? 8 : 10) + '" fill="var(--text' + (isCrit ? '' : '-2') + ')">' + r.name + '</text>';
+      s += '<rect x="' + x(r.start) + '" y="' + y + '" width="' + Math.max(1.5, x(r.end) - x(r.start)) + '" height="' + h + '" rx="2" fill="' + COLORS[r.svc] + '" opacity="' + (isCrit ? 0.95 : 0.45) + '"' + (isCrit ? ' stroke="var(--text)" stroke-width="0.8"' : '') + '><title>' + r.name + ': ' + Math.round(dur) + ' ms</title></rect>';
+      if (rowH >= 12 && x(r.end) - x(r.start) > 34) s += '<text x="' + (x(r.end) - 4) + '" y="' + (y + h / 2 + 4) + '" text-anchor="end" font-size="9" fill="#fff">' + Math.round(dur) + '</text>';
+    });
+    var svg = $('tr-svg'); svg.setAttribute('viewBox', '0 0 720 ' + (top + rows.length * rowH + 22)); svg.innerHTML = s;
+    SD.setStat('tr-total', Math.round(total) + ' ms', total > 800 ? 'bad' : total > 350 ? 'warn' : 'ok');
+    SD.setStat('tr-spans', String(rows.length), rows.length > 30 ? 'warn' : null);
+    SD.setStat('tr-slow', slowLeaf ? slowLeaf.name + ' · ' + Math.round(slowLeaf.end - slowLeaf.start) + ' ms' : '—');
+    $('tr-note').textContent = {
+      none: 'A healthy checkout: the parallel fan-out takes as long as its slowest branch, and the payment provider dominates the critical path.',
+      index: 'One database span dwarfs everything else: a missing index turned a lookup into a table scan. Metrics would only show "checkout p99 is up"; the trace points at the exact query.',
+      n1: 'A staircase of tiny identical queries: the classic N+1 pattern (one query per author). Each is fast; together they add up. Fix with a JOIN or a batched IN query.',
+      seq: 'The three preparation calls now run one after another: the waterfall shows them end to end instead of stacked. Nothing is individually slow; the structure is.',
+      retry: 'The payment call timed out after 1 s and was retried. The trace shows both attempts, explaining a 1-second outlier that averages would hide.'
+    }[bug];
+  }
+  $('tr-bug').addEventListener('input', renderTrace);
+  renderTrace();
+
+  /* ========================================================================
+     Part 2 — error budget
+     ------------------------------------------------------------------------
+     budget fraction = 1 − SLO; downtime budget = 30 days × budget.
+     burn rate = error rate ÷ budget; budget lasts window ÷ burn rate.
+     Alert rules (Google SRE workbook, 30-day window):
+       page:   burn ≥ 14.4 over 1 h (2% budget) · burn ≥ 6 over 6 h (5%)
+       ticket: burn ≥ 1 over 3 days (10%)
+     ======================================================================== */
+  var ERR = [0, 0.0001, 0.0002, 0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5];
+  function renderBudget() {
+    var slo = +$('eb-slo').value, err = ERR[+$('eb-err').value], rps = +$('eb-rps').value;
+    $('eb-err-out').textContent = SD.fmt.pct(err, err < 0.001 ? 2 : 1);
+    var budget = 1 - slo, windowMin = 30 * 24 * 60, burn = err / budget;
+    SD.setStat('eb-down', SD.fmt.duration(windowMin * budget * 60));
+    SD.setStat('eb-reqs', SD.fmt.num(rps * windowMin * 60 * budget));
+    SD.setStat('eb-burn', burn.toFixed(burn < 10 ? 2 : 0) + '×', burn >= 14.4 ? 'bad' : burn >= 1 ? 'warn' : 'ok');
+    SD.setStat('eb-left', burn > 0 ? (burn >= 1 ? SD.fmt.duration(windowMin * 60 / burn) : 'never (within 30 days)') : 'never', burn >= 6 ? 'bad' : burn >= 1 ? 'warn' : 'ok');
+
+    var rules = [
+      ['Page: fast burn (1 h window, 5 min confirm)', 14.4, '2% in 1 hour'],
+      ['Page: steady burn (6 h window, 30 min confirm)', 6, '5% in 6 hours'],
+      ['Ticket: slow burn (3 day window)', 1, '10% in 3 days']
+    ];
+    $('eb-alerts').innerHTML = rules.map(function (r) {
+      var firing = burn >= r[1];
+      return '<tr><td>' + r[0] + '</td><td>≥ ' + r[1] + '×</td><td>' + r[2] + '</td><td style="font-weight:650;color:' + (firing ? 'var(--bad)' : 'var(--ok)') + '">' + (firing ? 'FIRING' : 'quiet') + '</td></tr>';
+    }).join('');
+
+    // budget remaining over 30 days at a constant burn rate
+    var W = 720, H = 190, L = 50, R = 14, T = 14, B = 28, s = '';
+    var x = function (d) { return L + (W - L - R) * d / 30; }, y = function (f) { return T + (H - T - B) * (1 - f); };
+    [0, 0.5, 1].forEach(function (f) { s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(f) + '" y2="' + y(f) + '" stroke="var(--border)"/><text x="' + (L - 6) + '" y="' + (y(f) + 4) + '" text-anchor="end" font-size="10" fill="var(--text-3)">' + (f * 100) + '%</text>'; });
+    for (var d = 0; d <= 30; d += 5) s += '<text x="' + x(d) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="10" fill="var(--text-3)">day ' + d + '</text>';
+    var pts = [];
+    for (d = 0; d <= 30; d += 0.25) pts.push(x(d).toFixed(1) + ',' + y(Math.max(0, 1 - burn * d / 30)).toFixed(1));
+    s += '<polyline points="' + pts.join(' ') + '" fill="none" stroke="' + (burn >= 1 ? 'var(--bad)' : 'var(--ok)') + '" stroke-width="2.5"/>';
+    s += '<line x1="' + x(0) + '" y1="' + y(1) + '" x2="' + x(30) + '" y2="' + y(0) + '" stroke="var(--text-3)" stroke-dasharray="4 4"/><text x="' + (x(30) - 4) + '" y="' + (y(0) - 6) + '" text-anchor="end" font-size="10" fill="var(--text-3)">burn rate 1 = budget lasts exactly the window</text>';
+    s += '<text x="' + (L + 6) + '" y="' + (T + 12) + '" font-size="11" fill="var(--text-2)">error budget remaining</text>';
+    $('eb-svg').innerHTML = s;
+  }
+  ['eb-slo', 'eb-err', 'eb-rps'].forEach(function (id) { $(id).addEventListener('input', renderBudget); });
+  renderBudget();
+
+  SD.quiz('#quiz-19', {
+    questions: [
+      { q: 'Which signal best shows where a slow request spent its time across services?', options: ['CPU metrics', 'A distributed trace', 'An uptime check', 'The SLA'], answer: 1, explain: 'Spans show each hop\'s duration and the critical path.' },
+      { q: 'A 99.9% monthly SLO allows roughly how much full downtime per 30 days?', options: ['4 minutes', '43 minutes', '7 hours', '3.6 days'], answer: 1, explain: '0.1% of 43,200 minutes ≈ 43 minutes.' },
+      { q: 'What should page an on-call engineer at 3 a.m.?', options: ['CPU at 85%', 'A fast error-budget burn affecting users', 'A single 500 error', 'Disk at 60%'], answer: 1, explain: 'Alert on user-facing symptoms; keep causes on dashboards.' },
+      { q: 'Why avoid user ids as metric labels?', options: ['Privacy only', 'High cardinality explodes the number of time series and cost', 'Prometheus forbids strings', 'They\'re too short'], answer: 1, explain: 'Each label value creates a new series; use logs/traces for per-user detail.' }
+    ]
+  });
+});
+</script>
+</body>
+</html>

@@ -45,8 +45,8 @@ what is live.
 | 1 | Outline, shared CSS/JS, home page, showcase | ✅ done |
 | 2 | Part 1 – Foundations (01–04) | ✅ done |
 | 3 | Part 2 – Small scale (05–10) | ✅ done |
-| 4 | Part 3 – Large scale (11–19) | next |
-| 5 | Part 4 – Dynamic systems (20–24) | |
+| 4 | Part 3 – Large scale (11–19) | ✅ done |
+| 5 | Part 4 – Dynamic systems (20–24) | next |
 | 6 | Part 5 – Case studies (25–29) | |
 
 ### Mobile System Design 101 (`mobile-system-design/`)

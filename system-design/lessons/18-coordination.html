@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>18 · Distributed IDs, Locks and Consensus (Raft) — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .raft-svg { display: block; width: 100%; height: auto; margin-top: var(--s-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+    .raft-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-3); }
+    .raft-log { font-family: var(--font-mono); font-size: 12px; max-height: 170px; overflow-y: auto; margin-top: var(--s-3); padding: var(--s-2) var(--s-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--code-bg); line-height: 1.6; }
+    .raft-log .ok { color: var(--ok); } .raft-log .bad { color: var(--bad); } .raft-log .warn { color: var(--warn); }
+  </style>
+</head>
+<body data-root="../" data-lesson="18">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Some problems need machines to <strong>agree</strong>: which node is the leader, who holds a lock, what the next id is, what the committed configuration is. With unreliable networks, crashing nodes and no shared clock, agreement is surprisingly hard. This lesson covers three everyday tools, from simple to deep: <strong>unique IDs</strong> without coordination, <strong>locks and leases</strong> done safely, and <strong>consensus</strong> with Raft, the algorithm inside etcd, Consul, CockroachDB and Kafka's KRaft.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🗳️</span>
+      <div><span class="title">Analogy: a committee with a chairperson</span>
+        <p>Five committee members keep identical minutes. One is chair (leader): only the chair proposes new lines, and a line counts once a majority has written it down. If the chair stops sending "still here" notes, someone calls an election for a new term; whoever gets a majority of votes becomes chair. A minority of members cut off in another room can't elect anyone or pass anything, so the minutes can never fork.</p>
+      </div>
+    </div>
+
+    <h3>1. Distributed IDs</h3>
+    <ul>
+      <li><strong>Auto-increment</strong> in one database: simple, ordered, but a single point and leaks business volume.</li>
+      <li><strong>UUIDv4</strong>: random 128 bits, no coordination, but random order hurts B-tree index locality. <strong>UUIDv7</strong>/ULID put a timestamp first: unique and roughly time-sorted.</li>
+      <li><strong>Snowflake</strong> (64 bits): 41 bits of milliseconds + 10 bits worker id + 12 bits sequence → 4,096 ids per ms per worker, sortable, fits in a <code>BIGINT</code>. Needs unique worker ids and care with clocks going backwards.</li>
+    </ul>
+
+    <h3>2. Locks, leases and fencing</h3>
+    <ul>
+      <li>A distributed lock is really a <strong>lease</strong>: "you own this for 10 s" (Redis <code>SET key token NX PX 10000</code>, etcd lease, ZooKeeper ephemeral node).</li>
+      <li>Danger: the holder pauses (GC, slow disk), the lease expires, someone else takes it, and the first one wakes up and writes anyway. Two writers.</li>
+      <li><strong>Fencing tokens</strong>: every lease grant comes with an increasing number; the storage rejects writes with a token lower than the highest it has seen. Coordination services (etcd revisions, ZooKeeper zxids) provide these.</li>
+    </ul>
+
+    <h3>3. Consensus with Raft</h3>
+    <ul>
+      <li>Nodes are <em>followers</em>, <em>candidates</em> or the <em>leader</em>. Time is divided into <strong>terms</strong>; each term has at most one leader.</li>
+      <li><strong>Election</strong>: a follower that hears nothing for a random timeout (e.g. 150–300 ms) becomes a candidate, increments the term and asks for votes. A majority makes it leader. Random timeouts make split votes rare.</li>
+      <li><strong>Log replication</strong>: clients send commands to the leader, which appends them and sends them to followers. An entry is <strong>committed</strong> once stored on a majority; then it's applied to the state machine and can never be lost.</li>
+      <li><strong>Safety</strong>: a node only votes for candidates whose log is at least as up to date as its own, so a new leader always has every committed entry.</li>
+      <li>Majorities mean 3 nodes tolerate 1 failure, 5 tolerate 2. Even numbers add cost without extra tolerance.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Don't implement consensus yourself</span>
+        <p>Use etcd, ZooKeeper, Consul or a database with built-in consensus for leader election, locks and configuration. Understanding Raft helps you size clusters, read their failure modes and reason about latency (every committed write needs a majority round trip).</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 240" role="img" aria-label="Raft log replication: a client sends a command to the leader. The leader appends it to its log and sends AppendEntries to four followers. When two followers acknowledge, three of five nodes have the entry, a majority, so the leader commits it and replies to the client.">
+        <g class="node client" transform="translate(16,96)"><rect width="100" height="44" rx="8"/><text x="50" y="17">Client</text><text class="sub" x="50" y="33">SET x = 5</text></g>
+        <g class="node server" transform="translate(190,86)"><rect width="140" height="64" rx="10"/><text x="70" y="20">Leader (term 4)</text><text class="sub" x="70" y="38">log: … 41 42 [43]</text><text class="sub" x="70" y="52">commit when 3/5</text></g>
+        <path class="edge" d="M116 118 H188" marker-end="url(#sd-arrow)"/>
+        <g class="node server" transform="translate(440,10)"><rect width="150" height="40" rx="8"/><text x="75" y="15">Follower B</text><text class="sub" x="75" y="30">ack 43 ✓</text></g>
+        <g class="node server" transform="translate(440,62)"><rect width="150" height="40" rx="8"/><text x="75" y="15">Follower C</text><text class="sub" x="75" y="30">ack 43 ✓</text></g>
+        <g class="node server" transform="translate(440,114)"><rect width="150" height="40" rx="8"/><text x="75" y="15">Follower D</text><text class="sub" x="75" y="30">slow…</text></g>
+        <g class="node external" transform="translate(440,166)"><rect width="150" height="40" rx="8"/><text x="75" y="15">Follower E</text><text class="sub" x="75" y="30">down ✗</text></g>
+        <path class="edge" d="M330 104 L438 30" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M330 112 L438 82" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M330 124 L438 134" marker-end="url(#sd-arrow)"/>
+        <path class="edge bad dashed" d="M330 134 L438 186" marker-end="url(#sd-arrow-bad)"/>
+        <text class="edge-label" x="384" y="58">AppendEntries</text>
+        <text class="label" x="610" y="80" fill="var(--ok)">3 of 5 → committed</text>
+        <path class="edge accent dashed" d="M190 130 C 160 170, 130 160, 116 136" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="150" y="182">OK</text>
+      </svg>
+      <div class="legend" data-items="client server external"></div>
+      <figcaption>Figure 1 — An entry is committed as soon as a majority stores it; slow or dead minorities don't block progress.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>A five-node Raft cluster running in slow motion. Dots are messages: <span style="color: var(--warn)">●</span> votes, <span style="color: var(--text-3)">●</span> heartbeats, <span style="color: var(--c-client)">●</span> log entries. Kill the leader, write through different nodes, and split the network.</p>
+
+    <div class="sim" id="raft-sim">
+      <div class="sim-head"><h3>Raft cluster</h3><span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="raft-step">+1 s</button>
+        <button type="button" class="btn btn-sm btn-primary" id="raft-play">⏸ Pause</button></div>
+      <div class="sim-body">
+        <div class="raft-actions">
+          <button type="button" class="btn btn-sm" id="raft-kill">✗ Kill the leader</button>
+          <button type="button" class="btn btn-sm" id="raft-revive">↺ Restart dead nodes</button>
+          <button type="button" class="btn btn-sm btn-primary" id="raft-wa">Client write via A</button>
+          <button type="button" class="btn btn-sm btn-primary" id="raft-wd">Client write via D</button>
+          <label class="check" style="margin-left: var(--s-2)"><input type="checkbox" id="raft-part"> Partition {A, B} | {C, D, E}</label>
+          <label class="ctl" style="min-width: 160px"><span class="ctl-label">Speed</span>
+            <select id="raft-speed"><option value="0.15">Slow</option><option value="0.35" selected>Normal</option><option value="1">Real time</option></select></label>
+        </div>
+        <svg class="raft-svg" id="raft-svg" viewBox="0 0 720 320" role="img" aria-label="Five Raft nodes, the messages between them and each node's log"></svg>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Leader</span><span class="stat-value" id="raft-leader">—</span></div>
+          <div class="stat"><span class="stat-label">Highest term</span><span class="stat-value" id="raft-term">—</span></div>
+          <div class="stat"><span class="stat-label">Committed entries</span><span class="stat-value" id="raft-commit">—</span></div>
+          <div class="stat"><span class="stat-label">Elections so far</span><span class="stat-value" id="raft-elections">—</span></div>
+        </div>
+        <div class="raft-log" id="raft-log" aria-live="polite"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Two pieces you will actually write: a Snowflake-style ID generator, and a lease-based leader election with a fencing token checked by the storage layer.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="snowflake.go" data-note="Worker ids must be unique (assign from config, a k8s StatefulSet ordinal, or a lease in etcd). Never let the clock move backwards.">
+        package ids
+
+        import (
+            "errors"
+            "sync"
+            "time"
+        )
+
+        const (
+            epoch       = int64(1700000000000) // custom epoch (ms) extends the 41-bit range (~69 years)
+            workerBits  = 10
+            seqBits     = 12
+            maxSeq      = -1 ^ (-1 << seqBits) // 4095
+        )
+
+        type Snowflake struct {
+            mu       sync.Mutex
+            worker   int64
+            lastMs   int64
+            sequence int64
+        }
+
+        func New(worker int64) *Snowflake { return &Snowflake{worker: worker & (1<<workerBits - 1)} }
+
+        // Next returns a unique, roughly time-sorted 64-bit id.
+        func (s *Snowflake) Next() (int64, error) {
+            s.mu.Lock()
+            defer s.mu.Unlock()
+            now := time.Now().UnixMilli()
+            if now < s.lastMs {
+                return 0, errors.New("clock moved backwards: refusing to generate ids") // or wait
+            }
+            if now == s.lastMs {
+                s.sequence = (s.sequence + 1) & maxSeq
+                if s.sequence == 0 { // 4096 ids used this millisecond: wait for the next one
+                    for now <= s.lastMs {
+                        now = time.Now().UnixMilli()
+                    }
+                }
+            } else {
+                s.sequence = 0
+            }
+            s.lastMs = now
+            return (now-epoch)<<(workerBits+seqBits) | s.worker<<seqBits | s.sequence, nil
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="FencedLeader.java" data-note="Pattern only: the lease service (etcd/ZooKeeper) hands out increasing tokens; the storage refuses stale ones. Without the storage check, a paused old leader can still corrupt data.">
+        public final class FencedLeader {
+
+            /** A coordination service: grants a time-limited lease with a monotonically increasing token. */
+            public interface LeaseService {
+                java.util.Optional<Lease> tryAcquire(String name, java.time.Duration ttl);
+            }
+            public record Lease(String name, long fencingToken, java.time.Instant expiresAt) {}
+
+            /** The protected resource must check the token: this is what makes the lock safe. */
+            public static final class Storage {
+                private long highestTokenSeen = -1;
+
+                public synchronized void write(String key, String value, long fencingToken) {
+                    if (fencingToken < highestTokenSeen) {
+                        throw new IllegalStateException("stale leader (token " + fencingToken + " < " + highestTokenSeen + ")");
+                    }
+                    highestTokenSeen = fencingToken;
+                    // ... perform the write ...
+                }
+            }
+
+            private final LeaseService leases;
+            private final Storage storage;
+
+            public FencedLeader(LeaseService leases, Storage storage) { this.leases = leases; this.storage = storage; }
+
+            public void runOnce() {
+                leases.tryAcquire("report-job", java.time.Duration.ofSeconds(10)).ifPresent(lease -> {
+                    // Even if we pause here past the lease (GC!), a newer leader has a higher token,
+                    // so our late write is rejected instead of silently overwriting theirs.
+                    storage.write("daily-report", "generated", lease.fencingToken());
+                });
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="snowflake-decode.js" data-run>
+        // Build and decode a Snowflake id with BigInt (64-bit integers don't fit in a JS number exactly).
+        const EPOCH = 1700000000000n;
+        const make = (ms, worker, seq) => ((BigInt(ms) - EPOCH) << 22n) | (BigInt(worker) << 12n) | BigInt(seq);
+        const decode = (id) => ({
+          time: new Date(Number((id >> 22n) + EPOCH)).toISOString(),
+          worker: Number((id >> 12n) & 1023n),
+          seq: Number(id & 4095n),
+        });
+
+        const now = Date.parse('2026-12-05T10:00:00Z');
+        const ids = [make(now, 7, 0), make(now, 7, 1), make(now + 1, 3, 0)];
+        ids.forEach((id) => console.log(id.toString(), decode(id)));
+        console.log('sorted by id = sorted by time:', ids.every((id, i) => i === 0 || id > ids[i - 1]));
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Tool</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>UUIDv7 / ULID</td><td>Ids generated anywhere (clients, many services)</td><td>You need 64-bit ids</td><td>No coordination, time-sortable</td><td>128 bits; leaks creation time</td></tr>
+          <tr><td>Snowflake</td><td>High-volume 64-bit sortable ids</td><td>You can't guarantee unique worker ids or sane clocks</td><td>Compact, sortable, fast</td><td>Worker id management, clock issues</td></tr>
+          <tr><td>Redis lock (SET NX PX)</td><td>Efficiency locks (avoid duplicate work)</td><td>Correctness depends on mutual exclusion</td><td>Fast, simple</td><td>No safety under pauses/failover without fencing</td></tr>
+          <tr><td>etcd / ZooKeeper lease + fencing</td><td>Leader election, correctness-critical locks</td><td>Very high lock rates</td><td>Consensus-backed, fencing tokens, watches</td><td>Another cluster to run; write latency of a quorum</td></tr>
+          <tr><td>Raft-based database</td><td>Strongly consistent replicated data</td><td>Latency-critical global writes</td><td>No lost commits, automatic failover</td><td>Majority round trip per write; cross-region cost</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How would you generate unique ids across many servers?</summary>
+      <div class="answer"><p>Without coordination: UUIDv4 (random) or UUIDv7/ULID (time-sortable). For compact sortable 64-bit ids: Snowflake (timestamp + worker id + sequence) with unique worker ids. Alternatively, each server reserves id ranges from a central sequence (e.g. blocks of 1,000) to amortise coordination.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why do Raft clusters have an odd number of nodes?</summary>
+      <div class="answer"><p>Progress needs a majority. 3 nodes tolerate 1 failure, 4 nodes also tolerate only 1 (majority is 3), 5 tolerate 2. Adding a node to make it even increases cost and quorum size without increasing fault tolerance.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What's wrong with a Redis lock with a TTL?</summary>
+      <div class="answer"><p>If the holder pauses longer than the TTL (GC, swap, network), the lock expires and another client acquires it; the first resumes and acts as if it still holds it. Redis failover can also lose a lock. For correctness, use fencing tokens checked by the resource, or a consensus system (etcd/ZooKeeper). For mere efficiency (avoid duplicate work), Redis locks are fine.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How does Raft elect a leader?</summary>
+      <div class="answer"><p>Followers expect heartbeats from the leader. If one doesn't hear any within a randomized election timeout, it becomes a candidate, increments its term, votes for itself and requests votes. Each node votes once per term, only for candidates with an up-to-date log. The candidate with a majority becomes leader and starts sending heartbeats; randomized timeouts make split votes rare and resolve them in the next term.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> A network partition isolates the current Raft leader with one follower. What happens to writes?</summary>
+      <div class="answer"><p>The old leader can still accept writes but can't replicate them to a majority, so they never commit and clients don't get success. The majority side times out, elects a new leader with a higher term and continues committing. When the partition heals, the old leader sees the higher term, steps down, and its uncommitted entries are overwritten by the new leader's log. No committed data is lost or forked.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-18"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>UUIDv7/ULID or Snowflake give unique ids without a central bottleneck.</li>
+      <li>Distributed locks are leases; only fencing tokens make them safe for correctness.</li>
+      <li>Raft: random election timeouts, one leader per term, entries commit on a majority.</li>
+      <li>A minority partition can't elect a leader or commit, so the log never forks.</li>
+      <li>Use etcd/ZooKeeper/Consul instead of building consensus yourself.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Raft cluster (simplified but faithful core)
+     ------------------------------------------------------------------------
+     Simulated time in ms, advanced in 5 ms ticks.
+       heartbeat 100 ms · election timeout random 300–600 ms · latency 20–45 ms
+     RequestVote: grant if same term, haven't voted for someone else, and the
+       candidate's log is at least as up to date (last term, then length).
+     AppendEntries: consistency check on (prevIndex, prevTerm); conflicting
+       entries are truncated; follower commit = min(leaderCommit, last index).
+     Leader commits index N when N's term == current term and a majority
+       (including itself) has matchIndex ≥ N.
+     Any message with a higher term turns the receiver into a follower.
+     Messages across the partition or to/from dead nodes are dropped.
+     ======================================================================== */
+  var IDS = ['A', 'B', 'C', 'D', 'E'];
+  var HB = 100, TMIN = 300, TMAX = 600, LMIN = 20, LMAX = 45, MAJ = 3;
+  var nodes, msgs, now, rng, events, elections, partitioned, writeCount;
+  function $(id) { return document.getElementById(id); }
+
+  function init() {
+    rng = SD.rng(2024); now = 0; msgs = []; events = []; elections = 0; partitioned = false; writeCount = 0;
+    $('raft-part').checked = false;
+    nodes = {};
+    IDS.forEach(function (id) {
+      nodes[id] = { id: id, state: 'follower', term: 0, votedFor: null, log: [], commit: -1, alive: true, leader: null, votes: {}, next: {}, match: {}, nextHb: 0, deadline: 0 };
+      resetTimer(nodes[id]);
+    });
+    E('', 'Cluster started: 5 followers, no leader yet.');
+  }
+  function E(cls, text) { events.push('<div class="' + cls + '">' + (now / 1000).toFixed(2).padStart(6, ' ') + 's  ' + text + '</div>'); if (events.length > 80) events.shift(); }
+  function resetTimer(n) { n.deadline = now + rng.range(TMIN, TMAX); }
+  function side(id) { return id === 'A' || id === 'B' ? 0 : 1; }
+  function can(a, b) { return nodes[a].alive && nodes[b].alive && (!partitioned || side(a) === side(b)); }
+  function send(from, to, type, p) { msgs.push({ from: from, to: to, type: type, p: p, sent: now, at: now + rng.range(LMIN, LMAX) }); }
+  function lastTerm(n) { return n.log.length ? n.log[n.log.length - 1].term : 0; }
+
+  function startElection(n) {
+    n.term++; n.state = 'candidate'; n.votedFor = n.id; n.votes = {}; n.votes[n.id] = true; n.leader = null;
+    elections++; resetTimer(n);
+    E('warn', n.id + ' heard no leader → candidate for term ' + n.term + ', asks for votes');
+    IDS.forEach(function (p) { if (p !== n.id) send(n.id, p, 'RV', { term: n.term, lastIndex: n.log.length - 1, lastTerm: lastTerm(n) }); });
+  }
+  function becomeLeader(n) {
+    n.state = 'leader'; n.leader = n.id; n.nextHb = now;
+    IDS.forEach(function (p) { n.next[p] = n.log.length; n.match[p] = -1; });
+    E('ok', n.id + ' won the election: leader for term ' + n.term);
+  }
+  function heartbeat(n) {
+    IDS.forEach(function (p) {
+      if (p === n.id) return;
+      var prev = n.next[p] - 1;
+      send(n.id, p, 'AE', { term: n.term, prevIndex: prev, prevTerm: prev >= 0 && n.log[prev] ? n.log[prev].term : 0, entries: n.log.slice(n.next[p]).map(function (e) { return { term: e.term, cmd: e.cmd }; }), commit: n.commit });
+    });
+    n.nextHb = now + HB;
+  }
+  function advanceCommit(n) {
+    for (var N = n.log.length - 1; N > n.commit; N--) {
+      if (n.log[N].term !== n.term) continue;
+      var count = 1;
+      IDS.forEach(function (p) { if (p !== n.id && n.match[p] >= N) count++; });
+      if (count >= MAJ) {
+        for (var k = n.commit + 1; k <= N; k++) E('ok', n.id + ' committed entry #' + (k + 1) + ' (' + n.log[k].cmd + ') — stored on a majority');
+        n.commit = N; break;
+      }
+    }
+  }
+
+  function receive(m, msg) {
+    var p = msg.p;
+    if (p.term > m.term) {
+      if (m.state === 'leader') E('warn', m.id + ' sees term ' + p.term + ' > ' + m.term + ' → steps down');
+      m.term = p.term; m.state = 'follower'; m.votedFor = null;
+    }
+    if (msg.type === 'RV') {
+      var upToDate = p.lastTerm > lastTerm(m) || (p.lastTerm === lastTerm(m) && p.lastIndex >= m.log.length - 1);
+      var grant = p.term === m.term && (m.votedFor === null || m.votedFor === msg.from) && upToDate;
+      if (grant) { m.votedFor = msg.from; resetTimer(m); }
+      send(m.id, msg.from, 'RVR', { term: m.term, granted: grant });
+    } else if (msg.type === 'RVR') {
+      if (m.state === 'candidate' && p.term === m.term && p.granted) {
+        m.votes[msg.from] = true;
+        if (Object.keys(m.votes).length >= MAJ) becomeLeader(m);
+      }
+    } else if (msg.type === 'AE') {
+      if (p.term < m.term) { send(m.id, msg.from, 'AER', { term: m.term, ok: false, match: -1 }); return; }
+      m.state = 'follower'; m.leader = msg.from; resetTimer(m);
+      if (p.prevIndex >= 0 && (m.log.length <= p.prevIndex || m.log[p.prevIndex].term !== p.prevTerm)) { send(m.id, msg.from, 'AER', { term: m.term, ok: false, match: -1 }); return; }
+      var idx = p.prevIndex + 1;
+      p.entries.forEach(function (e) {
+        if (m.log[idx] && m.log[idx].term !== e.term) { E('warn', m.id + ' drops its uncommitted entries from #' + (idx + 1) + ' (conflict with the leader)'); m.log.length = idx; }
+        if (!m.log[idx]) m.log.push({ term: e.term, cmd: e.cmd });
+        idx++;
+      });
+      if (p.commit > m.commit) m.commit = Math.min(p.commit, m.log.length - 1);
+      send(m.id, msg.from, 'AER', { term: m.term, ok: true, match: p.prevIndex + p.entries.length });
+    } else if (msg.type === 'AER') {
+      if (m.state !== 'leader' || p.term !== m.term) return;
+      if (p.ok) { m.match[msg.from] = Math.max(m.match[msg.from], p.match); m.next[msg.from] = m.match[msg.from] + 1; advanceCommit(m); }
+      else m.next[msg.from] = Math.max(0, m.next[msg.from] - 1);
+    }
+  }
+
+  function tick() {
+    now += 5;
+    var due = msgs.filter(function (m) { return m.at <= now; });
+    msgs = msgs.filter(function (m) { return m.at > now; });
+    due.forEach(function (msg) { if (can(msg.from, msg.to)) receive(nodes[msg.to], msg); });
+    IDS.forEach(function (id) {
+      var n = nodes[id];
+      if (!n.alive) return;
+      if (n.state === 'leader') { if (now >= n.nextHb) heartbeat(n); }
+      else if (now >= n.deadline) startElection(n);
+    });
+  }
+  function advance(ms) { var target = now + ms; while (now < target) tick(); }
+
+  function currentLeader() {
+    var best = null;
+    IDS.forEach(function (id) { var n = nodes[id]; if (n.alive && n.state === 'leader' && (!best || n.term > best.term)) best = n; });
+    return best;
+  }
+
+  function clientWrite(via) {
+    var n = nodes[via];
+    if (!n.alive) { E('bad', 'Client → ' + via + ': node is down'); return render(); }
+    var target = n.state === 'leader' ? n : (n.leader && can(via, n.leader) && nodes[n.leader].state === 'leader' ? nodes[n.leader] : null);
+    if (!target) { E('bad', 'Client → ' + via + ': no reachable leader known, request fails (retry later)'); return render(); }
+    var cmd = 'x=' + (++writeCount);
+    target.log.push({ term: target.term, cmd: cmd });
+    E('', 'Client → ' + via + (target.id !== via ? ' → forwarded to leader ' + target.id : '') + ': append "' + cmd + '" as entry #' + target.log.length + ' (term ' + target.term + ')');
+    render();
+  }
+
+  // ---- rendering ----
+  var POS = {}, CX = 205, CY = 160, RR = 115;
+  IDS.forEach(function (id, i) { var a = -Math.PI / 2 + i * 2 * Math.PI / 5; POS[id] = [CX + RR * Math.cos(a), CY + RR * Math.sin(a)]; });
+  function render() {
+    var s = '';
+    if (partitioned) s += '<line x1="20" y1="215" x2="400" y2="60" stroke="var(--bad)" stroke-width="3" stroke-dasharray="8 6"/><text x="300" y="80" font-size="12" font-weight="650" fill="var(--bad)">partition</text>';
+    msgs.forEach(function (m) {
+      var a = POS[m.from], b = POS[m.to], f = Math.min(1, Math.max(0, (now - m.sent) / (m.at - m.sent)));
+      var col = m.type === 'RV' || m.type === 'RVR' ? 'var(--warn)' : (m.type === 'AE' && m.p.entries.length ? 'var(--c-client)' : 'var(--text-3)');
+      var dropped = !can(m.from, m.to);
+      s += '<circle cx="' + (a[0] + (b[0] - a[0]) * f).toFixed(1) + '" cy="' + (a[1] + (b[1] - a[1]) * f).toFixed(1) + '" r="' + (m.type === 'AE' || m.type === 'RV' ? 4 : 3) + '" fill="' + col + '" opacity="' + (dropped ? 0.2 : 0.9) + '"/>';
+    });
+    IDS.forEach(function (id) {
+      var n = nodes[id], p = POS[id];
+      var fill = !n.alive ? 'var(--bad-soft)' : n.state === 'leader' ? 'color-mix(in srgb, var(--ok) 35%, var(--surface))' : n.state === 'candidate' ? 'color-mix(in srgb, var(--warn) 35%, var(--surface))' : 'var(--surface-2)';
+      var stroke = !n.alive ? 'var(--bad)' : n.state === 'leader' ? 'var(--ok)' : n.state === 'candidate' ? 'var(--warn)' : 'var(--border-strong)';
+      // election timer ring for followers/candidates
+      if (n.alive && n.state !== 'leader') {
+        var frac = Math.max(0, Math.min(1, (n.deadline - now) / TMAX)), circ = 2 * Math.PI * 38;
+        s += '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="38" fill="none" stroke="var(--warn)" stroke-width="2" stroke-dasharray="' + (circ * frac).toFixed(1) + ' ' + circ.toFixed(1) + '" transform="rotate(-90 ' + p[0] + ' ' + p[1] + ')" opacity="0.6"/>';
+      }
+      s += '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="32" fill="' + fill + '" stroke="' + stroke + '" stroke-width="2"' + (n.alive ? '' : ' stroke-dasharray="5 4"') + '/>';
+      s += '<text x="' + p[0] + '" y="' + (p[1] - 4) + '" text-anchor="middle" font-size="15" font-weight="700" fill="var(--text)">' + id + (n.alive ? '' : ' ✗') + '</text>';
+      s += '<text x="' + p[0] + '" y="' + (p[1] + 12) + '" text-anchor="middle" font-size="10" fill="var(--text-2)">' + (n.alive ? n.state : 'down') + ' · T' + n.term + '</text>';
+    });
+    // logs panel
+    var lx = 430, ly = 34;
+    s += '<text x="' + lx + '" y="20" font-size="12" font-weight="650" fill="var(--text)">Logs (filled = committed)</text>';
+    IDS.forEach(function (id, r) {
+      var n = nodes[id], y = ly + r * 52;
+      s += '<text x="' + lx + '" y="' + (y + 18) + '" font-size="13" font-weight="700" fill="var(--text)">' + id + '</text>';
+      var start = Math.max(0, n.log.length - 9);
+      for (var k = start; k < n.log.length; k++) {
+        var x = lx + 20 + (k - start) * 29, committed = k <= n.commit;
+        s += '<rect x="' + x + '" y="' + y + '" width="26" height="26" rx="4" fill="' + (committed ? 'color-mix(in srgb, var(--c-server) 55%, var(--surface))' : 'var(--surface)') + '" stroke="' + (committed ? 'var(--c-server)' : 'var(--border-strong)') + '"' + (committed ? '' : ' stroke-dasharray="3 2"') + '><title>#' + (k + 1) + ' ' + n.log[k].cmd + ' (term ' + n.log[k].term + ')</title></rect>';
+        s += '<text x="' + (x + 13) + '" y="' + (y + 12) + '" text-anchor="middle" font-size="9" fill="var(--text)">#' + (k + 1) + '</text><text x="' + (x + 13) + '" y="' + (y + 22) + '" text-anchor="middle" font-size="8" fill="var(--text-3)">t' + n.log[k].term + '</text>';
+      }
+      if (!n.log.length) s += '<text x="' + (lx + 22) + '" y="' + (y + 18) + '" font-size="11" fill="var(--text-3)">empty</text>';
+    });
+    s += '<text x="20" y="312" font-size="10" fill="var(--text-3)">Amber ring = time left before this node starts an election. ' + (now / 1000).toFixed(1) + ' s simulated</text>';
+    $('raft-svg').innerHTML = s;
+    $('raft-log').innerHTML = events.join('');
+    $('raft-log').scrollTop = 1e6;
+    var L = currentLeader(), maxTerm = Math.max.apply(null, IDS.map(function (id) { return nodes[id].term; }));
+    var leaders = IDS.filter(function (id) { return nodes[id].alive && nodes[id].state === 'leader'; });
+    SD.setStat('raft-leader', L ? L.id + (leaders.length > 1 ? ' (+ stale ' + leaders.filter(function (x) { return x !== L.id; }).join(',') + ')' : '') : 'none', L ? (leaders.length > 1 ? 'warn' : 'ok') : 'bad');
+    SD.setStat('raft-term', String(maxTerm));
+    SD.setStat('raft-commit', String(Math.max.apply(null, IDS.map(function (id) { return nodes[id].commit + 1; }))));
+    SD.setStat('raft-elections', String(elections));
+  }
+
+  var speed = 0.35;
+  var loop = new SD.Loop(function (dt) { advance(dt * 1000 * speed); render(); }, {
+    el: $('raft-sim'),
+    onState: function (on) { $('raft-play').textContent = on ? '⏸ Pause' : '▶ Play'; }
+  });
+  $('raft-play').addEventListener('click', function () { loop.toggle(); });
+  $('raft-step').addEventListener('click', function () { advance(1000); render(); });
+  $('raft-speed').addEventListener('input', function () { speed = +this.value; });
+  $('raft-kill').addEventListener('click', function () {
+    var L = currentLeader();
+    if (!L) { E('bad', 'No leader to kill right now.'); return render(); }
+    L.alive = false; E('bad', 'Leader ' + L.id + ' crashed.'); render();
+  });
+  $('raft-revive').addEventListener('click', function () {
+    IDS.forEach(function (id) { var n = nodes[id]; if (!n.alive) { n.alive = true; n.state = 'follower'; resetTimer(n); E('', id + ' restarted as follower (term ' + n.term + ', log kept on disk).'); } });
+    render();
+  });
+  $('raft-part').addEventListener('input', function () { partitioned = this.checked; E(partitioned ? 'warn' : '', partitioned ? 'Network partition: {A, B} cannot reach {C, D, E}.' : 'Partition healed.'); render(); });
+  $('raft-wa').addEventListener('click', function () { clientWrite('A'); });
+  $('raft-wd').addEventListener('click', function () { clientWrite('D'); });
+
+  init();
+  advance(1200);   // start with an elected leader
+  render();
+  if (SD.reducedMotion()) loop.stop(); else loop.start();
+
+  SD.quiz('#quiz-18', {
+    questions: [
+      { q: 'When is a Raft log entry committed?', options: ['When the leader writes it', 'When a majority of nodes have stored it', 'When every node has it', 'After 1 second'], answer: 1, explain: 'Majority storage guarantees any future leader has it.' },
+      { q: 'Why does Raft use randomised election timeouts?', options: ['Security', 'To make it unlikely that several followers start elections at once and split the vote', 'To save bandwidth', 'To order log entries'], answer: 1, explain: 'Usually one node times out first and wins before others start.' },
+      { q: 'A 5-node cluster is split 2 | 3. Which side can commit writes?', options: ['Both', 'The side with 3 nodes', 'The side with the old leader', 'Neither'], answer: 1, explain: 'Only a majority can elect a leader and commit.' },
+      { q: 'What makes a lease-based lock safe against a paused old holder?', options: ['A longer TTL', 'Fencing tokens checked by the protected storage', 'Retrying faster', 'Using UUIDs'], answer: 1, explain: 'The storage rejects writes carrying an older token.' }
+    ]
+  });
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>12 · Sharding, Partitioning and Hot Keys — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .shard-grid { display: grid; grid-template-columns: 280px 1fr; gap: var(--s-4); margin-top: var(--s-4); align-items: start; }
+    @media (max-width: 680px) { .shard-grid { grid-template-columns: 1fr; } }
+    .ring-svg { width: 100%; height: auto; }
+    .bars { display: grid; gap: 5px; }
+    .bar-row { display: grid; grid-template-columns: 54px 1fr 1fr; gap: var(--s-2); align-items: center; font-size: var(--fs-sm); }
+    .bar-row .b { height: 14px; border-radius: 4px; background: var(--surface-3); overflow: hidden; position: relative; }
+    .bar-row .b > span { display: block; height: 100%; transition: width 250ms ease; }
+    .bar-row .b small { position: absolute; right: 4px; top: -1px; font-size: 10px; color: var(--text-2); }
+    .bar-head { display: grid; grid-template-columns: 54px 1fr 1fr; gap: var(--s-2); font-size: var(--fs-xs); color: var(--text-3); text-transform: uppercase; letter-spacing: 0.05em; }
+  </style>
+</head>
+<body data-root="../" data-lesson="12">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Replication copies <em>all</em> data to every node, which helps reads but not when the data itself is too big or there are too many writes for one machine. <strong>Sharding</strong> (partitioning) splits the data: each node owns a slice. Now storage and write throughput grow with the number of nodes. The design questions are: <em>which key decides the shard</em>, <em>how keys map to shards</em>, and <em>what happens when you add a node</em>.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">📚</span>
+      <div><span class="title">Analogy: a library split across buildings</span>
+        <p>A huge library splits its books over several buildings. Split by first letter (A–F, G–M…) and the "S" building overflows. Split by a fingerprint of the title and every building gets about the same. But if the rule is "fingerprint modulo number of buildings", opening one new building means moving almost every book. Consistent hashing is a rule where a new building only takes a fair share from its neighbours.</p>
+      </div>
+    </div>
+
+    <h3>Partitioning strategies</h3>
+    <ul>
+      <li><strong>Range</strong> (by key order: dates, names): efficient range scans, but sequential keys (timestamps, auto-increment ids) all hit the last shard.</li>
+      <li><strong>Hash</strong> (<code>hash(key) mod N</code>): even spread, no range scans, and changing <em>N</em> remaps roughly <em>(N−1)/N</em> of all keys.</li>
+      <li><strong>Consistent hashing</strong>: nodes and keys are placed on a ring; a key belongs to the next node clockwise. Adding a node moves only ~1/N of keys. <strong>Virtual nodes</strong> (many points per server) even out the load. Used by Cassandra, DynamoDB, Riak, many caches.</li>
+      <li><strong>Directory / lookup</strong>: a service maps keys (or key ranges, tenants) to shards. Most flexible (move one tenant), but the directory must be fast and highly available. Vitess, many SaaS "cell" architectures.</li>
+    </ul>
+
+    <h3>Choosing the shard key</h3>
+    <ul>
+      <li>High cardinality and even access: <code>user_id</code>, <code>tenant_id</code>, <code>order_id</code>. Not <code>country</code> or <code>status</code>.</li>
+      <li>Matches the main query: if every query is "for user X", shard by user so a request touches one shard. Cross-shard queries (joins, global ordering, counts) need scatter-gather or a separate index/analytics store.</li>
+      <li><strong>Hot keys</strong>: one celebrity, one viral post, one big tenant can overload its shard however even the hash is. Mitigate with key salting (split the key into <code>key#0…key#k</code> and merge on read), caching, or moving that tenant to dedicated hardware.</li>
+    </ul>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">Shard late, but plan early</span>
+        <p>Sharding adds operational cost: rebalancing, cross-shard transactions, distributed backups, uneven growth. Vertical scaling, read replicas and caching often go a long way first. But choose ids and keys early that would make sharding possible (e.g. include the tenant in every primary key).</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 250" role="img" aria-label="A router hashes the shard key of each request and forwards it to one of four database shards. Each shard owns a slice of the key space and has its own replicas.">
+        <g class="node client" transform="translate(20,100)"><rect width="120" height="44" rx="8"/><text x="60" y="17">App</text><text class="sub" x="60" y="33">GET user 4711</text></g>
+        <g class="node lb" transform="translate(190,92)"><rect width="150" height="60" rx="9"/><text x="75" y="20">Shard router</text><text class="sub" x="75" y="37">hash(user_id)</text><text class="sub" x="75" y="51">→ shard 3</text></g>
+        <path class="edge" d="M140 122 H188" marker-end="url(#sd-arrow)"/>
+        <g class="node db" transform="translate(420,14)"><rect width="140" height="44" rx="8"/><text x="70" y="17">Shard 1</text><text class="sub" x="70" y="33">keys 0 – 25%</text></g>
+        <g class="node db" transform="translate(420,70)"><rect width="140" height="44" rx="8"/><text x="70" y="17">Shard 2</text><text class="sub" x="70" y="33">keys 25 – 50%</text></g>
+        <g class="node db" transform="translate(420,126)"><rect width="140" height="44" rx="8"/><text x="70" y="17">Shard 3</text><text class="sub" x="70" y="33">keys 50 – 75%</text></g>
+        <g class="node db" transform="translate(420,182)"><rect width="140" height="44" rx="8"/><text x="70" y="17">Shard 4</text><text class="sub" x="70" y="33">keys 75 – 100%</text></g>
+        <path class="edge" d="M340 108 L418 38" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M340 116 L418 92" marker-end="url(#sd-arrow)"/>
+        <path class="edge accent" d="M340 128 L418 148" marker-end="url(#sd-arrow-accent)"/>
+        <path class="edge" d="M340 138 L418 202" marker-end="url(#sd-arrow)"/>
+        <g font-size="11" fill="var(--text-3)"><text x="580" y="40">+ replicas</text><text x="580" y="96">+ replicas</text><text x="580" y="152">+ replicas</text><text x="580" y="208">+ replicas</text></g>
+      </svg>
+      <div class="legend" data-items="client lb db"></div>
+      <figcaption>Figure 1 — Each request is routed by its shard key to exactly one shard; each shard is usually also replicated (lesson 11).</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>10,000 user keys spread over the nodes. Add or remove a node and see how many keys must move. Then turn on a celebrity account and watch one shard melt.</p>
+
+    <div class="sim" id="shard-sim">
+      <div class="sim-head"><h3>Modulo vs consistent hashing</h3><span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="sh-rm">− node</button>
+        <button type="button" class="btn btn-sm btn-primary" id="sh-add">+ node</button></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <div class="ctl"><span class="ctl-label">Mapping</span>
+            <div class="seg" id="sh-mode" role="group" aria-label="Mapping">
+              <button type="button" data-v="mod" aria-pressed="false">hash mod N</button>
+              <button type="button" data-v="ring" aria-pressed="true">Consistent hashing</button>
+            </div>
+          </div>
+          <label class="ctl"><span class="ctl-label">Virtual nodes per server <output id="sh-v-out"></output></span><input type="range" id="sh-v" min="0" max="5" value="3"></label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="sh-hot"> A celebrity key gets 30% of all traffic</label>
+            <label class="check"><input type="checkbox" id="sh-salt"> Salt the hot key over 8 sub-keys</label>
+          </div>
+        </div>
+        <div class="shard-grid">
+          <svg class="ring-svg" id="sh-ring" viewBox="0 0 280 280" role="img" aria-label="Hash ring with server points and a sample of keys"></svg>
+          <div>
+            <div class="bar-head"><span>node</span><span>keys stored</span><span>traffic</span></div>
+            <div class="bars" id="sh-bars"></div>
+          </div>
+        </div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Nodes</span><span class="stat-value" id="sh-n">—</span></div>
+          <div class="stat"><span class="stat-label">Keys moved by last change</span><span class="stat-value" id="sh-moved">—</span></div>
+          <div class="stat"><span class="stat-label">Ideal (minimum)</span><span class="stat-value" id="sh-ideal">—</span></div>
+          <div class="stat"><span class="stat-label">Storage imbalance (max / avg)</span><span class="stat-value" id="sh-imb">—</span></div>
+          <div class="stat"><span class="stat-label">Hottest node's traffic</span><span class="stat-value" id="sh-hotv">—</span></div>
+        </div>
+        <p class="muted" id="sh-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>A consistent hash ring with virtual nodes: sort the points once, then a lookup is a binary search for the first point clockwise from the key's hash.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="ring.go" data-note="Rebuilding the ring on membership changes is cheap; lookups are O(log(nodes × vnodes)).">
+        package shard
+
+        import (
+            "hash/fnv"
+            "sort"
+            "strconv"
+        )
+
+        type Ring struct {
+            points []uint32          // sorted positions on the ring
+            owner  map[uint32]string // position → node name
+        }
+
+        func hash(s string) uint32 {
+            h := fnv.New32a()
+            h.Write([]byte(s))
+            return h.Sum32()
+        }
+
+        func NewRing(nodes []string, vnodes int) *Ring {
+            r := &Ring{owner: map[uint32]string{}}
+            for _, n := range nodes {
+                for v := 0; v < vnodes; v++ {
+                    p := hash(n + "#" + strconv.Itoa(v)) // many points per node evens out the load
+                    r.points = append(r.points, p)
+                    r.owner[p] = n
+                }
+            }
+            sort.Slice(r.points, func(i, j int) bool { return r.points[i] < r.points[j] })
+            return r
+        }
+
+        // Node returns the owner of key: the first point clockwise from hash(key).
+        func (r *Ring) Node(key string) string {
+            h := hash(key)
+            i := sort.Search(len(r.points), func(i int) bool { return r.points[i] >= h })
+            if i == len(r.points) {
+                i = 0 // wrap around
+            }
+            return r.owner[r.points[i]]
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="ConsistentHashRing.java" data-note="TreeMap.ceilingEntry does the clockwise lookup. Use a better hash (Murmur3, xxHash) in production.">
+        import java.nio.charset.StandardCharsets;
+        import java.util.*;
+        import java.util.zip.CRC32;
+
+        public final class ConsistentHashRing {
+            private final TreeMap<Long, String> ring = new TreeMap<>();
+            private final int vnodes;
+
+            public ConsistentHashRing(Collection<String> nodes, int vnodes) {
+                this.vnodes = vnodes;
+                nodes.forEach(this::add);
+            }
+
+            private static long hash(String s) {
+                CRC32 crc = new CRC32();
+                crc.update(s.getBytes(StandardCharsets.UTF_8));
+                return crc.getValue();
+            }
+
+            public void add(String node) {
+                for (int v = 0; v < vnodes; v++) ring.put(hash(node + "#" + v), node);
+            }
+
+            public void remove(String node) {
+                for (int v = 0; v < vnodes; v++) ring.remove(hash(node + "#" + v));
+            }
+
+            public String nodeFor(String key) {
+                Map.Entry<Long, String> e = ring.ceilingEntry(hash(key));
+                return (e != null ? e : ring.firstEntry()).getValue();   // wrap around
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="moved-keys.js" data-run>
+        // How many keys change owner when going from 4 to 5 nodes?
+        const fnv = (s) => { let h = 0x811c9dc5; for (const c of s) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; } return h; };
+        const keys = Array.from({ length: 10000 }, (_, i) => 'user:' + i);
+
+        const modOwner = (k, n) => fnv(k) % n;
+
+        function ring(n, vnodes = 100) {
+          const pts = [];
+          for (let i = 0; i < n; i++) for (let v = 0; v < vnodes; v++) pts.push([fnv(`node${i}#${v}`), i]);
+          pts.sort((a, b) => a[0] - b[0]);
+          return (k) => { const h = fnv(k); const p = pts.find(([pos]) => pos >= h) ?? pts[0]; return p[1]; };
+        }
+
+        const moved = (a, b) => keys.filter((k) => a(k) !== b(k)).length;
+        console.log('hash mod N :', moved((k) => modOwner(k, 4), (k) => modOwner(k, 5)), 'of 10000 keys moved');
+        console.log('consistent :', moved(ring(4), ring(5)), 'of 10000 keys moved (ideal ≈ 2000)');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Strategy</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Range</td><td>Time series with range queries, ordered scans</td><td>Monotonic keys with heavy writes</td><td>Efficient scans, easy splits</td><td>Hot last range, uneven sizes</td></tr>
+          <tr><td>Hash mod N</td><td>Fixed number of shards that never changes</td><td>Clusters that grow or shrink</td><td>Simple, even</td><td>Resharding moves almost everything</td></tr>
+          <tr><td>Consistent hashing + vnodes</td><td>Caches, key-value stores, elastic clusters</td><td>You need range queries</td><td>Minimal movement, even with vnodes</td><td>More complex; still needs rebalancing tools</td></tr>
+          <tr><td>Fixed many logical shards</td><td>Databases planned for growth (e.g. 1,024 slots mapped to N servers)</td><td>Tiny datasets</td><td>Move whole slots between servers</td><td>Pick the slot count up front</td></tr>
+          <tr><td>Directory / tenant mapping</td><td>Multi-tenant SaaS, very uneven tenants</td><td>Billions of tiny keys</td><td>Move any tenant anywhere</td><td>Directory is a critical dependency</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What is the difference between replication and sharding?</summary>
+      <div class="answer"><p>Replication stores the same data on several nodes (availability, read scaling). Sharding stores different subsets on different nodes (storage and write scaling). Real systems do both: each shard is replicated.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why is hash(key) mod N a problem when adding servers?</summary>
+      <div class="answer"><p>Changing N changes the result for most keys: going from N to N+1 remaps about N/(N+1) of them, so caches go cold or databases must move almost all data. Consistent hashing or a fixed number of logical slots limits movement to roughly 1/(N+1).</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you pick a shard key for a chat app?</summary>
+      <div class="answer"><p>By conversation id: messages of one conversation live together, so loading a chat touches one shard and ordering is local. Per-user inboxes might be a separate table sharded by user id. Avoid timestamps (hot latest shard) and avoid sharding by sender (a conversation would span shards).</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you handle a hot key, like a celebrity's profile?</summary>
+      <div class="answer"><p>Cache it aggressively (CDN, in-memory, request coalescing), replicate reads of that key to many nodes, and for write-heavy hot keys (like counters) split them into sub-keys (key#0..key#k) that are summed on read. Detect hot keys with per-key metrics and sampling.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> How do you reshard a live database without downtime?</summary>
+      <div class="answer"><p>Prefer designs that move whole logical shards. Otherwise: start double-writing (or stream changes with CDC) to the new layout, backfill historical data, verify with checksums, switch reads gradually (shadow reads first), then switch writes, keep the old layout read-only for rollback, and finally clean up. Throttle the copy to protect production traffic.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-12"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Sharding splits data so storage and writes scale; replication copies it for availability and reads.</li>
+      <li>The shard key should be high-cardinality, evenly accessed and match your main query.</li>
+      <li>hash mod N reshuffles almost everything on resize; consistent hashing moves ~1/N.</li>
+      <li>Virtual nodes even out the load across servers.</li>
+      <li>Hot keys defeat any hash: cache, replicate or salt them.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Modulo vs consistent hashing
+     ------------------------------------------------------------------------
+     10,000 keys "user:i" hashed with SD.hash32.
+       mod  → owner = hash % N
+       ring → each node has V points hash("node-i#v"); owner = first point
+              clockwise from hash(key)
+     "+ node"/"− node" compare owners before and after and count moved keys.
+     Traffic: every key gets 1 unit; a celebrity key (if on) gets 30% of the
+     total; salting spreads it over 8 sub-keys that hash independently.
+     ======================================================================== */
+  var KEYS = 10000, VNODES = [1, 5, 20, 50, 100, 200];
+  var COLORS = ['#2563eb', '#16a34a', '#ea580c', '#c026d3', '#0891b2', '#ca8a04', '#dc2626', '#7c3aed', '#0d9488', '#db2777', '#65a30d', '#475569', '#9333ea', '#0284c7', '#b45309', '#be123c'];
+  var keyHash = []; for (var i = 0; i < KEYS; i++) keyHash.push(SD.hash32('user:' + i) >>> 0);
+  var N = 4, lastMoved = null, lastChange = '';
+  function $(id) { return document.getElementById(id); }
+  function seg(id) { return document.querySelector('#' + id + ' button[aria-pressed="true"]').getAttribute('data-v'); }
+
+  function makeOwner(mode, n, v) {
+    if (mode === 'mod') return function (h) { return h % n; };
+    var pts = [];
+    for (var a = 0; a < n; a++) for (var b = 0; b < v; b++) pts.push([SD.hash32('node-' + a + '#' + b) >>> 0, a]);
+    pts.sort(function (x, y) { return x[0] - y[0]; });
+    var pos = pts.map(function (p) { return p[0]; });
+    var fn = function (h) {
+      var lo = 0, hi = pos.length;
+      while (lo < hi) { var mid = (lo + hi) >> 1; if (pos[mid] < h) lo = mid + 1; else hi = mid; }
+      return pts[lo === pos.length ? 0 : lo][1];
+    };
+    fn.points = pts;
+    return fn;
+  }
+
+  function change(delta) {
+    var newN = Math.max(2, Math.min(16, N + delta));
+    if (newN === N) return;
+    var mode = seg('sh-mode'), v = VNODES[+$('sh-v').value];
+    var before = makeOwner(mode, N, v), after = makeOwner(mode, newN, v), moved = 0;
+    for (var k = 0; k < KEYS; k++) if (before(keyHash[k]) !== after(keyHash[k])) moved++;
+    lastMoved = { moved: moved, ideal: delta > 0 ? 1 / newN : 1 / N, from: N, to: newN, mode: mode };
+    N = newN;
+    render();
+  }
+
+  function render() {
+    var mode = seg('sh-mode'), v = VNODES[+$('sh-v').value], hot = $('sh-hot').checked, salt = $('sh-salt').checked;
+    $('sh-v-out').textContent = v;
+    $('sh-v').disabled = mode === 'mod';
+    var owner = makeOwner(mode, N, v);
+    var keysPer = new Array(N).fill(0), traffic = new Array(N).fill(0);
+    for (var k = 0; k < KEYS; k++) { var o = owner(keyHash[k]); keysPer[o]++; traffic[o] += 1; }
+    var base = KEYS;
+    if (hot) {
+      var hotTraffic = base * 0.3 / 0.7;          // so the hot key is 30% of the total
+      if (salt) for (var s = 0; s < 8; s++) traffic[owner(SD.hash32('celebrity#' + s) >>> 0)] += hotTraffic / 8;
+      else traffic[owner(SD.hash32('celebrity') >>> 0)] += hotTraffic;
+    }
+    var totalT = traffic.reduce(function (a, b) { return a + b; }, 0);
+    var maxK = Math.max.apply(null, keysPer), maxT = Math.max.apply(null, traffic);
+
+    // bars
+    var bars = $('sh-bars'); bars.innerHTML = '';
+    for (var n = 0; n < N; n++) {
+      bars.appendChild(SD.h('div', { class: 'bar-row' }, [
+        SD.h('span', { text: 'node ' + n, style: { color: COLORS[n] } }),
+        SD.h('div', { class: 'b' }, [SD.h('span', { style: { width: (keysPer[n] / maxK * 100) + '%', background: COLORS[n] } }), SD.h('small', { text: SD.fmt.int(keysPer[n]) })]),
+        SD.h('div', { class: 'b' }, [SD.h('span', { style: { width: (traffic[n] / maxT * 100) + '%', background: COLORS[n], opacity: 0.7 } }), SD.h('small', { text: SD.fmt.pct(traffic[n] / totalT, 0) })])
+      ]));
+    }
+
+    // ring
+    var cx = 140, cy = 140, R = 110, svg = '';
+    svg += '<circle cx="' + cx + '" cy="' + cy + '" r="' + R + '" fill="none" stroke="var(--border-strong)" stroke-width="2"/>';
+    var ang = function (h) { return h / 4294967296 * Math.PI * 2 - Math.PI / 2; };
+    for (k = 0; k < KEYS; k += 40) {
+      var a = ang(keyHash[k]), o2 = owner(keyHash[k]);
+      svg += '<circle cx="' + (cx + Math.cos(a) * (R - 12)).toFixed(1) + '" cy="' + (cy + Math.sin(a) * (R - 12)).toFixed(1) + '" r="2" fill="' + COLORS[o2] + '" opacity="0.8"/>';
+    }
+    if (mode === 'ring') {
+      owner.points.forEach(function (p) {
+        var a2 = ang(p[0]);
+        svg += '<line x1="' + (cx + Math.cos(a2) * (R - 6)).toFixed(1) + '" y1="' + (cy + Math.sin(a2) * (R - 6)).toFixed(1) + '" x2="' + (cx + Math.cos(a2) * (R + 8)).toFixed(1) + '" y2="' + (cy + Math.sin(a2) * (R + 8)).toFixed(1) + '" stroke="' + COLORS[p[1]] + '" stroke-width="' + (v > 50 ? 1 : 2.5) + '"/>';
+      });
+      svg += '<text x="' + cx + '" y="' + (cy - 4) + '" text-anchor="middle" font-size="12" font-weight="650" fill="var(--text)">hash ring</text><text x="' + cx + '" y="' + (cy + 12) + '" text-anchor="middle" font-size="10" fill="var(--text-3)">ticks = server points</text>';
+    } else {
+      svg += '<text x="' + cx + '" y="' + (cy - 4) + '" text-anchor="middle" font-size="12" font-weight="650" fill="var(--text)">hash mod ' + N + '</text><text x="' + cx + '" y="' + (cy + 12) + '" text-anchor="middle" font-size="10" fill="var(--text-3)">colours = owner</text>';
+    }
+    $('sh-ring').innerHTML = svg;
+
+    SD.setStat('sh-n', String(N));
+    if (lastMoved) {
+      var frac = lastMoved.moved / KEYS;
+      SD.setStat('sh-moved', SD.fmt.pct(frac, 0) + ' (' + lastMoved.from + '→' + lastMoved.to + ')', frac > lastMoved.ideal * 2 ? 'bad' : 'ok');
+      SD.setStat('sh-ideal', SD.fmt.pct(lastMoved.ideal, 0));
+    } else { SD.setStat('sh-moved', 'click + / − node'); SD.setStat('sh-ideal', '—'); }
+    var imb = maxK / (KEYS / N);
+    SD.setStat('sh-imb', imb.toFixed(2) + '×', imb > 1.5 ? 'bad' : imb > 1.15 ? 'warn' : 'ok');
+    SD.setStat('sh-hotv', SD.fmt.pct(maxT / totalT, 0), maxT / totalT > 2 / N ? 'bad' : maxT / totalT > 1.3 / N ? 'warn' : 'ok');
+
+    var notes = [];
+    if (lastMoved && lastMoved.mode === 'mod') notes.push('With hash mod N, going from ' + lastMoved.from + ' to ' + lastMoved.to + ' nodes changed the owner of ' + SD.fmt.pct(lastMoved.moved / KEYS, 0) + ' of keys. For a cache that means a cold cache; for a database, a mass migration.');
+    if (lastMoved && lastMoved.mode === 'ring') notes.push('Consistent hashing moved ' + SD.fmt.pct(lastMoved.moved / KEYS, 0) + ' of keys: only those between the new node\'s points and their neighbours.');
+    if (mode === 'ring' && v <= 5) notes.push('With few points per server, arcs are uneven: some servers own far more of the ring. Increase virtual nodes.');
+    if (hot && !salt) notes.push('One celebrity key sends 30% of all traffic to a single node, however even the key distribution is.');
+    if (hot && salt) notes.push('Salting splits the celebrity into 8 sub-keys on different nodes; reads fan out to 8 keys and merge.');
+    $('sh-note').textContent = notes.join(' ');
+  }
+
+  $('sh-add').addEventListener('click', function () { change(1); });
+  $('sh-rm').addEventListener('click', function () { change(-1); });
+  document.querySelectorAll('#sh-mode button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('#sh-mode button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+      lastMoved = null; render();
+    });
+  });
+  ['sh-v', 'sh-hot', 'sh-salt'].forEach(function (id) { $(id).addEventListener('input', render); });
+  render();
+
+  SD.quiz('#quiz-12', {
+    questions: [
+      { q: 'You grow a cache cluster from 9 to 10 nodes using hash(key) mod N. Roughly what share of keys move?', options: ['10%', '50%', '90%', '0%'], answer: 2, explain: 'About N/(N+1) of keys change owner: almost a full cold cache.' },
+      { q: 'Why add virtual nodes to a consistent hash ring?', options: ['Security', 'To even out how much of the ring each server owns', 'To support range queries', 'To reduce memory'], answer: 1, explain: 'Many points per server average out the arc sizes.' },
+      { q: 'Which shard key is worst for a write-heavy events table?', options: ['event_id (random UUID)', 'user_id', 'created_at timestamp (range partitioned)', 'tenant_id + event_id'], answer: 2, explain: 'All new writes land on the newest range: a hot shard.' },
+      { q: 'A viral post overloads its shard. A good fix for its like-counter?', options: ['Bigger shard key', 'Split the counter into sub-keys and sum them on read', 'Move to range partitioning', 'Disable likes'], answer: 1, explain: 'Key salting spreads writes; caching helps reads.' }
+    ]
+  });
+});
+</script>
+</body>
+</html>

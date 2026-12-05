@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>16 · Microservices vs Monolith, API Gateway, Service Discovery — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .svc-table td { font-size: var(--fs-sm); vertical-align: middle; }
+    .svc-table td.num { font-family: var(--font-mono); text-align: right; }
+    .hist-svg { display: block; width: 100%; height: auto; margin-top: var(--s-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+  </style>
+</head>
+<body data-root="../" data-lesson="16">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>A <strong>monolith</strong> is one deployable application; modules call each other as function calls. <strong>Microservices</strong> split the system into independently deployable services, each owning its data, talking over the network. The split is mainly an <em>organisational</em> tool: teams ship independently. The price is paid in latency, failure modes and operations, because every function call that becomes a network call can be slow, fail, or time out.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🏢</span>
+      <div><span class="title">Analogy: one office vs a business park</span>
+        <p>In one office, you lean over and ask a colleague (function call: instant, always there). Spread departments over buildings and every question becomes a phone call: it takes longer, sometimes nobody answers, and you need a phone directory (service discovery) and a reception desk (API gateway). Worth it when you have 500 people who would otherwise trip over each other; silly with 8.</p>
+      </div>
+    </div>
+
+    <h3>When microservices help</h3>
+    <ul>
+      <li>Many teams that need to deploy independently without coordinating releases.</li>
+      <li>Parts with very different scaling, reliability or technology needs (video transcoding vs user profile).</li>
+      <li>Fault isolation: a crash in recommendations shouldn't take down checkout.</li>
+    </ul>
+    <h3>What they cost</h3>
+    <ul>
+      <li><strong>Latency compounds</strong>: N sequential calls add up; parallel fan-out is as slow as the slowest call, so tail latency dominates.</li>
+      <li><strong>Availability multiplies</strong>: 10 required services at 99.9% each give ≈ 99.0% for the request.</li>
+      <li>Distributed data (no cross-service joins or transactions, sagas instead), versioned APIs, tracing (lesson 19), more infrastructure.</li>
+    </ul>
+
+    <h3>The supporting infrastructure</h3>
+    <ul>
+      <li><strong>API gateway</strong>: one entry point for clients; routing, auth, rate limiting (lesson 17), TLS, request aggregation (or a BFF per client type).</li>
+      <li><strong>Service discovery</strong>: services register their addresses (Consul, etcd, Eureka, Kubernetes Services + DNS); callers look them up instead of hard-coding IPs.</li>
+      <li><strong>Resilience</strong>: timeouts on every call, retries with backoff only for idempotent operations, circuit breakers, bulkheads, fallbacks for optional data. Often provided by a service mesh (Istio, Linkerd) as sidecars.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Start with a modular monolith</span>
+        <p>Clear modules with explicit interfaces inside one deployable give most of the design benefits with none of the network costs. Extract a service when a module has a real reason: a separate team, a different scaling profile, or a failure domain you need to isolate.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 250" role="img" aria-label="Clients call an API gateway, which authenticates and routes to services. Services find each other through a service registry. The product page request fans out from the product service to pricing, inventory and reviews in parallel; each service owns its own database.">
+        <g class="node client" transform="translate(16,100)"><rect width="100" height="40" rx="8"/><text x="50" y="15">Mobile / web</text><text class="sub" x="50" y="30">GET /product/42</text></g>
+        <g class="node lb" transform="translate(150,92)"><rect width="120" height="56" rx="9"/><text x="60" y="18">API gateway</text><text class="sub" x="60" y="34">auth · rate limit</text><text class="sub" x="60" y="47">routing</text></g>
+        <path class="edge" d="M116 120 H148" marker-end="url(#sd-arrow)"/>
+        <g class="node server" transform="translate(310,100)"><rect width="110" height="40" rx="8"/><text x="55" y="15">Product svc</text><text class="sub" x="55" y="30">aggregates</text></g>
+        <path class="edge" d="M270 120 H308" marker-end="url(#sd-arrow)"/>
+        <g class="node server" transform="translate(470,20)"><rect width="110" height="36" rx="8"/><text x="55" y="18">Pricing</text></g>
+        <g class="node server" transform="translate(470,102)"><rect width="110" height="36" rx="8"/><text x="55" y="18">Inventory</text></g>
+        <g class="node server" transform="translate(470,184)"><rect width="110" height="36" rx="8"/><text x="55" y="18">Reviews (optional)</text></g>
+        <path class="edge" d="M420 112 L468 40" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M420 120 H468" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M420 128 L468 200" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="446" y="80">parallel</text>
+        <g class="node db" transform="translate(620,20)"><rect width="80" height="36" rx="8"/><text x="40" y="18">DB</text></g>
+        <g class="node db" transform="translate(620,102)"><rect width="80" height="36" rx="8"/><text x="40" y="18">DB</text></g>
+        <g class="node db" transform="translate(620,184)"><rect width="80" height="36" rx="8"/><text x="40" y="18">DB</text></g>
+        <path class="edge" d="M580 38 H618" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M580 120 H618" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M580 202 H618" marker-end="url(#sd-arrow)"/>
+        <g class="node external" transform="translate(150,190)"><rect width="140" height="40" rx="8"/><text x="70" y="15">Service registry</text><text class="sub" x="70" y="30">name → healthy IPs</text></g>
+        <path class="edge dashed" d="M290 205 C 380 230, 420 200, 440 160" />
+      </svg>
+      <div class="legend" data-items="client lb server db external"></div>
+      <figcaption>Figure 1 — A gateway in front, services that own their data, discovery through a registry, and fan-out for aggregated pages.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Build the request path for a product page. Each service has its own latency distribution and 99.9% availability. Run 20,000 simulated requests and see how latency and failures compound, and what timeouts and fallbacks buy you.</p>
+
+    <div class="sim" id="ms-sim">
+      <div class="sim-head"><h3>Compose a request path</h3></div>
+      <div class="sim-body">
+        <div class="table-wrap">
+          <table class="svc-table">
+            <thead><tr><th>In path</th><th>Service</th><th>p50</th><th>p99</th><th>Required?</th></tr></thead>
+            <tbody id="ms-rows"></tbody>
+          </table>
+        </div>
+        <div class="controls grid" style="margin-top: var(--s-3)">
+          <div class="ctl"><span class="ctl-label">Call pattern</span>
+            <div class="seg" id="ms-pattern" role="group" aria-label="Call pattern">
+              <button type="button" data-v="mono" aria-pressed="false">Monolith</button>
+              <button type="button" data-v="seq" aria-pressed="false">Services, one after another</button>
+              <button type="button" data-v="par" aria-pressed="true">Services, in parallel</button>
+            </div>
+          </div>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="ms-timeout" checked> 150 ms timeout + 1 retry per call</label>
+            <label class="check"><input type="checkbox" id="ms-fallback" checked> Fallback for optional services (page renders without them)</label>
+          </div>
+        </div>
+        <svg class="hist-svg" id="ms-hist" viewBox="0 0 720 200" role="img" aria-label="Histogram of end-to-end latency"></svg>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">p50</span><span class="stat-value" id="ms-p50">—</span></div>
+          <div class="stat"><span class="stat-label">p99</span><span class="stat-value" id="ms-p99">—</span></div>
+          <div class="stat"><span class="stat-label">Requests that fail</span><span class="stat-value" id="ms-fail">—</span></div>
+          <div class="stat"><span class="stat-label">Degraded (missing optional parts)</span><span class="stat-value" id="ms-deg">—</span></div>
+          <div class="stat"><span class="stat-label">Effective availability</span><span class="stat-value" id="ms-avail">—</span></div>
+        </div>
+        <p class="muted" id="ms-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>An aggregating handler that fans out in parallel, gives every call a deadline, and degrades gracefully when an optional dependency fails.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="product_page.go" data-note="errgroup cancels the required calls together; the optional call has its own short timeout and a fallback.">
+        package product
+
+        import (
+            "context"
+            "time"
+
+            "golang.org/x/sync/errgroup"
+        )
+
+        type Page struct {
+            Price     Price
+            Stock     int
+            Reviews   []Review // optional: empty if the reviews service is slow or down
+            Degraded  bool
+        }
+
+        func (s *Service) Page(ctx context.Context, id string) (*Page, error) {
+            ctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond) // overall budget
+            defer cancel()
+
+            var p Page
+            g, gctx := errgroup.WithContext(ctx)
+            g.Go(func() (err error) { p.Price, err = s.pricing.Get(gctx, id); return })   // required
+            g.Go(func() (err error) { p.Stock, err = s.inventory.Get(gctx, id); return }) // required
+
+            reviews := make(chan []Review, 1)
+            go func() { // optional: never fails the page
+                rctx, rcancel := context.WithTimeout(ctx, 150*time.Millisecond)
+                defer rcancel()
+                r, err := s.reviews.Top(rctx, id)
+                if err != nil {
+                    r = nil
+                }
+                reviews <- r
+            }()
+
+            if err := g.Wait(); err != nil {
+                return nil, err // a required dependency failed: return an error (or a cached page)
+            }
+            p.Reviews = <-reviews
+            p.Degraded = p.Reviews == nil
+            return &p, nil
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="ProductPageService.java" data-note="CompletableFuture with per-call timeouts; Resilience4j's CircuitBreaker can wrap each client in production.">
+        import java.util.List;
+        import java.util.concurrent.CompletableFuture;
+        import java.util.concurrent.TimeUnit;
+
+        public class ProductPageService {
+            private final PricingClient pricing;
+            private final InventoryClient inventory;
+            private final ReviewsClient reviews;
+
+            public ProductPageService(PricingClient p, InventoryClient i, ReviewsClient r) {
+                this.pricing = p; this.inventory = i; this.reviews = r;
+            }
+
+            public ProductPage page(String id) {
+                var price = CompletableFuture.supplyAsync(() -> pricing.get(id)).orTimeout(200, TimeUnit.MILLISECONDS);
+                var stock = CompletableFuture.supplyAsync(() -> inventory.get(id)).orTimeout(200, TimeUnit.MILLISECONDS);
+                var top = CompletableFuture.supplyAsync(() -> reviews.top(id))
+                    .orTimeout(150, TimeUnit.MILLISECONDS)
+                    .exceptionally(err -> List.of());               // optional: degrade, don't fail
+
+                CompletableFuture.allOf(price, stock, top).join();  // required failures propagate here
+                List<Review> r = top.join();
+                return new ProductPage(price.join(), stock.join(), r, r.isEmpty());
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="compound.js" data-run>
+        // Availability multiplies along a request path; the slowest parallel call sets the latency.
+        const avail = 0.999;
+        for (const n of [1, 5, 10, 30]) {
+          console.log(`${String(n).padStart(2)} required services at 99.9% → request availability ${(avail ** n * 100).toFixed(2)}%`);
+        }
+        // Tail at scale: if one call has a 1% chance of being slow, a request fanning out to N calls...
+        for (const n of [1, 10, 100]) {
+          console.log(`fan-out to ${String(n).padStart(3)} calls → ${((1 - 0.99 ** n) * 100).toFixed(0)}% of requests hit at least one slow call`);
+        }
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Architecture</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Monolith</td><td>Small/medium teams, new products</td><td>Dozens of teams blocked on one release</td><td>Simple ops, fast calls, transactions, easy refactoring</td><td>Coupled deploys, one failure domain, scaling as a whole</td></tr>
+          <tr><td>Modular monolith</td><td>Growing teams, unclear boundaries</td><td>Parts need separate scaling/tech</td><td>Boundaries without network cost; easy extraction later</td><td>Discipline needed to keep modules separate</td></tr>
+          <tr><td>Microservices</td><td>Many teams, different scaling/reliability needs</td><td>Small team, early product</td><td>Independent deploys, isolation, per-service scaling</td><td>Latency, partial failures, distributed data, heavy tooling</td></tr>
+          <tr><td>Service mesh</td><td>Many services needing mTLS, retries, metrics uniformly</td><td>A handful of services</td><td>Resilience and security without code changes</td><td>Extra hop, complexity, resource overhead</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> When would you choose microservices over a monolith?</summary>
+      <div class="answer"><p>When organisational scale demands independent deployment (many teams), when components have very different scaling or reliability needs, or when isolating failures matters. Otherwise a (modular) monolith is simpler, faster and cheaper; you can extract services later along proven boundaries.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What does an API gateway do?</summary>
+      <div class="answer"><p>It's the single entry point for clients: TLS termination, authentication, rate limiting, routing to services, request/response transformation, aggregation, and observability. It hides internal service structure from clients.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do services find each other?</summary>
+      <div class="answer"><p>Through service discovery: instances register (or are registered by the platform) in a registry with health checks; callers resolve a logical name to healthy instances. Client-side discovery (the caller picks an instance) or server-side (a load balancer or Kubernetes Service does). DNS-based discovery is common in Kubernetes.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What is a circuit breaker?</summary>
+      <div class="answer"><p>A wrapper around remote calls that tracks failures; after too many, it "opens" and fails fast (or returns a fallback) for a cool-down period instead of waiting on a dying dependency, then lets a few test calls through (half-open). It prevents cascading failures and thread pool exhaustion.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> How do you handle a business transaction that spans three services?</summary>
+      <div class="answer"><p>Avoid distributed transactions (2PC) and use a saga: a sequence of local transactions with compensating actions (reserve stock → charge payment → create shipment; on failure, refund and release). Orchestrate with a workflow engine (Temporal, Step Functions) or choreograph with events via an outbox. Make every step idempotent and design for intermediate states being visible.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-16"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Microservices are an organisational scaling tool with real technical costs.</li>
+      <li>Latency adds up serially; with fan-out the slowest call sets the pace, and tails dominate.</li>
+      <li>Availability multiplies across required services; make dependencies optional where you can.</li>
+      <li>Timeouts, limited retries, circuit breakers and fallbacks are mandatory, not extras.</li>
+      <li>Start with a modular monolith; extract services along proven boundaries.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Compose a request path (Monte Carlo, 20,000 requests)
+     ------------------------------------------------------------------------
+     Each service: lognormal latency from its p50/p99 (σ = ln(p99/p50)/2.326),
+     availability 99.9% (failures are errors returned quickly, 5 ms).
+     Gateway + auth always run first, in sequence.
+       mono → same work and concurrency as in-process calls (~60% of the time,
+              no network hops), one shared 99.95% availability
+       seq  → remaining services one after another
+       par  → remaining services in parallel (max of their latencies)
+     Timeout: a call slower than 150 ms is abandoned and retried once.
+     Fallback: an optional service that fails/times out is skipped
+     ("degraded"); without fallbacks it fails the request.
+     ======================================================================== */
+  var SVCS = [
+    { id: 'gw', name: 'API gateway', p50: 3, p99: 12, req: true, fixed: true, on: true },
+    { id: 'auth', name: 'Auth', p50: 5, p99: 25, req: true, fixed: true, on: true },
+    { id: 'product', name: 'Product catalog', p50: 15, p99: 80, req: true, on: true },
+    { id: 'price', name: 'Pricing', p50: 12, p99: 60, req: true, on: true },
+    { id: 'stock', name: 'Inventory', p50: 10, p99: 90, req: true, on: true },
+    { id: 'reviews', name: 'Reviews', p50: 25, p99: 250, req: false, on: true },
+    { id: 'recs', name: 'Recommendations', p50: 40, p99: 400, req: false, on: true },
+    { id: 'ship', name: 'Shipping estimate', p50: 20, p99: 150, req: false, on: false }
+  ];
+  var N = 20000, AV = 0.999, TIMEOUT = 150;
+  function $(id) { return document.getElementById(id); }
+  function pattern() { return document.querySelector('#ms-pattern button[aria-pressed="true"]').getAttribute('data-v'); }
+
+  var tbody = $('ms-rows');
+  SVCS.forEach(function (s) {
+    var tr = SD.h('tr', {}, [
+      SD.h('td', {}, [SD.h('input', { type: 'checkbox', id: 'ms-on-' + s.id, checked: s.on, disabled: !!s.fixed, 'aria-label': 'Include ' + s.name })]),
+      SD.h('td', { text: s.name }), SD.h('td', { class: 'num', text: s.p50 + ' ms' }), SD.h('td', { class: 'num', text: s.p99 + ' ms' }),
+      SD.h('td', { text: s.req ? 'required' : 'optional' })
+    ]);
+    tbody.appendChild(tr);
+    $('ms-on-' + s.id).checked = s.on;
+    $('ms-on-' + s.id).addEventListener('input', function () { s.on = this.checked; render(); });
+  });
+
+  function call(rng, s, timeout) {
+    // returns { ms, ok }
+    var sigma = Math.log(s.p99 / s.p50) / 2.326;
+    var attempt = function () {
+      if (!rng.chance(AV)) return { ms: 5, ok: false };
+      return { ms: s.p50 * Math.exp(rng.normal(0, sigma)), ok: true };
+    };
+    var a = attempt();
+    if (!timeout) return a;
+    if (a.ok && a.ms <= TIMEOUT) return a;
+    var spent = a.ok ? TIMEOUT : a.ms, b = attempt();          // retry once
+    if (b.ok && b.ms <= TIMEOUT) return { ms: spent + b.ms, ok: true };
+    return { ms: spent + (b.ok ? TIMEOUT : b.ms), ok: false };
+  }
+
+  function render() {
+    var pat = pattern(), timeout = $('ms-timeout').checked, fallback = $('ms-fallback').checked;
+    var rng = SD.rng(77), lat = [], fails = 0, degraded = 0;
+    var active = SVCS.filter(function (s) { return s.on; });
+    var head = active.filter(function (s) { return s.fixed; }), rest = active.filter(function (s) { return !s.fixed; });
+    for (var i = 0; i < N; i++) {
+      var total = 0, failed = false, deg = false;
+      if (pat === 'mono') {
+        // same work in-process (independent parts still run concurrently, e.g. threads/async),
+        // minus network hops and serialisation: ~60% of each service's time, slightly tighter tails
+        var inproc = function (s) { return s.p50 * 0.6 * Math.exp(rng.normal(0, Math.log(s.p99 / s.p50) / 2.326 * 0.8)) + 0.2; };
+        head.forEach(function (s) { total += inproc(s); });
+        total += rest.reduce(function (m, s) { return Math.max(m, inproc(s)); }, 0);
+        if (!rng.chance(0.9995)) failed = true;
+      } else {
+        head.forEach(function (s) { var r = call(rng, s, timeout); total += r.ms; if (!r.ok) failed = true; });
+        if (!failed) {
+          var results = rest.map(function (s) { return { s: s, r: call(rng, s, timeout) }; });
+          if (pat === 'seq') results.forEach(function (x) { total += x.r.ms; });
+          else total += results.reduce(function (m, x) { return Math.max(m, x.r.ms); }, 0);
+          results.forEach(function (x) {
+            if (!x.r.ok) { if (!x.s.req && fallback) deg = true; else failed = true; }
+          });
+        }
+      }
+      if (failed) fails++; else if (deg) degraded++;
+      lat.push(total);
+    }
+    lat.sort(function (a, b) { return a - b; });
+    var p50 = lat[Math.floor(N * 0.5)], p99 = lat[Math.floor(N * 0.99)];
+
+    // histogram (log-ish x up to p99.9)
+    var maxX = Math.max(50, lat[Math.floor(N * 0.999)]), bins = 48, counts = new Array(bins).fill(0);
+    lat.forEach(function (v) { counts[Math.min(bins - 1, Math.floor(v / maxX * bins))]++; });
+    var maxC = Math.max.apply(null, counts), W = 720, H = 200, L = 40, R = 12, T = 14, B = 28, bw = (W - L - R) / bins, s = '';
+    counts.forEach(function (c, k) { var h = (H - T - B) * c / maxC; s += '<rect x="' + (L + k * bw + 1) + '" y="' + (H - B - h) + '" width="' + (bw - 2) + '" height="' + h + '" fill="var(--c-server)" opacity="0.75"/>'; });
+    [p50, p99].forEach(function (v, k) { var x = L + (W - L - R) * Math.min(v, maxX) / maxX; s += '<line x1="' + x + '" x2="' + x + '" y1="' + T + '" y2="' + (H - B) + '" stroke="' + (k ? 'var(--bad)' : 'var(--accent)') + '" stroke-dasharray="4 3"/><text x="' + (x + 4) + '" y="' + (T + 12 + k * 14) + '" font-size="11" fill="' + (k ? 'var(--bad)' : 'var(--accent)') + '">' + (k ? 'p99' : 'p50') + ' ' + Math.round(v) + ' ms</text>'; });
+    for (var t = 0; t <= 4; t++) s += '<text x="' + (L + (W - L - R) * t / 4) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="10" fill="var(--text-3)">' + Math.round(maxX * t / 4) + ' ms</text>';
+    $('ms-hist').innerHTML = s;
+
+    SD.setStat('ms-p50', Math.round(p50) + ' ms', p50 > 150 ? 'bad' : p50 > 60 ? 'warn' : 'ok');
+    SD.setStat('ms-p99', Math.round(p99) + ' ms', p99 > 500 ? 'bad' : p99 > 250 ? 'warn' : 'ok');
+    SD.setStat('ms-fail', SD.fmt.pct(fails / N, 2), fails / N > 0.005 ? 'bad' : fails / N > 0.001 ? 'warn' : 'ok');
+    SD.setStat('ms-deg', SD.fmt.pct(degraded / N, 2), degraded ? 'warn' : 'ok');
+    SD.setStat('ms-avail', SD.fmt.pct(1 - fails / N, 2), 1 - fails / N < 0.995 ? 'bad' : 1 - fails / N < 0.999 ? 'warn' : 'ok');
+
+    var notes = [], reqCount = active.filter(function (x) { return x.req || !fallback; }).length;
+    if (pat === 'mono') notes.push('In a monolith these are function calls: no network hops, no serialisation, one failure domain. Simple and fast, until many teams need to ship independently.');
+    if (pat === 'seq') notes.push('Calling services one after another adds their latencies, and every slow call delays the whole page. Parallelise calls that don\'t depend on each other.');
+    if (pat === 'par') notes.push('In parallel, the page is as slow as the slowest call, so the p99 is driven by the services with the worst tails (recommendations, reviews).');
+    if (pat !== 'mono' && !fallback) notes.push('Without fallbacks, ' + reqCount + ' services are effectively required: any failure fails the page, and availability multiplies down.');
+    if (pat !== 'mono' && fallback) notes.push('Optional services degrade the page instead of failing it: users get the product without reviews rather than an error.');
+    if (pat !== 'mono' && timeout) notes.push('Timeouts cap how long a slow dependency can hold the request; the single retry recovers most transient slowness.');
+    if (pat !== 'mono' && !timeout) notes.push('No timeouts: a few calls take seconds, and the p99 shows it.');
+    $('ms-note').textContent = notes.join(' ');
+  }
+
+  document.querySelectorAll('#ms-pattern button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('#ms-pattern button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+      render();
+    });
+  });
+  ['ms-timeout', 'ms-fallback'].forEach(function (id) { $(id).addEventListener('input', render); });
+  render();
+
+  SD.quiz('#quiz-16', {
+    questions: [
+      { q: 'A request needs 8 services, each 99.9% available. Roughly what availability does the request get?', options: ['99.9%', '99.2%', '92%', '99.99%'], answer: 1, explain: '0.999^8 ≈ 0.992.' },
+      { q: 'A page fans out to 5 services in parallel. What determines its latency?', options: ['The average service', 'The fastest service', 'The slowest of the 5 calls', 'The gateway only'], answer: 2, explain: 'Parallel fan-out waits for the slowest; tails dominate.' },
+      { q: 'What is a good reason to split out a microservice?', options: ['It\'s modern', 'A separate team needs to deploy it independently and it scales differently', 'To reduce latency', 'To avoid writing tests'], answer: 1, explain: 'Organisational and operational needs, not fashion.' },
+      { q: 'Which pattern prevents a slow dependency from exhausting your threads?', options: ['Sticky sessions', 'Circuit breaker with timeouts', 'Bigger database', 'Range sharding'], answer: 1, explain: 'Fail fast and fall back instead of waiting forever.' }
+    ]
+  });
+});
+</script>
+</body>
+</html>

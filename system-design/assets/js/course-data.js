@@ -98,7 +98,7 @@ window.SD_COURSE = {
       number: 3,
       title: 'Large Scale',
       blurb: 'Distributed systems: copies of data, split data, and agreeing on things across machines.',
-      ready: false,
+      ready: true,
       lessons: [
         {
           id: '11', slug: 'replication', minutes: 35,

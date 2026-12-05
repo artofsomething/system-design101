@@ -23,8 +23,8 @@ local files does not carry over to the deployed URL.
 | 1 | Outline, file structure, shared CSS/JS, home page, component showcase | ✅ done |
 | 2 | Part 1 – Foundations (lessons 01–04) + Java examples | ✅ done |
 | 3 | Part 2 – Small scale (05–10) | ✅ done |
-| 4 | Part 3 – Large scale (11–19) | next |
-| 5 | Part 4 – Dynamic systems (20–24) | |
+| 4 | Part 3 – Large scale (11–19) | ✅ done |
+| 5 | Part 4 – Dynamic systems (20–24) | next |
 | 6 | Part 5 – Case studies (25–29) | |
 
 ## File structure

@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>11 · Database Replication and Replication Lag — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .lag-svg { display: block; width: 100%; height: auto; margin-top: var(--s-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+  </style>
+</head>
+<body data-root="../" data-lesson="11">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p><strong>Replication</strong> keeps copies of the same data on several machines. You do it for three reasons: <em>survive failures</em> (a copy takes over), <em>scale reads</em> (spread queries over copies), and <em>be close to users</em> (a copy per region). The catch: copies are updated over a network, so for a moment they disagree. That moment is <strong>replication lag</strong>, and most replication bugs are about it.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">📰</span>
+      <div><span class="title">Analogy: a newsroom and its printing plants</span>
+        <p>The editor (leader) writes every change. Printing plants in other cities (followers) receive the changes and print copies. Readers can buy a paper from any plant, but a plant far away may still be printing yesterday's edition. If you just phoned in a correction and then read the local paper, you might not see it (read-your-writes problem).</p>
+      </div>
+    </div>
+
+    <h3>Topologies</h3>
+    <ul>
+      <li><strong>Leader–follower</strong> (primary–replica): all writes go to one leader, which streams its change log (WAL/binlog) to followers. Reads can go to followers. Used by PostgreSQL, MySQL, MongoDB replica sets, Redis.</li>
+      <li><strong>Multi-leader</strong>: several leaders (e.g. one per region) accept writes and replicate to each other. Lower write latency per region, but concurrent writes to the same row conflict and must be resolved (last-write-wins, merge, CRDTs).</li>
+      <li><strong>Leaderless</strong> (Dynamo-style: Cassandra, DynamoDB internals): clients write to and read from several replicas; with <code>W + R &gt; N</code> a read overlaps the latest write.</li>
+    </ul>
+
+    <h3>Synchronous vs asynchronous</h3>
+    <ul>
+      <li><strong>Async</strong>: the leader confirms the write immediately and ships it later. Fast writes; followers lag; a leader crash can lose the last writes that never left it.</li>
+      <li><strong>Sync</strong>: the leader waits for followers to confirm. No data loss on failover, but every write is as slow as the slowest follower, and one dead follower blocks writes.</li>
+      <li><strong>Semi-sync</strong>: wait for <em>one</em> follower (or a quorum). The usual compromise: at least one up-to-date copy, latency of the fastest follower.</li>
+    </ul>
+
+    <h3>Consistency guarantees you can add on top</h3>
+    <ul>
+      <li><strong>Read-your-writes</strong>: after I save, I see my change. Route my reads to the leader for a short while, or remember the log position (LSN) of my write and only read from a follower that has reached it.</li>
+      <li><strong>Monotonic reads</strong>: I never see time go backwards. Keep each user on the same follower (sticky by user id).</li>
+      <li><strong>Consistent prefix</strong>: I never see an answer before its question. Keep causally related writes in the same partition/order.</li>
+    </ul>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">Failover is where data disappears</span>
+        <p>Promoting an async follower means losing whatever it hadn't received. Worse: if the old leader comes back and still thinks it's the leader (split brain), two nodes accept writes. Production systems use fencing, consensus-based leader election (lesson 18) and monitoring of replication lag.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 250" role="img" aria-label="Clients send writes to the leader and reads to followers. The leader streams its write-ahead log to three followers; two are in the same region with small lag, one is in another region with larger lag. A client that just wrote and then reads from a lagging follower sees stale data.">
+        <g class="node client" transform="translate(20,40)"><rect width="110" height="40" rx="8"/><text x="55" y="15">Client A</text><text class="sub" x="55" y="30">writes</text></g>
+        <g class="node client" transform="translate(20,160)"><rect width="110" height="40" rx="8"/><text x="55" y="15">Client B</text><text class="sub" x="55" y="30">reads</text></g>
+        <g class="node db" transform="translate(220,30)"><rect width="140" height="60" rx="10"/><text x="70" y="22">Leader</text><text class="sub" x="70" y="40">LSN 1042</text></g>
+        <path class="edge" d="M130 60 H218" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="175" y="52">INSERT</text>
+        <g class="node db" transform="translate(470,20)"><rect width="200" height="44" rx="9"/><text x="100" y="17">Follower 1 · same AZ</text><text class="sub" x="100" y="33">LSN 1042 · lag 5 ms</text></g>
+        <g class="node db" transform="translate(470,96)"><rect width="200" height="44" rx="9"/><text x="100" y="17">Follower 2 · other AZ</text><text class="sub" x="100" y="33">LSN 1041 · lag 20 ms</text></g>
+        <g class="node db" transform="translate(470,172)"><rect width="200" height="44" rx="9"/><text x="100" y="17">Follower 3 · other region</text><text class="sub" x="100" y="33">LSN 1030 · lag 900 ms</text></g>
+        <path class="edge" d="M360 50 L468 42" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M360 60 L468 118" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M360 72 L468 192" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="395" y="140">WAL stream</text>
+        <path class="edge bad" d="M130 182 C 300 230, 400 220, 468 200" marker-end="url(#sd-arrow-bad)"/>
+        <text class="edge-label" x="290" y="234">SELECT → sees LSN 1030: stale</text>
+      </svg>
+      <div class="legend" data-items="client db"></div>
+      <figcaption>Figure 1 — One leader, several followers at different distances. Each follower is a slightly older snapshot of the leader.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>One minute of traffic: 20 writes and 200 reads per second from 100 users, one leader and three followers. The chart shows how far each follower is behind the leader over time (lag spikes happen when a follower is busy). Choose how writes are confirmed and where reads go.</p>
+
+    <div class="sim" id="rep-sim">
+      <div class="sim-head"><h3>Write to the leader, read from followers</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Write confirmation</span>
+            <select id="rep-mode">
+              <option value="async" selected>Async (leader only)</option>
+              <option value="semi">Semi-sync (leader + 1 follower)</option>
+              <option value="sync">Sync (leader + all followers)</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">Reads go to</span>
+            <select id="rep-read">
+              <option value="any" selected>Any follower (random)</option>
+              <option value="leader">Leader only</option>
+              <option value="ryw">Follower, unless it hasn't seen my last write</option>
+              <option value="sticky">Same follower per user (sticky)</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">Typical follower lag <output id="rep-lag-out"></output></span><input type="range" id="rep-lag" min="0" max="6" value="3"></label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="rep-remote" checked> Follower 3 is in another region (+80 ms RTT)</label>
+            <label class="check"><input type="checkbox" id="rep-crash"> Leader crashes at 0:40 → promote the most up-to-date follower</label>
+          </div>
+        </div>
+        <svg class="lag-svg" id="rep-svg" viewBox="0 0 720 220" role="img" aria-label="Seconds each follower is behind the leader over one minute"></svg>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Reads older than 1 s</span><span class="stat-value" id="rep-stale">—</span></div>
+          <div class="stat"><span class="stat-label">"Where's my edit?" reads</span><span class="stat-value" id="rep-ryw">—</span></div>
+          <div class="stat"><span class="stat-label">Time went backwards</span><span class="stat-value" id="rep-mono">—</span></div>
+          <div class="stat"><span class="stat-label">Reads served by leader</span><span class="stat-value" id="rep-leader">—</span></div>
+          <div class="stat"><span class="stat-label">Write latency p99</span><span class="stat-value" id="rep-wlat">—</span></div>
+          <div class="stat"><span class="stat-label">Writes lost at failover</span><span class="stat-value" id="rep-lost">—</span></div>
+        </div>
+        <p class="muted" id="rep-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Read-your-writes with log positions on PostgreSQL: after a write, remember the leader's WAL position; before reading from a replica, check that it has replayed at least that far, otherwise read from the leader.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="router.go" data-note="pg_current_wal_lsn() on the primary, pg_last_wal_replay_lsn() on replicas. Store the LSN in the user's session or a cookie.">
+        package db
+
+        import (
+            "context"
+            "database/sql"
+            "math/rand"
+        )
+
+        type Router struct {
+            Primary  *sql.DB
+            Replicas []*sql.DB
+        }
+
+        // Write runs fn on the primary and returns the WAL position after the commit.
+        func (r *Router) Write(ctx context.Context, fn func(*sql.Tx) error) (lsn string, err error) {
+            tx, err := r.Primary.BeginTx(ctx, nil)
+            if err != nil {
+                return "", err
+            }
+            if err = fn(tx); err != nil {
+                tx.Rollback()
+                return "", err
+            }
+            if err = tx.Commit(); err != nil {
+                return "", err
+            }
+            err = r.Primary.QueryRowContext(ctx, `SELECT pg_current_wal_lsn()::text`).Scan(&lsn)
+            return lsn, err // caller saves it in the session: "this user has seen at least lsn"
+        }
+
+        // ReadDB picks a replica that has caught up to minLSN, or falls back to the primary.
+        func (r *Router) ReadDB(ctx context.Context, minLSN string) *sql.DB {
+            for _, i := range rand.Perm(len(r.Replicas)) {
+                rep := r.Replicas[i]
+                if minLSN == "" {
+                    return rep
+                }
+                var caughtUp bool
+                err := rep.QueryRowContext(ctx,
+                    `SELECT pg_last_wal_replay_lsn() >= $1::pg_lsn`, minLSN).Scan(&caughtUp)
+                if err == nil && caughtUp {
+                    return rep
+                }
+            }
+            return r.Primary // no replica is fresh enough: correctness beats offloading
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="ReadWriteRouting.java" data-note="Spring: route @Transactional(readOnly = true) to replicas. Add a 'recently wrote' flag (or LSN check) for read-your-writes.">
+        import org.springframework.jdbc.datasource.lookup.AbstractRoutingDataSource;
+        import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+        public class ReadWriteRoutingDataSource extends AbstractRoutingDataSource {
+
+            /** Set for a few seconds after this user wrote (e.g. from a session timestamp). */
+            public static final ThreadLocal<Boolean> RECENT_WRITE = ThreadLocal.withInitial(() -> false);
+
+            @Override
+            protected Object determineCurrentLookupKey() {
+                boolean readOnly = TransactionSynchronizationManager.isCurrentTransactionReadOnly();
+                if (readOnly && !RECENT_WRITE.get()) {
+                    return "replica";            // a pooled DataSource spread over followers
+                }
+                return "primary";                // writes, and reads right after this user's writes
+            }
+        }
+
+        // Usage:
+        // @Transactional(readOnly = true) public Profile getProfile(long id) { ... }   → replica
+        // @Transactional public void updateProfile(...) { ... }                         → primary
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="lag.js" data-run>
+        // Leader applies writes instantly; a follower applies them 300 ms later (async replication).
+        const leader = [], follower = [];
+        const LAG = 300;
+        let now = 0;
+        function write(value) { leader.push(value); setTimeout(() => follower.push(value), LAG); }
+        const read = (db) => db.at(-1) ?? '(empty)';
+
+        write('name = "Ana"');
+        await new Promise((r) => setTimeout(r, 400));
+        write('name = "Ana Silva"');                      // user edits their profile...
+        console.log('read from leader  :', read(leader));
+        console.log('read from follower:', read(follower), '← stale: the edit is still in flight');
+        await new Promise((r) => setTimeout(r, LAG + 50));
+        console.log('read from follower:', read(follower), '← caught up');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Approach</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Async leader–follower</td><td>Read-heavy apps, cross-region read copies</td><td>No data loss tolerated on failover</td><td>Fast writes, simple</td><td>Stale reads, possible loss of recent writes</td></tr>
+          <tr><td>Semi-sync / quorum</td><td>Most production OLTP databases</td><td>Every millisecond of write latency matters</td><td>At least one up-to-date copy</td><td>Write latency of the fastest follower</td></tr>
+          <tr><td>Fully synchronous</td><td>Small clusters in one region, financial ledgers</td><td>Followers far away or flaky</td><td>No loss, followers always current</td><td>Slowest follower sets latency; one failure blocks writes</td></tr>
+          <tr><td>Multi-leader</td><td>Multi-region writes, offline clients</td><td>You can't define conflict resolution</td><td>Local write latency everywhere</td><td>Write conflicts, complex reasoning</td></tr>
+          <tr><td>Leaderless quorums</td><td>High availability key-value stores</td><td>Transactions across keys</td><td>No failover step, tunable consistency</td><td>Read repair, sloppy quorums, harder semantics</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why do we replicate databases?</summary>
+      <div class="answer"><p>High availability (a replica takes over when the primary fails), read scalability (spread read queries over replicas), lower latency (replicas near users) and safer backups/analytics (run heavy queries on a replica instead of the primary).</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> A user updates their profile and refreshes, but sees the old version. Why, and how do you fix it?</summary>
+      <div class="answer"><p>The write went to the leader and the read hit a lagging async replica. Fix with read-your-writes: route the user's reads to the leader for a short time after a write, or track the write's log position and only read from replicas that have replayed it. Sticky sessions also prevent seeing data jump backwards.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Sync vs async replication: what are the trade-offs?</summary>
+      <div class="answer"><p>Sync confirms a write only after replicas have it: no data loss on failover, but higher latency and reduced availability if a replica is slow or down. Async confirms immediately: fast and available, but replicas lag and a crash can lose recent writes. Semi-sync (one replica or a quorum) is the common middle ground.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What can go wrong during failover?</summary>
+      <div class="answer"><p>Lost writes (the promoted replica was behind), split brain (the old leader returns and still accepts writes), clients still pointing at the old leader, and conflicting auto-increment ids. Mitigate with semi-sync, consensus-based election, fencing tokens/STONITH, connection routing through a proxy or DNS with low TTL, and runbooks tested regularly.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Design replication for a global app with users in the US, EU and Asia.</summary>
+      <div class="answer"><p>Decide per data type. Most data: single home region per user (partition by user's region) with local leader and async read replicas elsewhere for global reads. Global data that must be correct (payments, inventory): a single leader region or a consensus-replicated database (Spanner, CockroachDB) accepting higher write latency. Data tolerant of merges (likes, presence, carts): multi-leader or CRDTs. Monitor lag per region, and design UX for read-your-writes.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-11"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Replication buys availability, read scale and locality, at the cost of copies that briefly disagree.</li>
+      <li>Async: fast writes, stale reads, possible loss on failover. Sync: safe, slow, fragile. Semi-sync: the usual middle.</li>
+      <li>Add read-your-writes (leader or LSN check) and monotonic reads (sticky replica) where users notice.</li>
+      <li>Multi-leader and leaderless designs trade conflicts and quorum math for availability.</li>
+      <li>Failover is the risky moment: fence the old leader and know what you might lose.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Write to the leader, read from followers (60 s)
+     ------------------------------------------------------------------------
+     Writes: Poisson 20/s, reads: Poisson 200/s, 100 users.
+     Each follower's lag(t) = base × factor, with random "busy" spikes (×6).
+     Follower 3 can be remote: ×3 lag and +80 ms ack time.
+     applied_f(t) = max over t' ≤ t of (t' − lag_f(t'))  → monotonic.
+     Sync modes force followers to keep up with the leader for confirmed
+     writes (their lag shows up as write latency instead).
+     Reads: "stale" = follower applied time more than 1 s behind;
+            RYW violation = user's last write not yet applied;
+            monotonic violation = user sees an older position than before.
+     Failover at 40 s (async): writes after the best follower's applied
+     time are lost.
+     ======================================================================== */
+  var LAGS = [0.01, 0.05, 0.1, 0.25, 0.5, 1, 3];
+  var DUR = 60, DT = 0.05, CRASH = 40;
+  function $(id) { return document.getElementById(id); }
+
+  function simulate(mode, readMode, base, remote, crash) {
+    var rng = SD.rng(4242), steps = Math.round(DUR / DT);
+    var factor = [1, 1.4, remote ? 3 : 1.8], ack = [0.001, 0.002, remote ? 0.08 : 0.004];
+    var lag = [[], [], []];
+    for (var f = 0; f < 3; f++) {
+      var spikeUntil = -1;
+      for (var k = 0; k <= steps; k++) {
+        var t = k * DT;
+        if (t > spikeUntil && rng.chance(0.004)) spikeUntil = t + rng.range(1, 4);
+        lag[f].push(base * factor[f] * (t < spikeUntil ? 6 : 1) * rng.range(0.7, 1.3));
+      }
+    }
+    // applied position (as "leader time") per follower, monotonic
+    var applied = [[], [], []];
+    for (f = 0; f < 3; f++) { var m = -Infinity; for (k = 0; k <= steps; k++) { m = Math.max(m, k * DT - lag[f][k]); applied[f].push(m); } }
+    function app(f, t) { return applied[f][Math.min(steps, Math.max(0, Math.round(t / DT)))]; }
+
+    // writes
+    var writes = [], lastWrite = {}, wlat = [];
+    for (var tw = rng.exp(20); tw < DUR; tw += rng.exp(20)) {
+      var u = rng.int(0, 99);
+      writes.push({ t: tw, u: u });
+      var k2 = Math.round(tw / DT), l;
+      if (mode === 'async') l = 0.002;
+      else {
+        // semi-sync: fastest follower acknowledges *receipt* of the WAL record
+        // sync (remote apply): wait until every follower has applied it, so busy followers hurt
+        var times = [0, 1, 2].map(function (ff) {
+          return mode === 'semi' ? ack[ff] + rng.range(0, 0.002) : ack[ff] + Math.min(lag[ff][k2], 2) * 0.1;
+        });
+        times.sort(function (a, b) { return a - b; });
+        l = 0.002 + (mode === 'semi' ? times[0] : times[2]);
+      }
+      wlat.push(l);
+    }
+    // in sync modes confirmed writes exist on followers when confirmed: model as tiny effective lag
+    var effLag = function (f, t) {
+      if (mode === 'sync') return Math.min(t - app(f, t), 0.003);
+      if (mode === 'semi') { var best = Math.max(app(0, t), app(1, t), app(2, t)); return f === bestIdx(t) ? Math.min(t - best, 0.003) : t - app(f, t); }
+      return t - app(f, t);
+    };
+    function bestIdx(t) { var b = 0; for (var i = 1; i < 3; i++) if (app(i, t) > app(b, t)) b = i; return b; }
+
+    var reads = 0, stale = 0, ryw = 0, mono = 0, leaderReads = 0, seen = {}, wi = 0;
+    for (var tr = rng.exp(200); tr < DUR; tr += rng.exp(200)) {
+      while (wi < writes.length && writes[wi].t <= tr) { lastWrite[writes[wi].u] = writes[wi].t; wi++; }
+      var user = rng.int(0, 99), target;
+      if (readMode === 'leader') target = -1;
+      else if (readMode === 'sticky') target = user % 3;
+      else target = rng.int(0, 2);
+      var pos;
+      if (target >= 0) {
+        pos = tr - effLag(target, tr);
+        if (readMode === 'ryw' && lastWrite[user] !== undefined && pos < lastWrite[user]) { target = -1; }
+      }
+      if (target < 0) { pos = tr; leaderReads++; }
+      reads++;
+      if (tr - pos > 1) stale++;
+      if (lastWrite[user] !== undefined && pos < lastWrite[user]) ryw++;
+      if (seen[user] !== undefined && pos < seen[user] - 0.001) mono++;
+      seen[user] = Math.max(seen[user] || -Infinity, pos);
+    }
+    wlat.sort(function (a, b) { return a - b; });
+    var lost = 0;
+    if (crash && mode === 'async') {
+      var bestApplied = Math.max(app(0, CRASH), app(1, CRASH), app(2, CRASH));
+      lost = writes.filter(function (w) { return w.t <= CRASH && w.t > bestApplied; }).length;
+    }
+    return { lag: lag, effLag: effLag, reads: reads, stale: stale, ryw: ryw, mono: mono, leaderReads: leaderReads, wp99: wlat[Math.floor(wlat.length * 0.99)], lost: lost, steps: steps };
+  }
+
+  function render() {
+    var mode = $('rep-mode').value, readMode = $('rep-read').value, base = LAGS[+$('rep-lag').value];
+    var remote = $('rep-remote').checked, crash = $('rep-crash').checked;
+    $('rep-lag-out').textContent = SD.fmt.ms(base * 1000);
+    var r = simulate(mode, readMode, base, remote, crash);
+
+    var W = 720, H = 220, L = 52, R = 14, T = 14, B = 28;
+    var maxLag = 0;
+    for (var f = 0; f < 3; f++) for (var k = 0; k <= r.steps; k += 4) maxLag = Math.max(maxLag, r.effLag(f, k * DT));
+    maxLag = Math.max(maxLag, 0.05) * 1.1;
+    var x = function (t) { return L + (W - L - R) * t / DUR; }, y = function (v) { return T + (H - T - B) * (1 - Math.min(v, maxLag) / maxLag); };
+    var s = '';
+    [0, 0.5, 1].forEach(function (g) { s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(maxLag * g / 1.1) + '" y2="' + y(maxLag * g / 1.1) + '" stroke="var(--border)"/><text x="' + (L - 6) + '" y="' + (y(maxLag * g / 1.1) + 4) + '" text-anchor="end" font-size="10" fill="var(--text-3)">' + SD.fmt.ms(maxLag * g / 1.1 * 1000) + '</text>'; });
+    for (var m = 0; m <= 60; m += 10) s += '<text x="' + x(m) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="10" fill="var(--text-3)">0:' + String(m).padStart(2, '0') + '</text>';
+    var cols = ['var(--c-server)', 'var(--c-client)', 'var(--c-queue)'];
+    for (f = 0; f < 3; f++) {
+      var pts = [];
+      for (k = 0; k <= r.steps; k += 2) pts.push(x(k * DT).toFixed(1) + ',' + y(r.effLag(f, k * DT)).toFixed(1));
+      s += '<polyline points="' + pts.join(' ') + '" fill="none" stroke="' + cols[f] + '" stroke-width="1.8"/>';
+      s += '<text x="' + (W - R - 150) + '" y="' + (T + 12 + f * 14) + '" font-size="11" fill="' + cols[f] + '">— follower ' + (f + 1) + (f === 2 && remote ? ' (remote)' : '') + '</text>';
+    }
+    if (crash) s += '<line x1="' + x(CRASH) + '" x2="' + x(CRASH) + '" y1="' + T + '" y2="' + (H - B) + '" stroke="var(--bad)" stroke-dasharray="4 3"/><text x="' + (x(CRASH) + 4) + '" y="' + (T + 10) + '" font-size="10" fill="var(--bad)">leader crash</text>';
+    s += '<text x="' + (L + 4) + '" y="' + (T + 10) + '" font-size="11" fill="var(--text-2)">behind the leader by</text>';
+    $('rep-svg').innerHTML = s;
+
+    SD.setStat('rep-stale', SD.fmt.pct(r.stale / r.reads, 1), r.stale / r.reads > 0.05 ? 'bad' : r.stale ? 'warn' : 'ok');
+    SD.setStat('rep-ryw', SD.fmt.int(r.ryw), r.ryw > 50 ? 'bad' : r.ryw ? 'warn' : 'ok');
+    SD.setStat('rep-mono', SD.fmt.int(r.mono), r.mono > 50 ? 'bad' : r.mono ? 'warn' : 'ok');
+    SD.setStat('rep-leader', SD.fmt.pct(r.leaderReads / r.reads, 0), r.leaderReads / r.reads > 0.5 ? 'warn' : 'ok');
+    SD.setStat('rep-wlat', SD.fmt.ms(r.wp99 * 1000), r.wp99 > 0.05 ? 'bad' : r.wp99 > 0.01 ? 'warn' : 'ok');
+    SD.setStat('rep-lost', crash ? SD.fmt.int(r.lost) : '—', r.lost ? 'bad' : crash ? 'ok' : null);
+
+    var notes = [];
+    if (readMode === 'any' && r.mono) notes.push('Random follower choice lets a user read from a fresh follower and then a lagging one: their data jumps backwards.');
+    if (readMode === 'leader') notes.push('Perfectly fresh, but the leader now serves every read: you\'ve given up the read scaling replication was for.');
+    if (readMode === 'ryw') notes.push('Users always see their own edits; only reads that would have missed them go to the leader (' + SD.fmt.pct(r.leaderReads / r.reads, 1) + ').');
+    if (readMode === 'sticky' && r.ryw) notes.push('Sticky followers stop time going backwards, but a user stuck on a lagging follower still misses their own recent edits.');
+    if (mode === 'sync' && remote) notes.push('Sync replication waits for the remote follower on every write, so write latency includes a cross-region round trip, and a slow follower slows everyone.');
+    if (crash && mode === 'async' && r.lost) notes.push('Failover promoted the freshest follower, but ' + r.lost + ' confirmed writes never reached it. They are gone. Semi-sync would have kept them.');
+    if (crash && mode !== 'async') notes.push('Failover lost nothing: at least one follower had every confirmed write.');
+    $('rep-note').textContent = notes.join(' ');
+  }
+
+  ['rep-mode', 'rep-read', 'rep-lag', 'rep-remote', 'rep-crash'].forEach(function (id) { $(id).addEventListener('input', render); });
+  render();
+
+  SD.quiz('#quiz-11', {
+    questions: [
+      { q: 'With async replication, what can happen when the leader crashes?', options: ['Nothing, followers have everything', 'Recently confirmed writes that hadn\'t reached any follower are lost', 'All data is lost', 'Writes are duplicated'], answer: 1, explain: 'Async confirms before replicating; the gap is lost on failover.' },
+      { q: 'Which technique gives read-your-writes consistency?', options: ['Reading from a random replica', 'Reading from the leader (or a replica that has replayed my write\'s LSN) after I write', 'Bigger caches', 'Async replication'], answer: 1, explain: 'Route around replicas that haven\'t caught up to my write.' },
+      { q: 'A user sees a comment, refreshes, and it disappears. Which guarantee is missing?', options: ['Durability', 'Monotonic reads', 'Atomicity', 'Partition tolerance'], answer: 1, explain: 'Their second read hit a more lagging replica. Sticky replicas fix it.' },
+      { q: 'Main downside of fully synchronous replication to a remote region?', options: ['Data loss', 'Every write waits for a cross-region round trip, and a slow replica blocks writes', 'Stale reads', 'Split brain'], answer: 1, explain: 'Safety costs latency and availability.' }
+    ]
+  });
+});
+</script>
+</body>
+</html>

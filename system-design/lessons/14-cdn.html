@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>14 · CDN and Edge Caching — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .world { display: block; width: 100%; height: auto; margin-top: var(--s-4); border: 1px solid var(--border); border-radius: var(--radius); background: color-mix(in srgb, var(--c-client) 5%, var(--surface)); }
+    .region-table td { font-size: var(--fs-sm); }
+    .region-table td.num { font-family: var(--font-mono); text-align: right; }
+  </style>
+</head>
+<body data-root="../" data-lesson="14">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Light in fibre travels about 200 km per millisecond. A user in Sydney talking to a server in Virginia (≈ 16,000 km) waits at least 160 ms per round trip <em>before</em> any processing, and a new HTTPS connection needs several round trips. You can't make light faster, so you move the content closer: a <strong>Content Delivery Network</strong> is a fleet of servers (points of presence, PoPs) in hundreds of cities that cache your content near users and shield your origin from traffic.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🏪</span>
+      <div><span class="title">Analogy: local convenience stores</span>
+        <p>A factory (origin) makes products. Instead of everyone driving to the factory, convenience stores (edges) in every town keep popular items on the shelf. If an item isn't in stock (cache miss), the store orders it from a regional warehouse (origin shield) or the factory, then keeps a few for the next customer. Expiry dates on products are TTLs.</p>
+      </div>
+    </div>
+
+    <h3>How a CDN works</h3>
+    <ul>
+      <li><strong>Routing to the nearest edge</strong>: DNS returns a nearby PoP, or anycast advertises the same IP from every PoP and the internet routes to the closest.</li>
+      <li><strong>Pull CDN</strong> (most common): the edge fetches from your origin on a miss and caches according to <code>Cache-Control</code>. <strong>Push CDN</strong>: you upload content ahead of time (large media, software downloads).</li>
+      <li><strong>Cache key</strong>: usually host + path + selected query parameters/headers. Varying on too much (all cookies, every header) destroys the hit ratio.</li>
+      <li><strong>TTL and freshness</strong>: <code>Cache-Control: public, max-age=31536000, immutable</code> for fingerprinted assets (<code>app.3f9c2.js</code>); short <code>s-maxage</code> plus <code>stale-while-revalidate</code> for HTML and API responses.</li>
+      <li><strong>Invalidation</strong>: prefer versioned URLs (new file name = new cache entry). Purges by URL or tag (surrogate keys) for content that must change now.</li>
+      <li><strong>Origin shield</strong>: a mid-tier cache in front of the origin, so 300 edges missing at once become one origin request.</li>
+    </ul>
+
+    <h3>Beyond static files</h3>
+    <ul>
+      <li>TLS termination close to users (handshakes over short distances), HTTP/2–3, compression and image resizing at the edge.</li>
+      <li>DDoS absorption and a web application firewall; edge compute (Cloudflare Workers, Lambda@Edge) for redirects, auth checks, A/B assignment and personalisation.</li>
+      <li>Caching API responses: GET endpoints that are the same for many users (product pages, public feeds) with short TTLs.</li>
+    </ul>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">Never cache personal data publicly</span>
+        <p>A response with <code>Cache-Control: public</code> containing one user's data can be served to another user. Mark personalised responses <code>private</code> or <code>no-store</code>, and double-check the cache key when you add auth or locale handling.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 230" role="img" aria-label="Users connect to the nearest edge server. On a hit, the edge answers directly. On a miss, it asks an origin shield, which asks the origin only if it also misses. Responses are cached on the way back.">
+        <g class="node client" transform="translate(20,30)"><rect width="110" height="40" rx="8"/><text x="55" y="15">User Sydney</text><text class="sub" x="55" y="30">RTT 5 ms to edge</text></g>
+        <g class="node client" transform="translate(20,150)"><rect width="110" height="40" rx="8"/><text x="55" y="15">User Berlin</text><text class="sub" x="55" y="30">RTT 4 ms to edge</text></g>
+        <g class="node cdn" transform="translate(190,30)"><rect width="130" height="40" rx="8"/><text x="65" y="15">Edge SYD</text><text class="sub" x="65" y="30">hit → answer now</text></g>
+        <g class="node cdn" transform="translate(190,150)"><rect width="130" height="40" rx="8"/><text x="65" y="15">Edge FRA</text><text class="sub" x="65" y="30">miss</text></g>
+        <path class="edge" d="M130 50 H188" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M130 170 H188" marker-end="url(#sd-arrow)"/>
+        <g class="node cache" transform="translate(390,90)"><rect width="140" height="44" rx="8"/><text x="70" y="17">Origin shield</text><text class="sub" x="70" y="33">regional cache (us-east)</text></g>
+        <path class="edge dashed" d="M320 160 L388 124" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M320 58 L388 100" marker-end="url(#sd-arrow)"/>
+        <g class="node server" transform="translate(590,90)"><rect width="110" height="44" rx="8"/><text x="55" y="17">Origin</text><text class="sub" x="55" y="33">your servers</text></g>
+        <path class="edge" d="M530 112 H588" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="560" y="104">rare</text>
+        <text class="label muted" x="190" y="220">Most requests end at the edge; only misses travel the long distance.</text>
+      </svg>
+      <div class="legend" data-items="client cdn cache server"></div>
+      <figcaption>Figure 1 — Edges near users answer hits; misses go through a shield, so the origin sees a tiny fraction of traffic.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Your site serves 50,000 requests per second from users around the world. Pick where your origin lives, then switch the CDN on and tune caching. Circle size = share of users, colour = latency for a fresh page asset.</p>
+
+    <div class="sim" id="cdn-sim">
+      <div class="sim-head"><h3>Users, edges and one origin</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Origin location</span>
+            <select id="cdn-origin">
+              <option value="use" selected>US East (Virginia)</option>
+              <option value="euw">EU West (Frankfurt)</option>
+              <option value="apne">Asia (Tokyo)</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">Cache TTL <output id="cdn-ttl-out"></output></span><input type="range" id="cdn-ttl" min="0" max="5" value="3"></label>
+          <label class="ctl"><span class="ctl-label">Content</span>
+            <select id="cdn-pop">
+              <option value="static" selected>Static assets (few, very popular files)</option>
+              <option value="tail">Product pages (many, long tail)</option>
+              <option value="private">Personalised API responses</option>
+            </select></label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="cdn-on" checked> CDN enabled</label>
+            <label class="check"><input type="checkbox" id="cdn-shield" checked> Origin shield</label>
+          </div>
+        </div>
+        <svg class="world" id="cdn-map" viewBox="0 0 720 340" role="img" aria-label="World map with user regions and latency"></svg>
+        <div class="table-wrap">
+          <table class="region-table">
+            <thead><tr><th>Region</th><th>Users</th><th>RTT to origin</th><th>Asset latency</th></tr></thead>
+            <tbody id="cdn-rows"></tbody>
+          </table>
+        </div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Cache hit ratio</span><span class="stat-value" id="cdn-hit">—</span></div>
+          <div class="stat"><span class="stat-label">Avg asset latency</span><span class="stat-value" id="cdn-avg">—</span></div>
+          <div class="stat"><span class="stat-label">Worst region</span><span class="stat-value" id="cdn-worst">—</span></div>
+          <div class="stat"><span class="stat-label">Origin requests / s</span><span class="stat-value" id="cdn-origin-load">—</span></div>
+        </div>
+        <p class="muted" id="cdn-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+        <p class="muted" style="font-size: var(--fs-sm); margin: 0">Model: RTT = 2 × distance × 1.5 (real routes aren't straight) ÷ 200 km/ms + 4 ms. A fresh asset needs TCP + TLS 1.3 + request = 3 round trips to whoever answers; a miss adds 1 round trip from the edge to the shield/origin over a warm connection. Hit ratios are illustrative.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>The CDN does what your <code>Cache-Control</code> headers tell it. Long, immutable caching for fingerprinted assets; short shared caching with background revalidation for public pages; nothing shared for personal data.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="cache_headers.go" data-note="s-maxage applies to shared caches (CDN) only; max-age to browsers too. Surrogate-Key lets you purge by tag on Fastly-style CDNs.">
+        package web
+
+        import (
+            "net/http"
+        )
+
+        // Fingerprinted static files: app.3f9c2.js never changes, so cache forever.
+        func Static(h http.Handler) http.Handler {
+            return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+                w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+                h.ServeHTTP(w, r)
+            })
+        }
+
+        // Public product page: CDN caches 60 s, serves stale for 10 min while refreshing in the background.
+        func ProductPage(w http.ResponseWriter, r *http.Request) {
+            id := r.PathValue("id")
+            w.Header().Set("Cache-Control", "public, max-age=0, s-maxage=60, stale-while-revalidate=600")
+            w.Header().Set("Surrogate-Key", "product-"+id)  // purge just this product when it changes
+            w.Header().Set("Vary", "Accept-Encoding")       // keep the cache key small
+            renderProduct(w, id)
+        }
+
+        // Personalised data: never stored by shared caches.
+        func MyOrders(w http.ResponseWriter, r *http.Request) {
+            w.Header().Set("Cache-Control", "private, no-store")
+            renderOrders(w, currentUser(r))
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="CacheHeaders.java" data-note="Spring MVC: CacheControl builder sets the header; ETags enable cheap 304 revalidation.">
+        import org.springframework.http.CacheControl;
+        import org.springframework.http.ResponseEntity;
+        import org.springframework.web.bind.annotation.*;
+        import java.time.Duration;
+
+        @RestController
+        public class ProductController {
+
+            @GetMapping("/products/{id}")
+            public ResponseEntity<ProductView> product(@PathVariable String id) {
+                ProductView p = catalog.view(id);
+                return ResponseEntity.ok()
+                    .cacheControl(CacheControl.maxAge(Duration.ZERO)
+                        .sMaxAge(Duration.ofSeconds(60))
+                        .staleWhileRevalidate(Duration.ofMinutes(10))
+                        .cachePublic())
+                    .eTag("\"" + p.version() + "\"")          // CDN/browser can revalidate with If-None-Match
+                    .header("Surrogate-Key", "product-" + id)
+                    .body(p);
+            }
+
+            @GetMapping("/me/orders")
+            public ResponseEntity<OrdersView> myOrders(@AuthenticationPrincipal User user) {
+                return ResponseEntity.ok().cacheControl(CacheControl.noStore().cachePrivate()).body(orders.forUser(user));
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="distance.js" data-run>
+        // Round-trip time is bounded by physics: ~200 km per ms in fibre, routes ~1.5× longer than straight lines.
+        const R = 6371;
+        function km([lat1, lon1], [lat2, lon2]) {
+          const toRad = (d) => (d * Math.PI) / 180;
+          const a = Math.sin(toRad(lat2 - lat1) / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(toRad(lon2 - lon1) / 2) ** 2;
+          return 2 * R * Math.asin(Math.sqrt(a));
+        }
+        const virginia = [39, -77];
+        for (const [city, pos] of [['New York', [40.7, -74]], ['London', [51.5, -0.1]], ['Sydney', [-33.9, 151.2]]]) {
+          const d = km(virginia, pos);
+          const rtt = (2 * d * 1.5) / 200 + 4;
+          console.log(`${city.padEnd(9)} ${Math.round(d).toString().padStart(6)} km → RTT ≈ ${Math.round(rtt)} ms; new HTTPS request ≈ ${Math.round(3 * rtt)} ms`);
+        }
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Pull CDN</td><td>Websites, APIs, images</td><td>Huge files that must be ready at launch</td><td>No upload step, caches what's popular</td><td>First request per edge is a miss</td></tr>
+          <tr><td>Push CDN / pre-warm</td><td>Video releases, game patches, installers</td><td>Constantly changing content</td><td>No cold misses at launch</td><td>You manage uploads and storage</td></tr>
+          <tr><td>Long TTL + versioned URLs</td><td>Build assets, images</td><td>URLs that must stay the same</td><td>Near 100% hit ratio, no purges</td><td>Needs a build step that fingerprints files</td></tr>
+          <tr><td>Short TTL + stale-while-revalidate</td><td>HTML, public API responses</td><td>Personal data</td><td>Fresh enough, origin protected</td><td>Data up to TTL old</td></tr>
+          <tr><td>Purge / tag invalidation</td><td>Price changes, takedowns</td><td>As the main freshness mechanism</td><td>Instant-ish updates</td><td>Propagation delay, rate limits, complexity</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What does a CDN improve?</summary>
+      <div class="answer"><p>Latency (content served from a nearby edge, TLS terminated close to the user), origin load and bandwidth cost (most requests never reach your servers), availability (edges can serve stale content if the origin is down), and security (DDoS absorption, WAF).</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> How do you deploy a new version of app.js without users getting the old one from the CDN?</summary>
+      <div class="answer"><p>Give it a new URL: fingerprint the file name with a content hash (app.8d1e7.js) and reference it from HTML that has a short TTL. The new HTML points to the new file; the old file can stay cached forever. No purge needed.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Your CDN hit ratio is only 40%. What do you check?</summary>
+      <div class="answer"><p>The cache key (query strings like tracking parameters, cookies or Vary headers fragmenting the cache), TTLs too short or Cache-Control: private/no-store set by default, responses with Set-Cookie being uncacheable, many unique long-tail URLs (add an origin shield, longer TTLs, normalise URLs), and purges happening too often.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> Can you put API responses on a CDN?</summary>
+      <div class="answer"><p>Yes, for GET responses that are identical for many users: catalog, public profiles, config, feeds for anonymous users. Use short s-maxage with stale-while-revalidate and ETags. Personalised responses must be private/no-store, or split into a cached public part plus a small personalised call.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Design video delivery for a live sports event with 5M concurrent viewers.</summary>
+      <div class="answer"><p>Encode into an adaptive bitrate ladder (HLS/DASH), cut into short segments, publish to origin storage with an origin shield; CDN edges cache each segment as it appears, with request collapsing so millions of viewers asking for segment N cause one fetch per PoP. Use multiple CDNs with client-side or DNS-based switching, pre-warm capacity with providers, monitor rebuffering and error rates per region, and keep manifests short-TTL while segments are immutable.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-14"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Distance costs round trips; a CDN moves content and TLS termination near users.</li>
+      <li>Cache-Control headers drive the CDN: immutable for fingerprinted assets, short + stale-while-revalidate for pages.</li>
+      <li>Version URLs instead of purging; purge by tag when you must.</li>
+      <li>Keep cache keys small and add an origin shield to protect the origin.</li>
+      <li>Never cache personalised responses publicly.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Users, edges and one origin
+     ------------------------------------------------------------------------
+     RTT(a, b) = 2 × greatCircle(a, b) × 1.5 / 200 + 4 ms.
+     Asset latency without CDN: 3 × RTT(user, origin).
+     With CDN: 3 × RTT(user, edge) + missRate × RTT(edge, shield-or-origin)
+       (edge ↔ shield/origin connections are kept warm: 1 round trip).
+     Hit ratio from TTL and content: static ≈ 99% at long TTL, long tail
+     lower, personalised = 0 (must not be cached). The shield turns many
+     edge misses for the same object into one origin request (≈ ×0.25).
+     ======================================================================== */
+  var REGIONS = [
+    { name: 'North America East', pos: [40, -75], share: 0.22 },
+    { name: 'North America West', pos: [37, -122], share: 0.13 },
+    { name: 'South America', pos: [-23, -46], share: 0.08 },
+    { name: 'Europe', pos: [50, 8], share: 0.25 },
+    { name: 'Africa', pos: [-26, 28], share: 0.04 },
+    { name: 'India', pos: [19, 73], share: 0.10 },
+    { name: 'East Asia', pos: [35, 139], share: 0.11 },
+    { name: 'Australia', pos: [-33, 151], share: 0.07 }
+  ];
+  var ORIGINS = { use: [39, -77], euw: [50.1, 8.7], apne: [35.7, 139.7] };
+  var TTLS = [0, 10, 60, 3600, 86400, 31536000], TTL_LABEL = ['none', '10 s', '1 min', '1 hour', '1 day', '1 year'];
+  var RPS = 50000;
+  function $(id) { return document.getElementById(id); }
+  function km(a, b) {
+    var r = Math.PI / 180, dLat = (b[0] - a[0]) * r, dLon = (b[1] - a[1]) * r;
+    var h = Math.pow(Math.sin(dLat / 2), 2) + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.pow(Math.sin(dLon / 2), 2);
+    return 2 * 6371 * Math.asin(Math.sqrt(h));
+  }
+  function rtt(a, b) { return 2 * km(a, b) * 1.5 / 200 + 4; }
+  function hitRatio(ttl, pop) {
+    if (pop === 'private' || ttl === 0) return 0;
+    var base = pop === 'static' ? 0.995 : 0.85;          // ceiling for very long TTLs
+    var half = pop === 'static' ? 5 : 300;               // TTL at which we reach half the ceiling
+    return base * ttl / (ttl + half);
+  }
+
+  function render() {
+    var origin = ORIGINS[$('cdn-origin').value], ttlI = +$('cdn-ttl').value, ttl = TTLS[ttlI], pop = $('cdn-pop').value;
+    var on = $('cdn-on').checked, shield = $('cdn-shield').checked;
+    $('cdn-ttl-out').textContent = TTL_LABEL[ttlI];
+    $('cdn-shield').disabled = !on;
+    var hit = on ? hitRatio(ttl, pop) : 0;
+    var shieldPos = origin; // shield is co-located near the origin region
+    var rows = [], avg = 0, worst = null;
+    REGIONS.forEach(function (rg) {
+      var toOrigin = rtt(rg.pos, origin), lat;
+      if (!on) lat = 3 * toOrigin;
+      else {
+        var edgeRtt = 6;                                     // edge in the user's metro area
+        var missPath = rtt(rg.pos, shield ? shieldPos : origin);
+        lat = 3 * edgeRtt + (1 - hit) * (missPath + (shield ? 2 : 0));
+      }
+      rows.push({ rg: rg, toOrigin: toOrigin, lat: lat });
+      avg += lat * rg.share;
+      if (!worst || lat > worst.lat) worst = { rg: rg, lat: lat };
+    });
+    var originLoad = on ? RPS * (1 - hit) * (shield ? 0.25 : 1) : RPS;
+
+    // map
+    var W = 720, H = 340, X = function (lon) { return (lon + 180) / 360 * W; }, Y = function (lat) { return (90 - lat) / 180 * H; };
+    var s = '';
+    for (var lo = -150; lo <= 150; lo += 30) s += '<line x1="' + X(lo) + '" x2="' + X(lo) + '" y1="0" y2="' + H + '" stroke="var(--border)" stroke-width="0.6"/>';
+    for (var la = -60; la <= 60; la += 30) s += '<line x1="0" x2="' + W + '" y1="' + Y(la) + '" y2="' + Y(la) + '" stroke="var(--border)" stroke-width="0.6"/>';
+    s += '<line x1="0" x2="' + W + '" y1="' + Y(0) + '" y2="' + Y(0) + '" stroke="var(--border-strong)" stroke-width="0.8" stroke-dasharray="3 4"/>';
+    var color = function (ms) { return ms < 60 ? 'var(--ok)' : ms < 200 ? 'var(--warn)' : 'var(--bad)'; };
+    rows.forEach(function (row) {
+      var p = row.rg.pos;
+      if (!on) s += '<line x1="' + X(p[1]) + '" y1="' + Y(p[0]) + '" x2="' + X(origin[1]) + '" y2="' + Y(origin[0]) + '" stroke="' + color(row.lat) + '" stroke-width="1.5" opacity="0.6"/>';
+      else if (hit < 0.999) s += '<line x1="' + X(p[1]) + '" y1="' + Y(p[0]) + '" x2="' + X(origin[1]) + '" y2="' + Y(origin[0]) + '" stroke="var(--text-3)" stroke-width="' + Math.max(0.5, 3 * (1 - hit)) + '" stroke-dasharray="3 4" opacity="0.6"/>';
+    });
+    rows.forEach(function (row) {
+      var p = row.rg.pos, r = 8 + row.rg.share * 70;
+      s += '<circle cx="' + X(p[1]) + '" cy="' + Y(p[0]) + '" r="' + r.toFixed(1) + '" fill="' + color(row.lat) + '" opacity="0.35" stroke="' + color(row.lat) + '"/>';
+      if (on) s += '<rect x="' + (X(p[1]) - 5) + '" y="' + (Y(p[0]) - 5) + '" width="10" height="10" rx="2" fill="var(--c-cdn)"><title>edge</title></rect>';
+      s += '<text x="' + X(p[1]) + '" y="' + (Y(p[0]) + r + 12) + '" text-anchor="middle" font-size="11" font-weight="650" fill="var(--text)">' + Math.round(row.lat) + ' ms</text>';
+    });
+    s += '<g transform="translate(' + (X(origin[1]) - 9) + ',' + (Y(origin[0]) - 9) + ')"><rect width="18" height="18" rx="3" fill="var(--c-server)" stroke="var(--surface)" stroke-width="2"/></g><text x="' + X(origin[1]) + '" y="' + (Y(origin[0]) - 14) + '" text-anchor="middle" font-size="11" font-weight="700" fill="var(--c-server)">origin</text>';
+    s += '<g font-size="11" fill="var(--text-2)"><text x="12" y="' + (H - 30) + '">■ origin   ' + (on ? '<tspan fill="var(--c-cdn)">■</tspan> edge   ' : '') + 'circle size = users</text><text x="12" y="' + (H - 14) + '"><tspan fill="var(--ok)">●</tspan> &lt; 60 ms  <tspan fill="var(--warn)">●</tspan> &lt; 200 ms  <tspan fill="var(--bad)">●</tspan> slower' + (on ? '   dashed = cache misses to origin' : '') + '</text></g>';
+    $('cdn-map').innerHTML = s;
+
+    $('cdn-rows').innerHTML = rows.map(function (row) {
+      return '<tr><td>' + row.rg.name + '</td><td class="num">' + SD.fmt.pct(row.rg.share, 0) + '</td><td class="num">' + Math.round(row.toOrigin) + ' ms</td><td class="num" style="color:' + color(row.lat) + '">' + Math.round(row.lat) + ' ms</td></tr>';
+    }).join('');
+    SD.setStat('cdn-hit', on ? SD.fmt.pct(hit, 1) : 'no CDN', hit > 0.9 ? 'ok' : hit > 0.5 ? 'warn' : 'bad');
+    SD.setStat('cdn-avg', Math.round(avg) + ' ms', avg < 60 ? 'ok' : avg < 200 ? 'warn' : 'bad');
+    SD.setStat('cdn-worst', worst.rg.name + ' · ' + Math.round(worst.lat) + ' ms', worst.lat < 100 ? 'ok' : worst.lat < 300 ? 'warn' : 'bad');
+    SD.setStat('cdn-origin-load', SD.fmt.num(originLoad), originLoad > 20000 ? 'bad' : originLoad > 2000 ? 'warn' : 'ok');
+
+    var notes = [];
+    if (!on) notes.push('Without a CDN, every user pays several long round trips to one origin, and the origin handles all 50K requests per second.');
+    if (on && pop === 'private') notes.push('Personalised responses must not be cached in shared caches, so the CDN only helps with TLS termination and routing here; every request still reaches the origin.');
+    if (on && pop === 'static' && ttl >= 3600) notes.push('Fingerprinted static assets with a long TTL: almost everything is served at the edge, and the origin barely notices the traffic.');
+    if (on && pop === 'tail') notes.push('A long tail of pages means many edges miss on rarely requested URLs. An origin shield and longer TTLs with stale-while-revalidate keep the origin load down.');
+    if (on && ttl === 0) notes.push('TTL 0 means every request is a miss: you pay for the CDN hop and still hit the origin.');
+    $('cdn-note').textContent = notes.join(' ');
+  }
+
+  ['cdn-origin', 'cdn-ttl', 'cdn-pop', 'cdn-on', 'cdn-shield'].forEach(function (id) { $(id).addEventListener('input', render); });
+  render();
+
+  SD.quiz('#quiz-14', {
+    questions: [
+      { q: 'What is the best way to update a cached JavaScript bundle?', options: ['Purge the whole CDN', 'Publish it under a new fingerprinted file name', 'Set TTL to zero forever', 'Ask users to clear their cache'], answer: 1, explain: 'New URL = new cache entry; HTML with a short TTL points to it.' },
+      { q: 'Which header keeps a response out of shared caches?', options: ['Cache-Control: public, max-age=60', 'Cache-Control: private, no-store', 'Vary: Accept-Encoding', 'ETag'], answer: 1, explain: 'private/no-store for personal data.' },
+      { q: 'What does an origin shield do?', options: ['Encrypts traffic', 'Collapses misses from many edges into few origin requests', 'Blocks bots', 'Compresses images'], answer: 1, explain: 'A mid-tier cache protecting the origin.' },
+      { q: 'Why does distance matter even for tiny responses?', options: ['Bandwidth', 'Each round trip is bounded by the speed of light in fibre, and connections need several', 'Server CPU', 'DNS caching'], answer: 1, explain: '~200 km/ms means intercontinental RTTs of 100+ ms.' }
+    ]
+  });
+});
+</script>
+</body>
+</html>

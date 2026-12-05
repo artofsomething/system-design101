@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>15 · Message Queues and Event Streaming — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .mq-svg { display: block; width: 100%; height: auto; margin-top: var(--s-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+  </style>
+</head>
+<body data-root="../" data-lesson="15">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>When service A calls service B directly, A waits, and if B is slow or down, A fails too. A <strong>message broker</strong> sits between them: A writes a message and moves on; B reads it when it can. This <strong>decouples</strong> services in time and load: spikes are absorbed as a backlog, B can be scaled independently, and several consumers can react to the same event.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">📬</span>
+      <div><span class="title">Analogy: a restaurant ticket rail</span>
+        <p>Waiters clip orders onto the rail and go back to customers; cooks take tickets as fast as they can cook. On a busy night the rail fills up (lag) instead of waiters standing in the kitchen. A <em>queue</em> is one rail where each ticket goes to one cook. A <em>log</em> like Kafka is more like a printed receipt roll that the kitchen, the bar and the accountant each read at their own pace, remembering where they stopped (offsets).</p>
+      </div>
+    </div>
+
+    <h3>Two models</h3>
+    <ul>
+      <li><strong>Queue</strong> (RabbitMQ, SQS, Google Tasks): each message is delivered to one consumer and deleted once acknowledged. Great for job/task distribution.</li>
+      <li><strong>Pub/sub log</strong> (Kafka, Pulsar, Kinesis, Redpanda): an append-only, partitioned log that's kept for days. Each <strong>consumer group</strong> tracks its own position (<em>offset</em>) per partition, so many independent systems read the same events, and you can replay history.</li>
+    </ul>
+
+    <h3>Kafka-style mechanics</h3>
+    <ul>
+      <li>A <strong>topic</strong> is split into <strong>partitions</strong>; messages with the same <strong>key</strong> go to the same partition, so <em>order is guaranteed per key</em>, not globally.</li>
+      <li>Within a consumer group, each partition is read by exactly one consumer. So parallelism is capped by the number of partitions: extra consumers sit idle.</li>
+      <li>When consumers join or leave, the group <strong>rebalances</strong> partitions, briefly pausing consumption.</li>
+      <li><strong>Lag</strong> = messages produced but not yet processed. The number to watch and autoscale on.</li>
+    </ul>
+
+    <h3>Delivery guarantees</h3>
+    <ul>
+      <li><strong>At-most-once</strong>: commit the offset before processing. A crash loses the messages in flight.</li>
+      <li><strong>At-least-once</strong>: process, then commit. A crash redelivers messages processed since the last commit. The default for most systems.</li>
+      <li><strong>Exactly-once (effectively)</strong>: at-least-once delivery + <em>idempotent</em> processing (dedupe by message id, upserts, or transactions that store the offset with the result). Kafka transactions give exactly-once within Kafka-to-Kafka pipelines.</li>
+    </ul>
+
+    <div class="callout warn">
+      <span class="ico" aria-hidden="true">⚠️</span>
+      <div><span class="title">Poison messages and dead-letter queues</span>
+        <p>A message that always fails (bad data) blocks its partition forever if you keep retrying it. Retry a few times with backoff, then move it to a <strong>dead-letter queue</strong> for inspection and continue. Also use the <strong>outbox pattern</strong> to publish events reliably from a database transaction (write the event in the same DB transaction, relay it afterwards).</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 260" role="img" aria-label="Two producers write events keyed by order id to a topic with three partitions. Consumer group 'billing' has two consumers; one reads partitions 0 and 1, the other partition 2. A separate group 'analytics' reads all partitions independently with its own offsets.">
+        <g class="node server" transform="translate(20,60)"><rect width="110" height="40" rx="8"/><text x="55" y="15">Order API</text><text class="sub" x="55" y="30">producer</text></g>
+        <g class="node server" transform="translate(20,150)"><rect width="110" height="40" rx="8"/><text x="55" y="15">Payment API</text><text class="sub" x="55" y="30">producer</text></g>
+        <g transform="translate(200,40)">
+          <text x="0" y="-8" font-size="12" font-weight="650" fill="var(--text)">topic: orders</text>
+          <g class="node queue" transform="translate(0,0)"><rect width="230" height="40" rx="6"/><text x="115" y="15">partition 0</text><text class="sub" x="115" y="30">… 41 42 43 44 →</text></g>
+          <g class="node queue" transform="translate(0,62)"><rect width="230" height="40" rx="6"/><text x="115" y="15">partition 1</text><text class="sub" x="115" y="30">… 17 18 19 →</text></g>
+          <g class="node queue" transform="translate(0,124)"><rect width="230" height="40" rx="6"/><text x="115" y="15">partition 2</text><text class="sub" x="115" y="30">… 88 89 90 91 →</text></g>
+        </g>
+        <path class="edge" d="M130 80 L198 60" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M130 170 L198 186" marker-end="url(#sd-arrow)"/>
+        <text class="edge-label" x="164" y="128">key = order_id</text>
+        <g class="node server" transform="translate(500,30)"><rect width="200" height="44" rx="8"/><text x="100" y="17">billing · consumer 1</text><text class="sub" x="100" y="33">partitions 0, 1 · offset 43, 18</text></g>
+        <g class="node server" transform="translate(500,90)"><rect width="200" height="44" rx="8"/><text x="100" y="17">billing · consumer 2</text><text class="sub" x="100" y="33">partition 2 · offset 90</text></g>
+        <g class="node external" transform="translate(500,180)"><rect width="200" height="44" rx="8"/><text x="100" y="17">analytics group</text><text class="sub" x="100" y="33">all partitions, own offsets</text></g>
+        <path class="edge" d="M430 60 L498 52" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M430 122 L498 60" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M430 184 L498 116" marker-end="url(#sd-arrow)"/>
+        <path class="edge dashed" d="M430 196 L498 200" marker-end="url(#sd-arrow)"/>
+      </svg>
+      <div class="legend" data-items="server queue external"></div>
+      <figcaption>Figure 1 — Partitions spread a topic over brokers; each consumer group splits partitions among its members and keeps its own offsets.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>One minute of an order-events topic. Each consumer can process 200 messages per second. Change partitions, consumers and load; then crash a consumer at 0:30 and compare commit strategies.</p>
+
+    <div class="sim" id="mq-sim">
+      <div class="sim-head"><h3>Producers, partitions and a consumer group</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Partitions <output for="mq-p"></output></span><input type="range" id="mq-p" min="1" max="12" value="6"></label>
+          <label class="ctl"><span class="ctl-label">Consumers in the group <output for="mq-c"></output></span><input type="range" id="mq-c" min="1" max="8" value="3"></label>
+          <label class="ctl"><span class="ctl-label">Produced messages / s <output for="mq-rate"></output></span><input type="range" id="mq-rate" min="100" max="1500" step="50" value="350"></label>
+          <label class="ctl"><span class="ctl-label">Offset commit</span>
+            <select id="mq-commit">
+              <option value="before">Before processing (at-most-once)</option>
+              <option value="after" selected>After processing, every 5 s (at-least-once)</option>
+              <option value="idem">At-least-once + idempotent consumer</option>
+            </select></label>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="mq-crash" checked> Consumer 1 crashes at 0:30</label>
+            <label class="check"><input type="checkbox" id="mq-hot"> One hot key (a big customer) = 40% of messages</label>
+          </div>
+        </div>
+        <svg class="mq-svg" id="mq-svg" viewBox="0 0 720 300" role="img" aria-label="Partition assignment and lag over time"></svg>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Effective capacity</span><span class="stat-value" id="mq-cap">—</span></div>
+          <div class="stat"><span class="stat-label">Idle consumers</span><span class="stat-value" id="mq-idle">—</span></div>
+          <div class="stat"><span class="stat-label">Peak lag</span><span class="stat-value" id="mq-lag">—</span></div>
+          <div class="stat"><span class="stat-label">Lag at 1:00</span><span class="stat-value" id="mq-end">—</span></div>
+          <div class="stat"><span class="stat-label">Lost messages</span><span class="stat-value" id="mq-lost">—</span></div>
+          <div class="stat"><span class="stat-label">Processed twice</span><span class="stat-value" id="mq-dup">—</span></div>
+        </div>
+        <p class="muted" id="mq-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+        <p class="muted" style="font-size: var(--fs-sm); margin: 0">Model: a crashed consumer is detected after a 10 s session timeout, then the group pauses 3 s to rebalance. With auto-commit every 5 s, about 2.5 s of a consumer's work is uncommitted at a random crash moment; at-most-once loses the batch it had already committed but not processed (up to 500 messages).</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>An at-least-once consumer that's safe to redeliver to: process, record the message id in the same database transaction as the effect, then commit the offset.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="consumer.go" data-note="confluent-kafka-go v2. Disable auto-commit and commit only after the database transaction succeeded.">
+        package billing
+
+        import (
+            "context"
+            "database/sql"
+
+            "github.com/confluentinc/confluent-kafka-go/v2/kafka"
+        )
+
+        func Run(ctx context.Context, db *sql.DB) error {
+            c, err := kafka.NewConsumer(&kafka.ConfigMap{
+                "bootstrap.servers":  "kafka:9092",
+                "group.id":           "billing",
+                "enable.auto.commit": false,      // we decide when an offset is done
+                "auto.offset.reset":  "earliest",
+            })
+            if err != nil {
+                return err
+            }
+            defer c.Close()
+            c.SubscribeTopics([]string{"orders"}, nil)
+
+            for ctx.Err() == nil {
+                msg, err := c.ReadMessage(-1)
+                if err != nil {
+                    continue
+                }
+                if err := handle(ctx, db, msg); err != nil {
+                    sendToDeadLetter(msg, err) // after retries: don't block the partition forever
+                }
+                c.CommitMessage(msg) // only now: a crash before this line redelivers the message
+            }
+            return nil
+        }
+
+        // Idempotent: the processed_messages insert fails on a duplicate, so the charge happens once.
+        func handle(ctx context.Context, db *sql.DB, msg *kafka.Message) error {
+            tx, err := db.BeginTx(ctx, nil)
+            if err != nil {
+                return err
+            }
+            defer tx.Rollback()
+            res, err := tx.ExecContext(ctx,
+                `INSERT INTO processed_messages (id) VALUES ($1) ON CONFLICT DO NOTHING`, string(msg.Key)+":"+msg.TopicPartition.String())
+            if err != nil {
+                return err
+            }
+            if n, _ := res.RowsAffected(); n == 0 {
+                return nil // seen before: redelivery after a crash, skip
+            }
+            if err := createInvoice(ctx, tx, msg.Value); err != nil {
+                return err
+            }
+            return tx.Commit()
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="BillingConsumer.java" data-note="Apache Kafka client. commitSync after the batch is fully processed; the processed-id table makes redelivery harmless.">
+        import org.apache.kafka.clients.consumer.*;
+        import java.time.Duration;
+        import java.util.*;
+
+        public class BillingConsumer implements Runnable {
+            private final KafkaConsumer<String, String> consumer;
+            private final InvoiceService invoices;
+
+            public BillingConsumer(Properties base, InvoiceService invoices) {
+                Properties p = new Properties();
+                p.putAll(base);
+                p.put(ConsumerConfig.GROUP_ID_CONFIG, "billing");
+                p.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
+                p.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, "500");
+                this.consumer = new KafkaConsumer<>(p);
+                this.invoices = invoices;
+            }
+
+            @Override public void run() {
+                consumer.subscribe(List.of("orders"));
+                while (!Thread.currentThread().isInterrupted()) {
+                    ConsumerRecords<String, String> batch = consumer.poll(Duration.ofMillis(500));
+                    for (ConsumerRecord<String, String> rec : batch) {
+                        String messageId = rec.topic() + "-" + rec.partition() + "-" + rec.offset();
+                        invoices.createOnce(messageId, rec.value());   // INSERT ... ON CONFLICT DO NOTHING in one transaction
+                    }
+                    if (!batch.isEmpty()) consumer.commitSync();       // at-least-once
+                }
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="redelivery.js" data-run>
+        // A consumer crashes after processing offsets 0..6 but its last commit was at offset 4.
+        const log = ['o1', 'o2', 'o3', 'o4', 'o5', 'o6', 'o7', 'o8'];
+        function consume(fromOffset, processed, idempotent) {
+          let charged = 0;
+          for (let off = fromOffset; off < log.length; off++) {
+            if (idempotent && processed.has(log[off])) continue;   // dedupe by message id
+            processed.add(log[off]);
+            charged++;
+          }
+          return charged;
+        }
+        for (const idempotent of [false, true]) {
+          const processed = new Set(log.slice(0, 7));              // already done before the crash
+          const extra = consume(5, processed, idempotent);         // restart from the last committed offset
+          console.log(idempotent ? 'idempotent :' : 'naive      :', 'after restart charged', extra, 'messages;', idempotent ? 'no duplicates' : `${extra - 1} duplicates (o6, o7)`);
+        }
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Queue (RabbitMQ, SQS)</td><td>Background jobs, task distribution, per-message routing</td><td>Many independent readers, replay needed</td><td>Simple, per-message acks, priorities, delays</td><td>Messages gone once consumed; ordering limited</td></tr>
+          <tr><td>Log (Kafka, Kinesis, Pulsar)</td><td>Event streaming, many consumers, replay, high throughput</td><td>Small apps with a few jobs</td><td>Retention, replay, ordering per key, huge throughput</td><td>Partitions cap parallelism; operational complexity</td></tr>
+          <tr><td>At-least-once + idempotency</td><td>Almost everything</td><td>—</td><td>No loss, duplicates harmless</td><td>Need dedupe keys or idempotent writes</td></tr>
+          <tr><td>At-most-once</td><td>Metrics, logs where loss is acceptable</td><td>Payments, orders</td><td>Simplest, no duplicates</td><td>Loses data on crashes</td></tr>
+          <tr><td>More partitions</td><td>Need more consumer parallelism</td><td>Strict global ordering</td><td>Scale consumers out</td><td>More files, rebalances, hot partitions still possible</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why put a queue between two services?</summary>
+      <div class="answer"><p>Decoupling: the producer doesn't wait for or depend on the consumer being up; spikes become backlog instead of errors; consumers scale independently; and several consumers can react to the same event. The cost is eventual consistency, another system to operate, and handling duplicates and ordering.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why do extra Kafka consumers sometimes do nothing?</summary>
+      <div class="answer"><p>Within a consumer group each partition is assigned to one consumer. With 4 partitions, a 6th consumer has nothing to read. To scale further, increase partitions (planned up front, since it changes key-to-partition mapping).</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you get exactly-once processing?</summary>
+      <div class="answer"><p>Accept at-least-once delivery and make processing idempotent: a unique message/event id stored with the effect in one transaction (or upserts keyed by business id), or store the consumer offset in the same database transaction as the result. For Kafka-to-Kafka streams, use transactions/EOS. True exactly-once delivery over a network isn't possible; effectively-once processing is.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you guarantee ordering for one customer's events?</summary>
+      <div class="answer"><p>Use the customer id as the message key, so all their events land in one partition and are consumed in order by one consumer. Avoid parallel processing within a partition for those events, and beware retries that re-order (use an in-partition retry or a per-key retry topic).</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> How do you publish an event exactly when a database row changes?</summary>
+      <div class="answer"><p>Writing to the DB and then to Kafka can fail in between (dual write problem). Use the transactional outbox: insert the event into an outbox table in the same transaction as the business change, then a relay (or CDC tool like Debezium reading the WAL) publishes outbox rows to the broker and marks them sent. Consumers must still be idempotent because the relay can publish twice.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-15"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Brokers decouple producers and consumers in time and load; spikes become lag.</li>
+      <li>Queues hand each message to one worker; logs keep events for many groups and replay.</li>
+      <li>Partitions cap parallelism and give ordering per key.</li>
+      <li>Commit after processing (at-least-once) and make consumers idempotent.</li>
+      <li>Use dead-letter queues for poison messages and the outbox pattern for reliable publishing.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Producers, partitions and a consumer group (60 s, 0.1 s steps)
+     ------------------------------------------------------------------------
+     Messages spread evenly over partitions (or 40% to one hot partition).
+     Assignment: partition p → consumer p % C (consumers ≥ partitions idle).
+     Each consumer processes 200 msg/s split over its partitions (busiest
+     first). Crash of consumer 0 at 30 s: its partitions stall until 40 s
+     (session timeout), all consumers pause 40–43 s (rebalance), then
+     partitions are reassigned over the survivors.
+     Lost / duplicate counts follow the commit strategy (see notes in UI).
+     ======================================================================== */
+  var CAP = 200, DT = 0.1, DUR = 60;
+  var COLORS = ['#2563eb', '#16a34a', '#ea580c', '#c026d3', '#0891b2', '#ca8a04', '#dc2626', '#7c3aed'];
+  function $(id) { return document.getElementById(id); }
+
+  function simulate(P, C, rate, commit, crash, hot) {
+    var backlog = new Array(P).fill(0), share = [];
+    for (var p = 0; p < P; p++) share.push(hot ? (p === 0 ? 0.4 + 0.6 / P : 0.6 / P) : 1 / P);
+    var series = [], peak = 0, processedBy0SinceCommit = 0;
+    function assignment(alive) { var a = []; for (var q = 0; q < P; q++) a.push(alive[q % alive.length]); return a; }
+    var all = []; for (var c = 0; c < C; c++) all.push(c);
+    var survivors = all.filter(function (x) { return x !== 0; });
+    var lost = 0, dup = 0, crashedWork = 0;
+    for (var k = 0; k < DUR / DT; k++) {
+      var t = k * DT;
+      for (p = 0; p < P; p++) backlog[p] += rate * share[p] * DT;
+      var alive = crash && t >= 30 ? survivors : all;
+      if (alive.length === 0) { series.push(backlog.reduce(function (a, b) { return a + b; }, 0)); continue; }
+      var assign = crash && t >= 30 && t < 40 ? assignment(all) : assignment(alive);
+      var paused = crash && t >= 40 && t < 43;
+      if (!paused) {
+        var byConsumer = {};
+        assign.forEach(function (cons, part) { (byConsumer[cons] = byConsumer[cons] || []).push(part); });
+        Object.keys(byConsumer).forEach(function (cons) {
+          cons = +cons;
+          if (crash && cons === 0 && t >= 30) return;          // dead consumer: its partitions stall
+          var parts = byConsumer[cons].sort(function (a, b) { return backlog[b] - backlog[a]; }), budget = CAP * DT;
+          // fair share first, then leftovers
+          var each = budget / parts.length, spare = 0;
+          parts.forEach(function (pp) { var take = Math.min(backlog[pp], each); backlog[pp] -= take; spare += each - take; if (cons === 0) crashedWork += take; });
+          parts.forEach(function (pp) { var take = Math.min(backlog[pp], spare); backlog[pp] -= take; spare -= take; if (cons === 0) crashedWork += take; });
+        });
+      }
+      var total = backlog.reduce(function (a, b) { return a + b; }, 0);
+      peak = Math.max(peak, total);
+      series.push(total);
+    }
+    if (crash && C > 0) {
+      var rate0 = Math.min(CAP, rate * (Math.ceil(P / C) / P));   // what consumer 0 was doing per second
+      if (commit === 'before') lost = Math.round(Math.min(500, rate0 * 2.5));
+      else dup = Math.round(rate0 * 2.5);
+    }
+    return { series: series, backlog: backlog, peak: peak, lost: lost, dup: commit === 'idem' ? 0 : dup, dupCaught: commit === 'idem' ? dup : 0, finalAssign: assignment(crash ? (survivors.length ? survivors : all) : all) };
+  }
+
+  function render() {
+    var P = +$('mq-p').value, C = +$('mq-c').value, rate = +$('mq-rate').value, commit = $('mq-commit').value, crash = $('mq-crash').checked, hot = $('mq-hot').checked;
+    var r = simulate(P, C, rate, commit, crash, hot);
+    var active = Math.min(P, C), idle = Math.max(0, C - P);
+    var s = '';
+    // partitions row
+    var pw = Math.min(70, (720 - 40) / P - 6);
+    s += '<text x="20" y="20" font-size="12" font-weight="650" fill="var(--text)">Partitions → consumer (after ' + (crash ? 'the crash and rebalance' : 'startup') + ')</text>';
+    for (var p = 0; p < P; p++) {
+      var cons = r.finalAssign[p], x = 20 + p * (pw + 6);
+      s += '<rect x="' + x + '" y="30" width="' + pw + '" height="34" rx="5" fill="color-mix(in srgb, ' + COLORS[cons % 8] + ' 22%, var(--surface))" stroke="' + COLORS[cons % 8] + '"/>';
+      s += '<text x="' + (x + pw / 2) + '" y="46" text-anchor="middle" font-size="10" fill="var(--text)">p' + p + '</text><text x="' + (x + pw / 2) + '" y="58" text-anchor="middle" font-size="10" fill="var(--text-2)">→ c' + (cons + 1) + '</text>';
+    }
+    for (var c = 0; c < C; c++) {
+      var dead = crash && c === 0, isIdle = c >= P;
+      s += '<g transform="translate(' + (20 + c * 86) + ',76)"><rect width="80" height="24" rx="5" fill="' + (dead ? 'var(--bad-soft)' : isIdle ? 'var(--surface-3)' : 'color-mix(in srgb, ' + COLORS[c % 8] + ' 22%, var(--surface))') + '" stroke="' + (dead ? 'var(--bad)' : COLORS[c % 8]) + '"' + (dead ? ' stroke-dasharray="4 3"' : '') + '/><text x="40" y="16" text-anchor="middle" font-size="11" fill="var(--text)">c' + (c + 1) + (dead ? ' ✗' : isIdle ? ' idle' : '') + '</text></g>';
+    }
+    // lag chart
+    var L = 60, R = 14, T = 120, B = 28, H = 300, W = 720;
+    var maxLag = Math.max(100, r.peak) * 1.1;
+    var X = function (i) { return L + (W - L - R) * i / r.series.length; }, Y = function (v) { return T + (H - T - B) * (1 - v / maxLag); };
+    [0, 0.5, 1].forEach(function (g) { s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + Y(maxLag * g) + '" y2="' + Y(maxLag * g) + '" stroke="var(--border)"/><text x="' + (L - 6) + '" y="' + (Y(maxLag * g) + 4) + '" text-anchor="end" font-size="10" fill="var(--text-3)">' + SD.fmt.num(maxLag * g) + '</text>'; });
+    for (var m = 0; m <= 60; m += 10) s += '<text x="' + X(m / DT) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="10" fill="var(--text-3)">0:' + String(m).padStart(2, '0') + '</text>';
+    if (crash) {
+      s += '<rect x="' + X(30 / DT) + '" y="' + T + '" width="' + (X(40 / DT) - X(30 / DT)) + '" height="' + (H - T - B) + '" fill="var(--bad)" opacity="0.06"/><rect x="' + X(40 / DT) + '" y="' + T + '" width="' + (X(43 / DT) - X(40 / DT)) + '" height="' + (H - T - B) + '" fill="var(--warn)" opacity="0.15"/>';
+      s += '<text x="' + (X(30 / DT) + 3) + '" y="' + (T + 12) + '" font-size="10" fill="var(--bad)">c1 dead, undetected</text><text x="' + (X(40 / DT) + 3) + '" y="' + (T + 24) + '" font-size="10" fill="var(--warn)">rebalance</text>';
+    }
+    var pts = r.series.map(function (v, i) { return X(i).toFixed(1) + ',' + Y(v).toFixed(1); });
+    s += '<polyline points="' + pts.join(' ') + '" fill="none" stroke="var(--c-queue)" stroke-width="2"/>';
+    s += '<text x="' + (L + 4) + '" y="' + (T - 4) + '" font-size="11" fill="var(--text-2)">Consumer lag (messages waiting)</text>';
+    $('mq-svg').innerHTML = s;
+
+    var maxParts = Math.ceil(P / active);                       // the busiest consumer's partition count
+    var capacity = hot ? Math.min(active * CAP, CAP / (0.4 + 0.6 / P)) : Math.min(active * CAP, CAP * P / maxParts);
+    SD.setStat('mq-cap', SD.fmt.num(capacity) + ' msg/s', capacity < rate ? 'bad' : capacity < rate * 1.3 ? 'warn' : 'ok');
+    SD.setStat('mq-idle', String(idle), idle ? 'warn' : 'ok');
+    SD.setStat('mq-lag', SD.fmt.num(r.peak));
+    var endLag = r.series[r.series.length - 1];
+    SD.setStat('mq-end', SD.fmt.num(endLag), endLag > 1000 ? 'bad' : endLag > 100 ? 'warn' : 'ok');
+    SD.setStat('mq-lost', crash ? SD.fmt.int(r.lost) : '—', r.lost ? 'bad' : crash ? 'ok' : null);
+    SD.setStat('mq-dup', crash ? SD.fmt.int(r.dup) + (r.dupCaught ? ' (' + SD.fmt.int(r.dupCaught) + ' skipped)' : '') : '—', r.dup ? 'warn' : crash ? 'ok' : null);
+
+    var notes = [];
+    if (idle) notes.push(idle + ' consumer(s) are idle: a partition is read by only one consumer per group, so ' + P + ' partitions allow at most ' + P + ' busy consumers.');
+    if (!hot && P % active !== 0 && active * CAP >= rate && capacity < rate) notes.push(P + ' partitions don\'t divide evenly over ' + active + ' consumers: some own ' + maxParts + ' partitions and can\'t keep up, even though total capacity looks sufficient. Choose partition counts that divide well (6, 12, 24…).');
+    else if (capacity < rate) notes.push('The group can process ' + SD.fmt.num(capacity) + ' msg/s but ' + SD.fmt.num(rate) + ' arrive: lag grows without bound. Add consumers (and partitions if needed).');
+    if (hot) notes.push('The hot key sends 40% of traffic to partition 0, and only one consumer can read it: effective capacity is set by that one consumer. More partitions don\'t help a single key.');
+    if (crash && commit === 'before') notes.push('Offsets were committed before processing, so the batch the dead consumer had taken is gone for good.');
+    if (crash && commit === 'after') notes.push('The dead consumer\'s last ~2.5 s of work was never committed, so the new owner processes it again: duplicate invoices unless the handler is idempotent.');
+    if (crash && commit === 'idem') notes.push('Redelivered messages are recognised by their id and skipped: at-least-once delivery, exactly-once effect.');
+    $('mq-note').textContent = notes.join(' ');
+  }
+
+  ['mq-p', 'mq-c', 'mq-rate', 'mq-commit', 'mq-crash', 'mq-hot'].forEach(function (id) { $(id).addEventListener('input', render); });
+  render();
+
+  SD.quiz('#quiz-15', {
+    questions: [
+      { q: 'A topic has 6 partitions. How many consumers in one group can work in parallel?', options: ['Unlimited', '6', '1', '12'], answer: 1, explain: 'One consumer per partition per group; extra consumers are idle.' },
+      { q: 'You commit offsets after processing. A consumer crashes. What happens?', options: ['Messages are lost', 'Some messages are processed again by the next owner', 'The topic is deleted', 'Nothing'], answer: 1, explain: 'At-least-once: uncommitted work is redelivered. Make handlers idempotent.' },
+      { q: 'How do you keep all events of one order in sequence?', options: ['Use one consumer for the whole topic', 'Use the order id as the message key', 'Disable retries', 'Use more partitions'], answer: 1, explain: 'Same key → same partition → ordered.' },
+      { q: 'What problem does the transactional outbox solve?', options: ['Slow consumers', 'Losing events when the DB write succeeds but publishing fails', 'Hot partitions', 'Large messages'], answer: 1, explain: 'It turns DB write + publish into one atomic DB transaction plus a relay.' }
+    ]
+  });
+});
+</script>
+</body>
+</html>

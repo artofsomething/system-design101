@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>13 · CAP, PACELC and Consistency Models — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .cap-svg { display: block; width: 100%; height: auto; margin-top: var(--s-3); }
+    .cap-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-3); }
+    .cap-log { font-family: var(--font-mono); font-size: 12px; max-height: 190px; overflow-y: auto; margin-top: var(--s-3); padding: var(--s-2) var(--s-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--code-bg); line-height: 1.6; }
+    .cap-log .ok { color: var(--ok); } .cap-log .bad { color: var(--bad); } .cap-log .warn { color: var(--warn); }
+  </style>
+</head>
+<body data-root="../" data-lesson="13">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>Once data lives on several machines (lessons 11–12), the network between them can fail. The <strong>CAP theorem</strong> says: when a network <strong>P</strong>artition splits your replicas, each side must choose between <strong>C</strong>onsistency (refuse requests it can't answer correctly) and <strong>A</strong>vailability (answer anyway, possibly with stale or conflicting data). You can't have both during the partition. It's not "pick 2 of 3": partitions aren't optional, so the real choice is C or A <em>when one happens</em>.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🏦</span>
+      <div><span class="title">Analogy: two bank branches with a broken phone line</span>
+        <p>A couple shares one account. The phone line between the two branches breaks. Branch A can refuse withdrawals until the line is back (consistent but unavailable), or let both partners withdraw and sort out an overdraft later (available but inconsistent). An ATM network usually chooses availability with a limit; a stock exchange chooses consistency.</p>
+      </div>
+    </div>
+
+    <h3>PACELC: the more useful version</h3>
+    <p>Partitions are rare. <strong>PACELC</strong> adds what you trade the rest of the time: <em>if <strong>P</strong>artition, choose <strong>A</strong> or <strong>C</strong>; <strong>E</strong>lse, choose <strong>L</strong>atency or <strong>C</strong>onsistency</em>. Strong consistency needs coordination (waiting for a quorum or a leader in another zone) on every request, even on a sunny day.</p>
+    <ul>
+      <li><strong>PC/EC</strong> (consistent always): Spanner, CockroachDB, etcd, ZooKeeper, single-leader SQL with sync replicas. Pay latency for correctness.</li>
+      <li><strong>PA/EL</strong> (available, fast): Cassandra/DynamoDB at low consistency levels, DNS, caches. Pay with staleness and conflicts.</li>
+      <li>Many systems are <strong>tunable</strong>: Cassandra's <code>ONE</code> vs <code>QUORUM</code>, DynamoDB's eventually vs strongly consistent reads.</li>
+    </ul>
+
+    <h3>Consistency models (strongest to weakest)</h3>
+    <ul>
+      <li><strong>Linearizable</strong>: behaves like one copy; once a write is acknowledged, every later read sees it. Needed for locks, leader election, unique usernames, bank balances.</li>
+      <li><strong>Sequential / causal</strong>: everyone sees operations in an order that respects cause and effect (a reply never appears before its message).</li>
+      <li><strong>Session guarantees</strong>: read-your-writes, monotonic reads (lesson 11).</li>
+      <li><strong>Eventual</strong>: if writes stop, replicas converge. No promise about when, or what you read meanwhile.</li>
+    </ul>
+
+    <div class="callout tip">
+      <span class="ico" aria-hidden="true">✅</span>
+      <div><span class="title">Choose per feature, not per company</span>
+        <p>A shop can show stale product reviews (AP) but must not oversell the last item (CP). Interviews reward saying <em>which data needs which guarantee and why</em>, not reciting "Cassandra is AP".</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 230" role="img" aria-label="Three replicas A, B and C. A network partition cuts C off from A and B. A client writes x equals 2 through A. A CP system answers a read at C with an error; an AP system answers with the old value x equals 1.">
+        <g class="node db" transform="translate(60,40)"><rect width="120" height="50" rx="10"/><text x="60" y="20">Replica A</text><text class="sub" x="60" y="37">x = 2</text></g>
+        <g class="node db" transform="translate(60,140)"><rect width="120" height="50" rx="10"/><text x="60" y="20">Replica B</text><text class="sub" x="60" y="37">x = 2</text></g>
+        <g class="node db" transform="translate(360,90)"><rect width="120" height="50" rx="10"/><text x="60" y="20">Replica C</text><text class="sub" x="60" y="37">x = 1 (stale)</text></g>
+        <path class="edge" d="M120 90 V138" marker-end="url(#sd-arrow)"/>
+        <line x1="260" y1="20" x2="300" y2="210" stroke="var(--bad)" stroke-width="3" stroke-dasharray="8 6"/>
+        <text x="300" y="30" font-size="12" font-weight="650" fill="var(--bad)">partition</text>
+        <path class="edge dashed" d="M180 70 L250 92" />
+        <path class="edge dashed" d="M180 160 L250 136" />
+        <g class="node client" transform="translate(560,40)"><rect width="140" height="40" rx="8"/><text x="70" y="15">CP answer</text><text class="sub" x="70" y="30">"error: try later"</text></g>
+        <g class="node client" transform="translate(560,150)"><rect width="140" height="40" rx="8"/><text x="70" y="15">AP answer</text><text class="sub" x="70" y="30">"x = 1" (stale)</text></g>
+        <path class="edge bad" d="M480 105 L558 66" marker-end="url(#sd-arrow-bad)"/>
+        <path class="edge accent" d="M480 125 L558 166" marker-end="url(#sd-arrow-accent)"/>
+        <text class="edge-label" x="520" y="120">read x at C</text>
+      </svg>
+      <div class="legend" data-items="db client"></div>
+      <figcaption>Figure 1 — During a partition, the isolated replica must either refuse (CP) or answer with what it has (AP).</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>Three replicas in three regions hold a value <code>x</code>. Client 1 talks to replica A, client 2 to replica C. Cut the network, keep using the system, heal it, and compare what a CP and an AP system tell the clients.</p>
+
+    <div class="sim" id="cap-sim">
+      <div class="sim-head"><h3>Cut the network between replicas</h3><span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="cap-reset">Reset</button></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <div class="ctl"><span class="ctl-label">System type</span>
+            <div class="seg" id="cap-mode" role="group" aria-label="System type">
+              <button type="button" data-v="cp" aria-pressed="true">CP (majority quorum)</button>
+              <button type="button" data-v="ap" aria-pressed="false">AP (local, merge later)</button>
+            </div>
+          </div>
+          <div class="controls" style="gap: var(--s-2)">
+            <label class="check"><input type="checkbox" id="cap-part"> Partition: C is cut off from A and B</label>
+          </div>
+        </div>
+        <svg class="cap-svg" id="cap-svg" viewBox="0 0 720 200" role="img" aria-label="Replicas, their values and the network links"></svg>
+        <div class="cap-actions">
+          <button type="button" class="btn btn-sm btn-primary" id="cap-w1">Client 1: write x via A</button>
+          <button type="button" class="btn btn-sm btn-primary" id="cap-w2">Client 2: write x via C</button>
+          <button type="button" class="btn btn-sm" id="cap-r1">Client 1: read x via A</button>
+          <button type="button" class="btn btn-sm" id="cap-r2">Client 2: read x via C</button>
+        </div>
+        <div class="cap-log" id="cap-log" aria-live="polite"></div>
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Requests refused</span><span class="stat-value" id="cap-err">0</span></div>
+          <div class="stat"><span class="stat-label">Stale reads</span><span class="stat-value" id="cap-stale">0</span></div>
+          <div class="stat"><span class="stat-label">Writes lost when healed</span><span class="stat-value" id="cap-lost">0</span></div>
+          <div class="stat"><span class="stat-label">Write latency, no partition</span><span class="stat-value" id="cap-lat">—</span></div>
+        </div>
+        <p class="muted" id="cap-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>Quorums are how many systems let you tune consistency: with N replicas, write to W and read from R. If <code>W + R &gt; N</code>, every read set overlaps the latest write set.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="quorum.go" data-note="Each replica stores (value, version). The read returns the highest version among R answers; read repair can then fix stale replicas.">
+        package quorum
+
+        import (
+            "context"
+            "errors"
+        )
+
+        type Versioned struct {
+            Value   string
+            Version int64
+        }
+
+        type Replica interface {
+            Put(ctx context.Context, key string, v Versioned) error
+            Get(ctx context.Context, key string) (Versioned, error)
+        }
+
+        var ErrNoQuorum = errors.New("not enough replicas reachable: refusing (CP behaviour)")
+
+        func Write(ctx context.Context, reps []Replica, w int, key string, v Versioned) error {
+            acks := make(chan error, len(reps))
+            for _, r := range reps {
+                go func(r Replica) { acks <- r.Put(ctx, key, v) }(r)
+            }
+            ok := 0
+            for range reps {
+                if err := <-acks; err == nil {
+                    if ok++; ok >= w {
+                        return nil // enough replicas have it
+                    }
+                }
+            }
+            return ErrNoQuorum
+        }
+
+        func Read(ctx context.Context, reps []Replica, r int, key string) (Versioned, error) {
+            answers := make(chan Versioned, len(reps))
+            for _, rep := range reps {
+                go func(rep Replica) {
+                    if v, err := rep.Get(ctx, key); err == nil {
+                        answers <- v
+                    } else {
+                        answers <- Versioned{Version: -1}
+                    }
+                }(rep)
+            }
+            best, got := Versioned{Version: -1}, 0
+            for range reps {
+                v := <-answers
+                if v.Version < 0 {
+                    continue
+                }
+                if v.Version > best.Version {
+                    best = v
+                }
+                if got++; got >= r {
+                    return best, nil // with W+R>N, best includes the latest acknowledged write
+                }
+            }
+            return Versioned{}, ErrNoQuorum
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="TunableConsistency.java" data-note="DataStax Java driver for Cassandra: choose the consistency level per query.">
+        import com.datastax.oss.driver.api.core.CqlSession;
+        import com.datastax.oss.driver.api.core.DefaultConsistencyLevel;
+        import com.datastax.oss.driver.api.core.cql.SimpleStatement;
+
+        public class TunableConsistency {
+            private final CqlSession session = CqlSession.builder().build();
+
+            /** Account balance: must not read stale data → QUORUM write + QUORUM read (W + R > N). */
+            public void debit(String accountId, long cents) {
+                session.execute(SimpleStatement
+                    .newInstance("UPDATE accounts SET balance = balance - ? WHERE id = ?", cents, accountId)
+                    .setConsistencyLevel(DefaultConsistencyLevel.QUORUM));
+            }
+
+            /** Like count on a post: stale is fine, speed matters → ONE (fast, stays available in a partition). */
+            public long likes(String postId) {
+                var row = session.execute(SimpleStatement
+                    .newInstance("SELECT likes FROM post_stats WHERE id = ?", postId)
+                    .setConsistencyLevel(DefaultConsistencyLevel.ONE)).one();
+                return row == null ? 0 : row.getLong("likes");
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="quorum-overlap.js" data-run>
+        // N = 3 replicas. Does every possible read set overlap every possible write set?
+        const N = 3;
+        const subsets = (k) => {
+          const out = [];
+          const rec = (start, cur) => { if (cur.length === k) return out.push(cur); for (let i = start; i < N; i++) rec(i + 1, [...cur, i]); };
+          rec(0, []);
+          return out;
+        };
+        for (const [W, R] of [[1, 1], [2, 1], [2, 2], [3, 1]]) {
+          const alwaysOverlap = subsets(W).every((w) => subsets(R).every((r) => r.some((x) => w.includes(x))));
+          console.log(`W=${W} R=${R}  W+R=${W + R} ${W + R > N ? '> N' : '≤ N'}  → reads always see the latest write: ${alwaysOverlap}`);
+        }
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Choice</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>CP (quorum / single leader)</td><td>Money, inventory, locks, unique constraints, config</td><td>Global low-latency writes are essential</td><td>Never returns wrong answers</td><td>Minority side is unavailable; coordination latency always</td></tr>
+          <tr><td>AP (local + reconcile)</td><td>Social feeds, carts, presence, metrics, DNS</td><td>Conflicts can't be merged sensibly</td><td>Always answers, lowest latency</td><td>Stale reads, conflicts, lost updates with naive LWW</td></tr>
+          <tr><td>Tunable per request</td><td>Mixed workloads on one store</td><td>Team can't reason about levels</td><td>Right guarantee per query</td><td>Easy to misuse (W+R ≤ N by accident)</td></tr>
+          <tr><td>CRDT-based AP</td><td>Counters, sets, collaborative docs</td><td>Invariants like "balance ≥ 0"</td><td>Automatic convergence without conflicts</td><td>Limited data types, metadata overhead</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Explain the CAP theorem in one minute.</summary>
+      <div class="answer"><p>In a distributed system, when a network partition prevents replicas from talking, each replica must either reject requests it can't serve consistently (choosing consistency) or serve them with possibly stale or conflicting data (choosing availability). Since partitions will happen, the real choice is C or A during a partition.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Why is "CA" not a real option?</summary>
+      <div class="answer"><p>CA would mean the system never experiences partitions, which only holds for a single node (or a network you assume never fails). Any multi-node system must decide what happens when messages are lost, so it's CP or AP under partition.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What does PACELC add?</summary>
+      <div class="answer"><p>It covers normal operation: even without a partition, strong consistency requires coordination between replicas, which adds latency. So systems trade latency vs consistency all the time (EL vs EC), not just during rare partitions.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> With N=3, which W and R give strongly consistent reads?</summary>
+      <div class="answer"><p>Any combination with W + R > N, e.g. W=2, R=2 (quorum/quorum) or W=3, R=1 (fast reads, writes need all replicas). W=1, R=1 is fast and available but reads can miss the latest write. Note: sloppy quorums and clock-based conflict resolution can still break linearizability.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Design inventory for flash sales: CP or AP?</summary>
+      <div class="answer"><p>The decrement of the last units must be CP (single writer per SKU or a consensus-backed counter), otherwise you oversell. Everything around it can be AP: product pages, cached stock indicators ("only a few left"), carts. A common pattern: pre-allocate stock into tokens/reservations held by a CP store, hand them out quickly, and expire unpaid reservations, so the CP path is small and fast.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-13"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>During a partition, a replica must refuse (CP) or answer possibly wrong (AP).</li>
+      <li>PACELC: without partitions you still trade latency for consistency.</li>
+      <li>Quorums with W + R &gt; N give reads that see the latest acknowledged write.</li>
+      <li>AP systems need a merge strategy; naive last-write-wins loses updates.</li>
+      <li>Pick guarantees per feature: money and uniqueness CP, feeds and counters AP.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Cut the network between replicas
+     ------------------------------------------------------------------------
+     State: each replica holds {value, ver, by}. Version = logical clock.
+     reachable(a, b): false only across the partition (C ↔ A/B).
+     CP: a request through node X needs a majority (2 of 3) reachable from X.
+         write → stored on all reachable nodes; read → highest version
+         among reachable nodes.
+     AP: write → stored on X and replicated to reachable nodes;
+         read → X's local value.
+         Heal → anti-entropy with last-write-wins on version (ties by node):
+         concurrent writes on the losing side are lost.
+     ======================================================================== */
+  var NODES = ['A', 'B', 'C'];
+  var POS = { A: [110, 50], B: [110, 150], C: [470, 100] };
+  var LAT = { A: 1, B: 70, C: 140 }; // ms from client 1 / region A to each replica
+  var st, clock, counter, stats, part, log, latestAcked;
+  function $(id) { return document.getElementById(id); }
+  function mode() { return document.querySelector('#cap-mode button[aria-pressed="true"]').getAttribute('data-v'); }
+
+  function reset() {
+    st = { A: { value: 1, ver: 0, by: '-' }, B: { value: 1, ver: 0, by: '-' }, C: { value: 1, ver: 0, by: '-' } };
+    clock = 0; counter = 1; stats = { err: 0, stale: 0, lost: 0 }; log = []; latestAcked = { value: 1, ver: 0 };
+    part = $('cap-part').checked = false;
+    L('', 'Fresh start: x = 1 on every replica. Mode: ' + (mode() === 'cp' ? 'CP' : 'AP') + '.');
+    render();
+  }
+  function L(cls, s) { log.push('<div class="' + cls + '">' + s + '</div>'); }
+  function reachable(a, b) { if (a === b) return true; if (!part) return true; return (a === 'C') === (b === 'C'); }
+  function reach(x) { return NODES.filter(function (n) { return reachable(x, n); }); }
+
+  function write(client, via) {
+    var v = ++counter, ver = ++clock;
+    if (mode() === 'cp') {
+      var r = reach(via);
+      if (r.length < 2) { stats.err++; L('bad', 'Client ' + client + ' write x=' + v + ' via ' + via + ' → ERROR: only ' + r.length + ' of 3 replicas reachable, no majority. Refused.'); counter--; clock--; return render(); }
+      r.forEach(function (n) { st[n] = { value: v, ver: ver, by: via }; });
+      latestAcked = { value: v, ver: ver };
+      L('ok', 'Client ' + client + ' write x=' + v + ' via ' + via + ' → OK (stored on ' + r.join(', ') + ')');
+    } else {
+      reach(via).forEach(function (n) { st[n] = { value: v, ver: ver, by: via }; });
+      if (ver > latestAcked.ver) latestAcked = { value: v, ver: ver };
+      L('ok', 'Client ' + client + ' write x=' + v + ' via ' + via + ' → OK immediately' + (part ? ' (only ' + reach(via).join(', ') + (reach(via).length === 1 ? ' has' : ' have') + ' it)' : ''));
+    }
+    render();
+  }
+
+  function read(client, via) {
+    if (mode() === 'cp') {
+      var r = reach(via);
+      if (r.length < 2) { stats.err++; L('bad', 'Client ' + client + ' read via ' + via + ' → ERROR: no majority reachable. Refused rather than risk a stale answer.'); return render(); }
+      var best = r.map(function (n) { return st[n]; }).sort(function (a, b) { return b.ver - a.ver; })[0];
+      L('ok', 'Client ' + client + ' read via ' + via + ' → x = ' + best.value + ' (latest)');
+    } else {
+      var mine = st[via], stale = mine.ver < latestAcked.ver;
+      if (stale) stats.stale++;
+      L(stale ? 'warn' : 'ok', 'Client ' + client + ' read via ' + via + ' → x = ' + mine.value + (stale ? '  ← STALE: x = ' + latestAcked.value + ' was already acknowledged elsewhere' : ''));
+    }
+    render();
+  }
+
+  function setPartition(on) {
+    if (part === on) return;
+    part = on;
+    if (on) { L('warn', '✂ Network partition: C can\'t reach A or B.'); return render(); }
+    L('', '🔗 Network healed.');
+    if (mode() === 'ap') {
+      var winner = NODES.map(function (n) { return st[n]; }).sort(function (a, b) { return b.ver - a.ver || (a.by < b.by ? 1 : -1); })[0];
+      var losers = {};
+      NODES.forEach(function (n) { if (st[n].ver !== winner.ver && st[n].ver > 0 && st[n].by !== winner.by) losers[st[n].value] = st[n].by; });
+      Object.keys(losers).forEach(function (val) {
+        stats.lost++; L('bad', 'Anti-entropy (last write wins): x=' + val + ' written via ' + losers[val] + ' is overwritten by x=' + winner.value + '. That update is lost.');
+      });
+      NODES.forEach(function (n) { st[n] = { value: winner.value, ver: winner.ver, by: winner.by }; });
+      L('', 'All replicas converge to x = ' + winner.value + '.');
+    } else {
+      var best = NODES.map(function (n) { return st[n]; }).sort(function (a, b) { return b.ver - a.ver; })[0];
+      NODES.forEach(function (n) { if (st[n].ver < best.ver) { L('', 'Replica ' + n + ' catches up to x = ' + best.value + ' (it never accepted anything on its own).'); st[n] = { value: best.value, ver: best.ver, by: best.by }; } });
+    }
+    render();
+  }
+
+  function render() {
+    var s = '';
+    function link(a, b) {
+      var ok = reachable(a, b), p = POS[a], q = POS[b];
+      return '<line x1="' + (p[0] + 60) + '" y1="' + (p[1] + 25) + '" x2="' + (q[0] + 60) + '" y2="' + (q[1] + 25) + '" stroke="' + (ok ? 'var(--border-strong)' : 'var(--bad)') + '" stroke-width="2"' + (ok ? '' : ' stroke-dasharray="6 5"') + '/>';
+    }
+    s += link('A', 'B') + link('A', 'C') + link('B', 'C');
+    if (part) s += '<line x1="330" y1="10" x2="350" y2="190" stroke="var(--bad)" stroke-width="3" stroke-dasharray="8 6"/><text x="356" y="22" font-size="12" font-weight="650" fill="var(--bad)">partition</text>';
+    NODES.forEach(function (n) {
+      var p = POS[n], v = st[n], stale = v.ver < latestAcked.ver;
+      s += '<g class="node db" transform="translate(' + p[0] + ',' + p[1] + ')"><rect width="120" height="50" rx="10"' + (stale ? ' style="stroke: var(--warn); stroke-width: 2.5"' : '') + '/><text x="60" y="20">Replica ' + n + '</text><text class="sub" x="60" y="37">x = ' + v.value + ' · v' + v.ver + '</text></g>';
+    });
+    s += '<g class="node client" transform="translate(10,10)"><rect width="76" height="26" rx="6"/><text x="38" y="13">Client 1</text></g><line x1="86" y1="23" x2="108" y2="60" stroke="var(--c-client)" stroke-dasharray="3 3"/>';
+    s += '<g class="node client" transform="translate(620,100)"><rect width="76" height="26" rx="6"/><text x="38" y="13">Client 2</text></g><line x1="620" y1="113" x2="592" y2="120" stroke="var(--c-client)" stroke-dasharray="3 3"/>';
+    $('cap-svg').innerHTML = s;
+    $('cap-log').innerHTML = log.join('');
+    $('cap-log').scrollTop = 1e6;
+    SD.setStat('cap-err', String(stats.err), stats.err ? 'warn' : 'ok');
+    SD.setStat('cap-stale', String(stats.stale), stats.stale ? 'bad' : 'ok');
+    SD.setStat('cap-lost', String(stats.lost), stats.lost ? 'bad' : 'ok');
+    // PACELC: CP write via A waits for the 2nd closest replica; AP acks locally
+    SD.setStat('cap-lat', mode() === 'cp' ? '≈ ' + LAT.B + ' ms (quorum)' : '≈ ' + LAT.A + ' ms (local)', mode() === 'cp' ? 'warn' : 'ok');
+    $('cap-note').textContent = mode() === 'cp'
+      ? 'CP: the side with a majority (A + B) keeps working; C refuses everything until it\'s reconnected. Even without a partition, every write waits for a second region (the "else latency" in PACELC).'
+      : 'AP: every replica keeps answering, but C\'s answers can be stale, and writes on both sides during the partition conflict. Last-write-wins silently drops one of them when healing.';
+  }
+
+  $('cap-w1').addEventListener('click', function () { write(1, 'A'); });
+  $('cap-w2').addEventListener('click', function () { write(2, 'C'); });
+  $('cap-r1').addEventListener('click', function () { read(1, 'A'); });
+  $('cap-r2').addEventListener('click', function () { read(2, 'C'); });
+  $('cap-part').addEventListener('input', function () { setPartition(this.checked); });
+  $('cap-reset').addEventListener('click', reset);
+  document.querySelectorAll('#cap-mode button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('#cap-mode button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+      reset();
+    });
+  });
+  reset();
+
+  SD.quiz('#quiz-13', {
+    questions: [
+      { q: 'During a partition, a CP system\'s minority side will…', options: ['Answer with stale data', 'Refuse requests it can\'t serve consistently', 'Merge writes automatically', 'Become the leader'], answer: 1, explain: 'Correctness over availability.' },
+      { q: 'What does the "ELC" in PACELC describe?', options: ['Behaviour during partitions', 'The latency vs consistency trade-off when there is no partition', 'Encryption levels', 'Eventual log compaction'], answer: 1, explain: 'Strong consistency costs coordination latency even on a good day.' },
+      { q: 'With N = 5 replicas, which setting guarantees reads see the latest acknowledged write?', options: ['W=2, R=2', 'W=3, R=3', 'W=1, R=3', 'W=2, R=3'], answer: 1, explain: 'W + R must exceed N: 3 + 3 = 6 > 5.' },
+      { q: 'Which feature most needs CP behaviour?', options: ['Like counts', 'Product reviews', 'Selling the last concert ticket', 'User presence dots'], answer: 2, explain: 'Overselling is the inconsistency you cannot merge away.' }
+    ]
+  });
+});
+</script>
+</body>
+</html>

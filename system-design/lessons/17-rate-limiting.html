@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>17 · Rate Limiting: Token Bucket, Leaky Bucket, Sliding Window — System Design 101</title>
+  <link rel="stylesheet" href="../assets/css/course.css">
+  <script src="../assets/js/course-data.js"></script>
+  <script src="../assets/js/core.js"></script>
+  <style>
+    .rl-svg { display: block; width: 100%; height: auto; margin-top: var(--s-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+    .rl-table td { font-size: var(--fs-sm); }
+    .rl-table td.num { font-family: var(--font-mono); text-align: right; }
+  </style>
+</head>
+<body data-root="../" data-lesson="17">
+
+<article class="lesson">
+
+  <!-- 1. CONCEPT ========================================================== -->
+  <section class="block prose" id="concept" data-title="Concept">
+    <h2>Concept <span class="tag">01</span></h2>
+    <p>A <strong>rate limiter</strong> caps how many requests a client (user, API key, IP) can make per unit of time. It protects your service from abuse and runaway clients, keeps one tenant from starving others, controls cost (e.g. calls to a paid API), and turns overload into a clear <code>429 Too Many Requests</code> instead of a slow collapse. The interesting part is <em>how</em> you count, because algorithms differ in how they treat bursts.</p>
+
+    <div class="callout analogy">
+      <span class="ico" aria-hidden="true">🎟️</span>
+      <div><span class="title">Analogy: tokens at an arcade</span>
+        <p>You get one token every 6 seconds, and your pocket holds at most 10. Come back after a break and you can play 10 games in a row (a burst), but then you're back to one game every 6 seconds. That's a token bucket. A leaky bucket is a queue at a turnstile that lets exactly one person through every 6 seconds, however many arrive at once.</p>
+      </div>
+    </div>
+
+    <h3>The algorithms</h3>
+    <ul>
+      <li><strong>Token bucket</strong>: a bucket holds up to <em>b</em> tokens, refilled at <em>r</em> per second; each request takes one. Allows bursts up to <em>b</em>, average rate <em>r</em>. Used by AWS API Gateway, Stripe, most API limiters.</li>
+      <li><strong>Leaky bucket</strong> (as a queue): requests join a queue of size <em>b</em> and are processed at exactly <em>r</em> per second. Smooth output, but adds queueing delay; full queue → reject. Good for traffic shaping in front of a fragile backend.</li>
+      <li><strong>Fixed window counter</strong>: count per calendar window (e.g. per second, per minute). Trivial, but allows up to <em>2×</em> the limit around a window boundary.</li>
+      <li><strong>Sliding window log</strong>: keep a timestamp per request and count those in the last window. Exact, but memory grows with traffic.</li>
+      <li><strong>Sliding window counter</strong>: estimate the last window as <code>current + previous × overlap</code>. Nearly exact with two counters; used by Cloudflare and many Redis limiters.</li>
+    </ul>
+
+    <h3>In a distributed system</h3>
+    <ul>
+      <li>Many API servers must share counts: keep them in <strong>Redis</strong> and update atomically (a Lua script or <code>INCR</code> + <code>EXPIRE</code>), or use a gateway/sidecar (Envoy rate limit service, Kong, API Gateway).</li>
+      <li>Return <code>429</code> with <code>Retry-After</code> and <code>RateLimit-*</code> headers so well-behaved clients back off.</li>
+      <li>Limit at several levels: per IP at the edge (DDoS, scraping), per API key/user (fairness, plans), per endpoint (expensive operations), and globally (protect a dependency).</li>
+      <li>Decide failure behaviour: if Redis is down, fail open (allow) for availability or fail closed (deny) for protection.</li>
+    </ul>
+  </section>
+
+  <!-- 2. DIAGRAM ========================================================== -->
+  <section class="block" id="diagram" data-title="Diagram">
+    <h2>Illustration <span class="tag">02</span></h2>
+    <figure class="figure">
+      <svg class="diagram" viewBox="0 0 720 230" role="img" aria-label="Clients send requests to an API gateway. The gateway asks a shared Redis store whether the client's bucket has a token, using an atomic script. Allowed requests go to the service; rejected ones get a 429 response with a Retry-After header.">
+        <g class="node client" transform="translate(20,40)"><rect width="110" height="36" rx="8"/><text x="55" y="18">Client key A</text></g>
+        <g class="node client" transform="translate(20,96)"><rect width="110" height="36" rx="8"/><text x="55" y="18">Client key B</text></g>
+        <g class="node client" transform="translate(20,152)"><rect width="110" height="36" rx="8"/><text x="55" y="18">Scraper IP</text></g>
+        <g class="node lb" transform="translate(200,80)"><rect width="150" height="60" rx="9"/><text x="75" y="20">API gateway</text><text class="sub" x="75" y="37">rate limit filter</text><text class="sub" x="75" y="51">per key · per IP</text></g>
+        <path class="edge" d="M130 58 L198 98" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M130 114 H198" marker-end="url(#sd-arrow)"/>
+        <path class="edge" d="M130 170 L198 130" marker-end="url(#sd-arrow)"/>
+        <g class="node cache" transform="translate(220,170)"><rect width="110" height="44" rx="8"/><text x="55" y="17">Redis</text><text class="sub" x="55" y="33">tokens · atomic Lua</text></g>
+        <path class="edge" d="M275 140 V168" marker-end="url(#sd-arrow)"/>
+        <g class="node server" transform="translate(440,40)"><rect width="140" height="44" rx="8"/><text x="70" y="17">Service</text><text class="sub" x="70" y="33">200 OK</text></g>
+        <g class="node external" transform="translate(440,140)"><rect width="250" height="44" rx="8"/><text x="125" y="17">429 Too Many Requests</text><text class="sub" x="125" y="33">Retry-After: 3 · RateLimit-Remaining: 0</text></g>
+        <path class="edge accent" d="M350 100 L438 64" marker-end="url(#sd-arrow-accent)"/>
+        <path class="edge bad" d="M350 124 L438 158" marker-end="url(#sd-arrow-bad)"/>
+      </svg>
+      <div class="legend" data-items="client lb cache server external"></div>
+      <figcaption>Figure 1 — A shared store keeps every gateway instance's counts consistent; rejected requests learn when to retry.</figcaption>
+    </figure>
+  </section>
+
+  <!-- 3. SIMULATION ======================================================= -->
+  <section class="block" id="simulation" data-title="Simulation">
+    <h2>Simulation <span class="tag">03</span></h2>
+    <p>The same traffic runs through five limiters configured for the same limit. Each lane is 10 seconds; green dots are allowed, red rejected; the leaky bucket's allowed requests are drawn where they actually leave the queue.</p>
+
+    <div class="sim" id="rl-sim">
+      <div class="sim-head"><h3>Five limiters, one traffic pattern</h3></div>
+      <div class="sim-body">
+        <div class="controls grid">
+          <label class="ctl"><span class="ctl-label">Traffic</span>
+            <select id="rl-pattern">
+              <option value="steady">Steady, slightly over the limit</option>
+              <option value="burst" selected>Quiet, then a burst of 40</option>
+              <option value="boundary">Window-boundary trick (limit at 0.9 s and 1.0 s)</option>
+              <option value="random">Random (Poisson, ~1.2× limit)</option>
+            </select></label>
+          <label class="ctl"><span class="ctl-label">Limit r (requests / s) <output for="rl-r"></output></span><input type="range" id="rl-r" min="2" max="20" value="5"></label>
+          <label class="ctl"><span class="ctl-label">Burst / queue size b <output for="rl-b"></output></span><input type="range" id="rl-b" min="1" max="30" value="10"></label>
+        </div>
+        <svg class="rl-svg" id="rl-svg" viewBox="0 0 720 330" role="img" aria-label="Five lanes of allowed and rejected requests over 10 seconds"></svg>
+        <div class="table-wrap">
+          <table class="rl-table">
+            <thead><tr><th>Algorithm</th><th>Allowed</th><th>Rejected</th><th>Max in any 1 s</th><th>Avg added delay</th><th>Memory per client</th></tr></thead>
+            <tbody id="rl-rows"></tbody>
+          </table>
+        </div>
+        <p class="muted" id="rl-note" aria-live="polite" style="margin-top: var(--s-3)"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. CODE ============================================================= -->
+  <section class="block" id="code" data-title="Code">
+    <h2>Code <span class="tag">04</span></h2>
+    <p>A distributed token bucket: the bucket state lives in Redis and a Lua script refills and takes a token atomically, so concurrent gateway instances can't double-spend.</p>
+
+    <div class="code-group">
+      <script type="text/plain" class="code" data-lang="go" data-title="ratelimit.go" data-note="go-redis v9. The script runs atomically on the Redis server; one round trip per request.">
+        package ratelimit
+
+        import (
+            "context"
+            "strconv"
+            "time"
+
+            "github.com/redis/go-redis/v9"
+        )
+
+        // KEYS[1] = bucket key; ARGV = rate (tokens/s), burst, now (ms)
+        var tokenBucket = redis.NewScript(`
+        local rate  = tonumber(ARGV[1])
+        local burst = tonumber(ARGV[2])
+        local now   = tonumber(ARGV[3])
+        local b = redis.call('HMGET', KEYS[1], 'tokens', 'ts')
+        local tokens = tonumber(b[1]) or burst
+        local ts     = tonumber(b[2]) or now
+        tokens = math.min(burst, tokens + (now - ts) / 1000 * rate)   -- refill since last request
+        local allowed = 0
+        if tokens >= 1 then tokens = tokens - 1; allowed = 1 end
+        redis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', now)
+        redis.call('PEXPIRE', KEYS[1], math.ceil(burst / rate * 1000) + 1000)
+        local retry = 0
+        if allowed == 0 then retry = math.ceil((1 - tokens) / rate * 1000) end
+        return { allowed, retry }
+        `)
+
+        type Limiter struct {
+            rdb   *redis.Client
+            rate  float64
+            burst int
+        }
+
+        func (l *Limiter) Allow(ctx context.Context, key string) (ok bool, retryAfter time.Duration, err error) {
+            res, err := tokenBucket.Run(ctx, l.rdb, []string{"rl:" + key},
+                l.rate, l.burst, time.Now().UnixMilli()).Int64Slice()
+            if err != nil {
+                return true, 0, err // fail open: availability over protection (decide per use case!)
+            }
+            return res[0] == 1, time.Duration(res[1]) * time.Millisecond, nil
+        }
+
+        // HTTP middleware: 429 + Retry-After when the bucket is empty.
+        func (l *Limiter) Middleware(keyOf func(*http.Request) string, next http.Handler) http.Handler {
+            return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+                ok, retry, _ := l.Allow(r.Context(), keyOf(r))
+                if !ok {
+                    w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds())+1))
+                    http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+                    return
+                }
+                next.ServeHTTP(w, r)
+            })
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="java" data-title="TokenBucket.java" data-note="Single-instance version (thread-safe). For several instances, use the Redis script above or Bucket4j with a distributed backend.">
+        import java.util.concurrent.ConcurrentHashMap;
+
+        public final class TokenBucketLimiter {
+            private final double ratePerSec;
+            private final double burst;
+            private final ConcurrentHashMap<String, Bucket> buckets = new ConcurrentHashMap<>();
+
+            private static final class Bucket {
+                double tokens;
+                long lastNanos;
+                Bucket(double tokens, long now) { this.tokens = tokens; this.lastNanos = now; }
+            }
+
+            public TokenBucketLimiter(double ratePerSec, double burst) {
+                this.ratePerSec = ratePerSec;
+                this.burst = burst;
+            }
+
+            public boolean tryAcquire(String key) {
+                long now = System.nanoTime();
+                Bucket b = buckets.computeIfAbsent(key, k -> new Bucket(burst, now));
+                synchronized (b) {
+                    double elapsed = (now - b.lastNanos) / 1e9;
+                    b.tokens = Math.min(burst, b.tokens + elapsed * ratePerSec);  // refill
+                    b.lastNanos = now;
+                    if (b.tokens >= 1) { b.tokens -= 1; return true; }
+                    return false;
+                }
+            }
+        }
+      </script>
+
+      <script type="text/plain" class="code" data-lang="js" data-title="boundary.js" data-run>
+        // Fixed window vs sliding window: 10 requests at t=0.9s and 10 at t=1.0s, limit 10/s.
+        const reqs = [...Array(10).fill(0.9), ...Array(10).fill(1.0)];
+        function fixedWindow(limit) {
+          const counts = {};
+          return reqs.filter((t) => { const w = Math.floor(t); counts[w] = (counts[w] ?? 0) + 1; return counts[w] <= limit; }).length;
+        }
+        function slidingLog(limit) {
+          const ok = [];
+          for (const t of reqs) { const recent = ok.filter((x) => x > t - 1); if (recent.length < limit) ok.push(t); }
+          return ok.length;
+        }
+        console.log('fixed window allowed :', fixedWindow(10), 'in 0.1 s  ← double the limit');
+        console.log('sliding log allowed  :', slidingLog(10), 'in 0.1 s');
+      </script>
+    </div>
+  </section>
+
+  <!-- 5. TRADE-OFFS ======================================================= -->
+  <section class="block" id="tradeoffs" data-title="Trade-offs">
+    <h2>Trade-offs <span class="tag">05</span></h2>
+    <div class="table-wrap">
+      <table class="tradeoffs">
+        <thead><tr><th>Algorithm</th><th>Use when</th><th>Avoid when</th><th>Pros</th><th>Cons</th></tr></thead>
+        <tbody>
+          <tr><td>Token bucket</td><td>Public APIs: allow short bursts, cap the average</td><td>Backend can't take any burst</td><td>Two numbers per client, burst-friendly</td><td>Bursts of b reach the backend</td></tr>
+          <tr><td>Leaky bucket (queue)</td><td>Shaping traffic to a fragile downstream</td><td>Latency-sensitive user requests</td><td>Perfectly smooth output</td><td>Adds waiting time; queue memory</td></tr>
+          <tr><td>Fixed window</td><td>Quotas (per day/month), simple counters</td><td>Strict per-second protection</td><td>One counter, trivial in Redis</td><td>2× burst at window edges</td></tr>
+          <tr><td>Sliding window log</td><td>Low volume, exact limits (logins, OTPs)</td><td>High request rates</td><td>Exact</td><td>Memory per request</td></tr>
+          <tr><td>Sliding window counter</td><td>High-volume APIs at the edge</td><td>Exactness is a legal requirement</td><td>Near-exact with two counters</td><td>Approximation at the boundaries</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. INTERVIEW ======================================================== -->
+  <section class="block" id="interview" data-title="Interview">
+    <h2>Common interview questions <span class="tag">06</span></h2>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> Explain the token bucket algorithm.</summary>
+      <div class="answer"><p>Each client has a bucket with capacity b, refilled at r tokens per second (computed lazily from the time since the last request). A request takes one token; with no token it's rejected (or delayed). The long-run rate is r, short bursts up to b are allowed.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge">Basic</span> What's the problem with a fixed window counter?</summary>
+      <div class="answer"><p>Counts reset at window boundaries, so a client can send a full limit just before the boundary and another full limit just after: twice the limit within a short interval. Sliding windows or token buckets avoid this.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> How do you rate limit across 50 API servers?</summary>
+      <div class="answer"><p>Keep counters in a shared low-latency store (Redis) and update them atomically with a Lua script; shard keys across a Redis cluster; or use a dedicated rate-limit service called by the gateway. For extreme scale, combine a local in-memory limiter (approximate, per instance share) with periodic synchronisation to cut Redis calls.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge warn">Mid</span> What should the client see when it's limited?</summary>
+      <div class="answer"><p>HTTP 429 with a Retry-After header (and ideally RateLimit-Limit/Remaining/Reset headers), a clear error body, and consistent behaviour so SDKs can back off with jitter. Don't silently drop or slow down requests without telling the client.</p></div>
+    </details>
+    <details class="qa">
+      <summary><span class="badge bad">Senior</span> Design rate limiting for a public API with free and paid plans.</summary>
+      <div class="answer"><p>Layers: edge per-IP limits and bot protection; gateway per-API-key token buckets with plan-specific r and b loaded from a config service; per-endpoint cost weights (a search costs 5 tokens); monthly quotas as fixed-window counters; global concurrency limits to protect databases. Store counters in Redis Cluster with Lua; fail open for paid traffic during Redis outages but keep edge protection; emit metrics per key and expose usage to customers; return standard headers.</p></div>
+    </details>
+  </section>
+
+  <!-- 7. QUIZ ============================================================= -->
+  <section class="block" id="quiz" data-title="Quiz">
+    <h2>Quick quiz <span class="tag">07</span></h2>
+    <div id="quiz-17"></div>
+  </section>
+
+  <!-- 8. TAKEAWAYS ======================================================== -->
+  <section class="block" id="takeaways" data-title="Takeaways">
+    <h2>Key takeaways <span class="tag">08</span></h2>
+    <ol class="takeaways">
+      <li>Rate limits protect services, enforce fairness and control cost; overload becomes a clear 429.</li>
+      <li>Token bucket: average r with bursts up to b. Leaky bucket: smooth output with queueing delay.</li>
+      <li>Fixed windows allow 2× at boundaries; sliding windows fix it.</li>
+      <li>Distributed limits need a shared atomic store (Redis + Lua) or a rate-limit service.</li>
+      <li>Return Retry-After, limit at several layers, and choose fail-open or fail-closed deliberately.</li>
+    </ol>
+  </section>
+</article>
+
+<script src="../assets/js/highlight.js"></script>
+<script src="../assets/js/quiz.js"></script>
+<script src="../assets/js/sim.js"></script>
+<script>
+SD.ready(function () {
+  /* ========================================================================
+     Five limiters, one traffic pattern (10 s)
+     ------------------------------------------------------------------------
+     Arrivals depend on the pattern; every limiter sees the same list.
+       token   → tokens = min(b, tokens + Δt·r); allow if ≥ 1
+       leaky   → queue of size b drained every 1/r s; allow = enqueued,
+                 departure time recorded (delay = departure − arrival)
+       fixed   → counter per [k, k+1) second; allow if count < r
+       log     → allow if fewer than r allowed in (t − 1, t]
+       counter → estimate = curr + prev × (1 − position in window); allow if < r
+     "Max in any 1 s" counts what actually reached the backend.
+     ======================================================================== */
+  var DUR = 10;
+  function $(id) { return document.getElementById(id); }
+
+  function arrivals(pattern, r) {
+    var a = [], rng = SD.rng(8);
+    if (pattern === 'steady') { for (var t = 0.05; t < DUR; t += 1 / (r * 1.3)) a.push(t); }
+    else if (pattern === 'burst') { for (t = 0.2; t < 3; t += 1 / (r * 0.5)) a.push(t); for (var i = 0; i < 40; i++) a.push(4 + i * 0.02); for (t = 6; t < DUR; t += 1 / (r * 0.6)) a.push(t); }
+    else if (pattern === 'boundary') { [0.9, 1.0, 4.95, 5.0].forEach(function (s) { for (var k = 0; k < r; k++) a.push(s + k * 0.004); }); for (t = 7; t < DUR; t += 0.5) a.push(t); }
+    else { for (t = rng.exp(r * 1.2); t < DUR; t += rng.exp(r * 1.2)) a.push(t); }
+    return a.sort(function (x, y) { return x - y; });
+  }
+
+  function run(name, arr, r, b) {
+    var out = [];
+    if (name === 'token') {
+      var tokens = b, last = 0;
+      arr.forEach(function (t) { tokens = Math.min(b, tokens + (t - last) * r); last = t; if (tokens >= 1) { tokens -= 1; out.push({ t: t, ok: true, at: t }); } else out.push({ t: t, ok: false }); });
+    } else if (name === 'leaky') {
+      var nextFree = 0, queue = [];
+      arr.forEach(function (t) {
+        queue = queue.filter(function (d) { return d > t; });   // departures still pending
+        if (queue.length < b) { var dep = Math.max(t, nextFree); nextFree = dep + 1 / r; queue.push(dep); out.push({ t: t, ok: true, at: dep }); }
+        else out.push({ t: t, ok: false });
+      });
+    } else if (name === 'fixed') {
+      var counts = {};
+      arr.forEach(function (t) { var w = Math.floor(t); counts[w] = (counts[w] || 0); if (counts[w] < r) { counts[w]++; out.push({ t: t, ok: true, at: t }); } else out.push({ t: t, ok: false }); });
+    } else if (name === 'log') {
+      var okTimes = [];
+      arr.forEach(function (t) { okTimes = okTimes.filter(function (x) { return x > t - 1; }); if (okTimes.length < r) { okTimes.push(t); out.push({ t: t, ok: true, at: t }); } else out.push({ t: t, ok: false }); });
+    } else {
+      var cnt = {};
+      arr.forEach(function (t) {
+        var w = Math.floor(t), pos = t - w, est = (cnt[w] || 0) + (cnt[w - 1] || 0) * (1 - pos);
+        if (est < r) { cnt[w] = (cnt[w] || 0) + 1; out.push({ t: t, ok: true, at: t }); } else out.push({ t: t, ok: false });
+      });
+    }
+    var at = out.filter(function (o) { return o.ok; }).map(function (o) { return o.at; }).sort(function (x, y) { return x - y; });
+    var maxWin = 0, j = 0;
+    for (var i = 0; i < at.length; i++) { while (at[i] - at[j] >= 1 - 1e-9) j++; /* window (t − 1, t], tolerant of float rounding */ maxWin = Math.max(maxWin, i - j + 1); }
+    var delays = out.filter(function (o) { return o.ok; }).map(function (o) { return o.at - o.t; });
+    return { out: out, allowed: at.length, rejected: out.length - at.length, maxWin: maxWin, delay: delays.length ? delays.reduce(function (a, b2) { return a + b2; }, 0) / delays.length : 0 };
+  }
+
+  var ALGOS = [
+    { id: 'token', name: 'Token bucket', mem: '2 numbers' },
+    { id: 'leaky', name: 'Leaky bucket (queue)', mem: 'queue of b' },
+    { id: 'fixed', name: 'Fixed window', mem: '1 counter' },
+    { id: 'log', name: 'Sliding window log', mem: '1 timestamp / request' },
+    { id: 'counter', name: 'Sliding window counter', mem: '2 counters' }
+  ];
+
+  function render() {
+    var pattern = $('rl-pattern').value, r = +$('rl-r').value, b = +$('rl-b').value;
+    var arr = arrivals(pattern, r);
+    var W = 720, L = 150, R = 12, laneH = 58, top = 12, s = '';
+    var x = function (t) { return L + (W - L - R) * t / DUR; };
+    for (var sec = 0; sec <= DUR; sec++) s += '<line x1="' + x(sec) + '" x2="' + x(sec) + '" y1="' + top + '" y2="' + (top + laneH * 5) + '" stroke="var(--border)"' + (sec % 1 === 0 ? '' : '') + '/><text x="' + x(sec) + '" y="' + (top + laneH * 5 + 14) + '" text-anchor="middle" font-size="10" fill="var(--text-3)">' + sec + ' s</text>';
+    var rows = [], results = {};
+    ALGOS.forEach(function (al, k) {
+      var res = run(al.id, arr, r, b); results[al.id] = res;
+      var y = top + k * laneH;
+      s += '<text x="8" y="' + (y + laneH / 2 + 4) + '" font-size="12" fill="var(--text)">' + al.name + '</text>';
+      s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + (y + laneH / 2) + '" y2="' + (y + laneH / 2) + '" stroke="var(--border)"/>';
+      res.out.forEach(function (o, idx) {
+        var jitter = ((idx * 37) % 9 - 4) * 2.2;
+        if (o.ok) {
+          if (al.id === 'leaky' && o.at - o.t > 0.02) s += '<line x1="' + x(o.t) + '" x2="' + x(o.at) + '" y1="' + (y + laneH / 2 + jitter) + '" y2="' + (y + laneH / 2 + jitter) + '" stroke="var(--ok)" stroke-opacity="0.25"/>';
+          s += '<circle cx="' + x(o.at) + '" cy="' + (y + laneH / 2 + jitter) + '" r="2.6" fill="var(--ok)"/>';
+        } else s += '<circle cx="' + x(o.t) + '" cy="' + (y + laneH / 2 + jitter) + '" r="2.6" fill="var(--bad)" opacity="0.8"/>';
+      });
+      rows.push('<tr><td>' + al.name + '</td><td class="num">' + res.allowed + '</td><td class="num">' + res.rejected + '</td><td class="num" style="color:' + (res.maxWin > r * 1.5 ? 'var(--bad)' : res.maxWin > r ? 'var(--warn)' : 'var(--ok)') + '">' + res.maxWin + '</td><td class="num">' + (res.delay > 0.005 ? SD.fmt.ms(res.delay * 1000) : '—') + '</td><td>' + al.mem + '</td></tr>');
+    });
+    $('rl-svg').innerHTML = s;
+    $('rl-rows').innerHTML = rows.join('');
+
+    var notes = [];
+    if (pattern === 'burst') notes.push('After a quiet period the token bucket lets the first ' + b + ' requests of the burst through at once (saved-up tokens); the leaky bucket accepts ' + b + ' into its queue and releases them one every ' + SD.fmt.ms(1000 / r) + ', adding delay; window counters let ' + r + ' through per second.');
+    if (pattern === 'boundary') notes.push('The fixed window allows ' + results.fixed.maxWin + ' requests within 0.1 s around the 1-second boundary: twice the limit. Sliding windows keep it at ' + results.log.maxWin + '.');
+    if (pattern === 'steady') notes.push('Under a steady overload, every algorithm settles at about ' + r + ' per second; they differ only in what happens at the start and in delays.');
+    if (b > r * 2) notes.push('A burst size much larger than the rate lets clients send big spikes: make sure the backend can absorb ' + b + ' requests at once.');
+    $('rl-note').textContent = notes.join(' ');
+  }
+
+  ['rl-pattern', 'rl-r', 'rl-b'].forEach(function (id) { $(id).addEventListener('input', render); });
+  render();
+
+  SD.quiz('#quiz-17', {
+    questions: [
+      { q: 'Which algorithm allows a short burst after an idle period?', options: ['Fixed window', 'Token bucket', 'Leaky bucket', 'None of them'], answer: 1, explain: 'Saved-up tokens (up to b) can be spent at once.' },
+      { q: 'A fixed window of 100/min can let through how many requests in a few seconds around the minute boundary?', options: ['100', 'Up to 200', '50', '1'], answer: 1, explain: 'A full window just before and another just after the reset.' },
+      { q: 'How do you keep a rate limit consistent across many API servers?', options: ['Each server counts locally with the full limit', 'Shared counters in Redis updated atomically (e.g. Lua)', 'Sticky sessions only', 'DNS round robin'], answer: 1, explain: 'Otherwise each server allows the full limit: N× the intended rate.' },
+      { q: 'What should a rate-limited response include?', options: ['200 OK with an empty body', '429 with Retry-After', '500 Internal Server Error', 'A redirect'], answer: 1, explain: 'Tell clients when to retry so they back off correctly.' }
+    ]
+  });
+});
+</script>
+</body>
+</html>
